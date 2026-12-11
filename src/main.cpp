@@ -747,6 +747,7 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
+    io.ConfigDebugHighlightIdConflicts = false;   // отладочные окна ImGui не показываем пользователю
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;   // клавиши — для рисования
     float scale = SDL_GetWindowDisplayScale(app.win);

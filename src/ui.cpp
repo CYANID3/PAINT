@@ -159,9 +159,12 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         for (float y = 3; y < 21; y += 4) L(12, y, 12, y + 2);
         poly({{9, 6}, {3, 18}, {9, 18}}, true); poly({{15, 6}, {21, 18}, {15, 18}}, true);
         break;
-    case I_ROTATE:
-        dl->PathArcTo(p(12, 13), 7 * k, -PI * .5f, PI, 20); dl->PathStroke(col, 0, t);
-        poly({{9, 3}, {12, 6}, {9, 9}}, false);
+    case I_ROTATE:   // по мотивам Lucide rotate-cw: дуга и стрелка в конце
+        dl->PathArcTo(p(12, 12), 8 * k, 0, PI * 1.5f, 24);
+        dl->PathBezierCubicCurveTo(p(14.2f, 4), p(16.3f, 4.9f), p(17.9f, 6.4f));
+        dl->PathLineTo(p(20, 8.4f));
+        dl->PathStroke(col, 0, t);
+        poly({{20, 3.5f}, {20, 8.4f}, {15.2f, 8.4f}}, false);
         break;
     case I_ZOOMIN: case I_ZOOMOUT: case I_ZOOM:
         dl->AddCircle(p(10.5f, 10.5f), 6.5f * k, col, 20, t);
