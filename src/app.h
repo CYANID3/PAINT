@@ -93,6 +93,7 @@ struct App {
     bool showStart = true, showRadialSetup = false, showExport = false, showSettings = false;
     int settingsTab = -1;       // какую вкладку открыть (-1 — не менять)
     float uiScale = 1.f;        // масштаб интерфейса
+    float accent[3] = {1.f, .353f, .212f};   // акцентный цвет интерфейса
     bool showStartup = true;    // показывать стартовое окно при запуске
     int exportFmt = 0, jpgQ = 92;
     bool exportBg = false;

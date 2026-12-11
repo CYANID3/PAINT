@@ -75,6 +75,7 @@ void loadSettings() {
         else if (k.rfind("bind.", 0) == 0) app.binds[k.substr(5)] = v;
         else if (k == "uiScale") { f(app.uiScale); app.uiScale = std::clamp(app.uiScale, .75f, 1.75f); }
         else if (k == "showStartup") app.showStartup = v == "1";
+        else if (k == "accent") std::sscanf(v.c_str(), "%f %f %f", &app.accent[0], &app.accent[1], &app.accent[2]);
         else if (k == "mouseRight") app.mouseRight = v;
         else if (k == "mouseMiddle") app.mouseMiddle = v;
         else if (k == "penBtn1") app.penBtn1 = v;
@@ -111,7 +112,7 @@ void saveSettings() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\n", app.uiScale, app.showStartup);
+    std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;
     o += "mouseRight=" + app.mouseRight + "\nmouseMiddle=" + app.mouseMiddle + "\npenBtn1=" + app.penBtn1 + "\npenBtn2=" + app.penBtn2 + "\n";
     o += "exportFmt=" + std::to_string(app.exportFmt) + "\njpgQ=" + std::to_string(app.jpgQ) + "\n";

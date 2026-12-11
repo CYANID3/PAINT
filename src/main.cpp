@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cmath>
 #include <mutex>
 #include "gl.h"
@@ -772,6 +773,7 @@ int main(int argc, char** argv) {
 
     bool vs = app.vsync, dark = app.dark;
     float uis = app.uiScale;
+    float acc[3] = {app.accent[0], app.accent[1], app.accent[2]};
     int busy = 4;
     const char* selftest = getenv("MOLBERT_SELFTEST");   // путь к PNG-снимку: проверка без участия человека
     int frame = 0;
@@ -849,8 +851,8 @@ int main(int argc, char** argv) {
         processDialogs();
         if (app.wantQuit) break;
         if (vs != app.vsync) { vs = app.vsync; SDL_GL_SetSwapInterval(vs ? 1 : 0); }
-        if (dark != app.dark || uis != app.uiScale) {
-            dark = app.dark; uis = app.uiScale;
+        if (dark != app.dark || uis != app.uiScale || std::memcmp(acc, app.accent, sizeof acc) != 0) {
+            dark = app.dark; uis = app.uiScale; std::memcpy(acc, app.accent, sizeof acc);
             setupStyle(scale * app.uiScale); app.titleH = 36 * scale * app.uiScale;
         }
 

@@ -21,6 +21,7 @@ void setupStyle(float scale) {
                        COLRGB(0x48, 0x49, 0x50), COLRGB(0x2D, 0x2E, 0x32), COLRGB(0xFF, 0x5A, 0x36)};
     else P = {COLRGB(0xFF, 0xFF, 0xFF), COLRGB(0xDC, 0xDC, 0xE0), COLRGB(0x1B, 0x1B, 0x1E), COLRGB(0x6E, 0x6E, 0x76), COLRGB(0xE4, 0xE4, 0xE8),
               COLRGB(0xC4, 0xC4, 0xCC), COLRGB(0xF0, 0xF0, 0xF3), COLRGB(0xFF, 0x5A, 0x36)};
+    P.ac = ImGui::ColorConvertFloat4ToU32(ImVec4(app.accent[0], app.accent[1], app.accent[2], 1));
     ImGuiStyle st;
     st.WindowRounding = 14; st.ChildRounding = 10; st.FrameRounding = 8; st.PopupRounding = 10; st.GrabRounding = 8;
     st.ScrollbarRounding = 8; st.TabRounding = 8;
@@ -42,7 +43,7 @@ void setupStyle(float scale) {
     c[ImGuiCol_ResizeGrip] = ImVec4(0, 0, 0, 0); c[ImGuiCol_ResizeGripHovered] = V(P.ln); c[ImGuiCol_ResizeGripActive] = V(P.mut);
     c[ImGuiCol_TableHeaderBg] = V(P.hv); c[ImGuiCol_TableBorderLight] = V(P.ln); c[ImGuiCol_TableBorderStrong] = V(P.ln);
     c[ImGuiCol_TableRowBg] = ImVec4(0, 0, 0, 0); c[ImGuiCol_TableRowBgAlt] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_TextSelectedBg] = ImVec4(1, .35f, .21f, .3f);
+    c[ImGuiCol_TextSelectedBg] = ImVec4(app.accent[0], app.accent[1], app.accent[2], .3f);
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(.04f, .04f, .05f, .38f);
     c[ImGuiCol_NavCursor] = V(P.ac);
     c[ImGuiCol_Tab] = V(P.hv); c[ImGuiCol_TabHovered] = V(P.ln); c[ImGuiCol_TabSelected] = V(P.pn);
@@ -1041,6 +1042,27 @@ static void generalTab() {
     if (ImGui::RadioButton("Светлая тема", light)) app.dark = false;
     ImGui::SameLine(0, 20 * S);
     if (ImGui::RadioButton("Тёмная тема", !light)) app.dark = true;
+    ImGui::TextUnformatted("Акцентный цвет");
+    tip("Цвет выделения: переключатели, выбранные пункты меню, знак программы");
+    struct Ac { const char* n; float c[3]; } acs[] = {{"Киноварь", {1.f, .353f, .212f}}, {"Синий", {.18f, .44f, .93f}}, {"Фиолетовый", {.52f, .36f, .93f}},
+                                                     {"Розовый", {.93f, .29f, .55f}}, {"Зелёный", {.16f, .66f, .42f}}, {"Янтарный", {.95f, .62f, .1f}}, {"Графит", {.35f, .37f, .42f}}};
+    for (int i = 0; i < 7; ++i) {
+        if (i) ImGui::SameLine(0, 6 * S);
+        ImGui::PushID(i);
+        ImVec2 pos = ImGui::GetCursorScreenPos();
+        float d = 26 * S;
+        if (ImGui::InvisibleButton("ac", ImVec2(d, d))) { std::memcpy(app.accent, acs[i].c, sizeof app.accent); saveSettings(); }
+        tip(acs[i].n);
+        bool on = std::fabs(app.accent[0] - acs[i].c[0]) + std::fabs(app.accent[1] - acs[i].c[1]) + std::fabs(app.accent[2] - acs[i].c[2]) < .01f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 cc(pos.x + d / 2, pos.y + d / 2);
+        dl->AddCircleFilled(cc, d / 2 - 2 * S, ImGui::ColorConvertFloat4ToU32(ImVec4(acs[i].c[0], acs[i].c[1], acs[i].c[2], 1)), 24);
+        if (on) dl->AddCircle(cc, d / 2, P.ink, 24, 2 * S);
+        ImGui::PopID();
+    }
+    ImGui::SameLine(0, 10 * S);
+    if (ImGui::ColorEdit3("##accent", app.accent, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_PickerHueWheel)) saveSettings();
+    tip("Свой цвет");
     static float pending = -1;
     if (pending < 0) pending = app.uiScale;
     slider("Масштаб интерфейса", &pending, .75f, 1.75f, "%.0f%%", pending * 100, "Размер панелей, кнопок и текста. Применяется, когда отпустите ползунок.");
