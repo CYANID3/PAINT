@@ -1,5 +1,6 @@
 // Интерфейс: тихий, плоский, ничего лишнего. Всё, что парит над холстом, имеет рамку.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -796,63 +797,6 @@ static bool beginDialog(const char* title, bool* open, float w) {
     return r;
 }
 
-static const char* kMouseOpts[] = {"radial", "pick", "hand", "wheel", "none"};
-static const char* kMouseNames[] = {"Радиальное меню", "Пипетка", "Рука (двигать холст)", "Цветовой круг", "Ничего"};
-
-static void mouseCombo(const char* label, std::string* v, const char* help) {
-    int cur = 4;
-    for (int i = 0; i < 5; ++i) if (*v == kMouseOpts[i]) cur = i;
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(label);
-    tip(help);
-    ImGui::SameLine(250 * S);
-    ImGui::SetNextItemWidth(-1);
-    ImGui::PushID(label);
-    if (ImGui::BeginCombo("##m", kMouseNames[cur])) {
-        for (int i = 0; i < 5; ++i) if (ImGui::Selectable(kMouseNames[i], i == cur)) { *v = kMouseOpts[i]; saveSettings(); }
-        ImGui::EndCombo();
-    }
-    ImGui::PopID();
-}
-
-static void keysTab() {
-        ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
-        ImGui::TextWrapped("Нажмите на сочетание и введите новое. Esc — отмена, Backspace — убрать. "
-                           "Раскладка не важна. Для «зажать и вести» можно назначить одни модификаторы.");
-        ImGui::PopStyleColor();
-        static char filter[64] = "";
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##flt", "Поиск действия…", filter, sizeof filter);
-        if (ImGui::BeginTable("k", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY, ImVec2(0, -42 * S))) {
-            ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("b", ImGuiTableColumnFlags_WidthFixed, 160 * S);
-            std::string fl = filter;
-            for (auto& a : actions()) {
-                std::string lab = a.label;
-                if (a.id[0] == 'p' && std::string(a.id).size() == 2) lab = std::string(a.label) + " — " + itemLabel(a.id);
-                if (!fl.empty() && lab.find(fl) == std::string::npos && app.binds[a.id].find(fl) == std::string::npos) continue;
-                ImGui::TableNextRow(0, 34 * S);
-                ImGui::TableNextColumn();
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(lab.c_str());
-                ImGui::TableNextColumn();
-                bool cap = app.capture == a.id;
-                std::string txt = cap ? (app.capturePend.empty() ? "Нажмите…" : app.capturePend + "…") : comboHuman(app.binds[a.id]);
-                if (cap) ImGui::PushStyleColor(ImGuiCol_Text, V(P.ac));
-                ImGui::PushID(a.id);
-                if (ImGui::Button(txt.c_str(), ImVec2(-1, 0))) { app.capture = a.id; app.capturePend.clear(); }
-                ImGui::PopID();
-                if (cap) ImGui::PopStyleColor();
-            }
-            ImGui::EndTable();
-        }
-        if (ImGui::Button("Вернуть всё по умолчанию")) {
-            for (auto& a : actions()) app.binds[a.id] = a.def;
-            app.mouseRight = "radial"; app.mouseMiddle = "hand"; app.penBtn1 = "radial"; app.penBtn2 = "hand";
-            saveSettings();
-        }
-    }
-
 static std::string shortPath(const std::string& p) {
     auto s = p.find_last_of("/\\");
     return s == std::string::npos ? p : p.substr(s + 1);
@@ -983,18 +927,300 @@ static void exportWindow() {
     ImGui::End();
 }
 
-static void radialTab() {
-    ImGui::TextWrapped("Зажмите правую кнопку мыши (или кнопку на пере), наведите на пункт и отпустите.");
-    ImGui::TextDisabled("Пункты идут по часовой стрелке, первый — сверху.");
+// ---------------------------------------------------------------- окно настроек
+// Своя шапка, разделы слева, справа карточки со строками «название + пояснение — элемент».
+static ImU32 cardBg() { return app.dark ? COLRGB(0x1C, 0x1D, 0x20) : COLRGB(0xF7, 0xF7, 0xF9); }
+static float g_rowY = 0, g_rowH = 0;
+static bool g_rowFirst = true;
+
+static void cardBegin(const char* id) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, V(cardBg()));
+    ImGui::PushStyleColor(ImGuiCol_Border, V(P.ln));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 4 * S));
+    ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    g_rowFirst = true;
+}
+static void cardEnd() {
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::Dummy(ImVec2(0, 8 * S));
+}
+static void cardTitle(const char* t) { ImGui::TextDisabled("%s", t); }
+
+static void row(const char* title, const char* desc, float cw) {
+    if (!g_rowFirst) {
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x, a.y), ImVec2(a.x + ImGui::GetContentRegionAvail().x, a.y), P.ln, 1);
+    }
+    g_rowFirst = false;
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    float x0 = ImGui::GetCursorPosX(), full = ImGui::GetContentRegionAvail().x;
+    g_rowY = ImGui::GetCursorPosY();
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(x0 + full - cw - 16 * S);
+    ImGui::TextUnformatted(title);
+    if (desc) { ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut)); ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * .9f); ImGui::TextWrapped("%s", desc); ImGui::PopFont(); ImGui::PopStyleColor(); }
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    g_rowH = ImGui::GetItemRectSize().y;
+    ImGui::SameLine(x0 + full - cw);
+    ImGui::SetCursorPosY(g_rowY + std::max(0.f, (g_rowH - ImGui::GetFrameHeight()) / 2));
+}
+static void rowEnd() {
+    float y = std::max(ImGui::GetCursorPosY(), g_rowY + g_rowH + ImGui::GetStyle().ItemSpacing.y);
+    ImGui::SetCursorPosY(y);
+    ImGui::Dummy(ImVec2(0, 2 * S));
+}
+
+static bool switchCtl(const char* id, bool* v) {
+    float h = 20 * S, w = 36 * S;
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    a.y += (ImGui::GetFrameHeight() - h) / 2;
+    ImGui::PushID(id);
+    bool pr = ImGui::InvisibleButton("sw", ImVec2(w, ImGui::GetFrameHeight()));
+    ImGui::PopID();
+    if (pr) { *v = !*v; saveSettings(); }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), *v ? P.ac : P.ln, h / 2);
+    dl->AddCircleFilled(ImVec2(*v ? a.x + w - h / 2 : a.x + h / 2, a.y + h / 2), h / 2 - 2.5f * S, IM_COL32_WHITE, 20);
+    return pr;
+}
+
+static bool segmented(const char* id, const char* const* opts, int n, int* v, float w) {
+    ImGui::PushID(id);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetFrameHeight(), bw = w / n;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), P.ln, h / 2);
+    bool changed = false;
+    for (int i = 0; i < n; ++i) {
+        ImGui::SetCursorScreenPos(ImVec2(a.x + i * bw, a.y));
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("o", ImVec2(bw, h)) && *v != i) { *v = i; changed = true; }
+        ImGui::PopID();
+        ImVec2 p0(a.x + i * bw + 2 * S, a.y + 2 * S), p1(a.x + (i + 1) * bw - 2 * S, a.y + h - 2 * S);
+        if (*v == i) { dl->AddRectFilled(p0, p1, P.pn, (h - 4 * S) / 2); dl->AddRect(p0, p1, P.edge, (h - 4 * S) / 2); }
+        ImVec2 ts = ImGui::CalcTextSize(opts[i]);
+        dl->AddText(ImVec2(a.x + i * bw + (bw - ts.x) / 2, a.y + (h - ts.y) / 2), *v == i ? P.ink : P.mut, opts[i]);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + h));
+    ImGui::Dummy(ImVec2(w, 0));
+    ImGui::PopID();
+    return changed;
+}
+
+static bool valueSlider(const char* id, float* v, float lo, float hi, const char* fmt, float shown, float w) {
+    char buf[32]; std::snprintf(buf, sizeof buf, fmt, shown);
+    float vw = 52 * S;
+    ImGui::PushID(id);
+    ImGui::SetNextItemWidth(w - vw);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4 * S, 3 * S));
+    bool ch = ImGui::SliderFloat("##v", v, lo, hi, "", ImGuiSliderFlags_NoRoundToFormat);
+    ImGui::PopStyleVar();
+    ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+    float tw = ImGui::CalcTextSize(buf).x;
+    ImGui::GetWindowDrawList()->AddText(ImVec2(r1.x + vw - tw, (r0.y + r1.y - ImGui::GetFontSize()) / 2), P.mut, buf);
+    ImGui::PopID();
+    return ch;
+}
+
+static const char* kMouseOpts[] = {"radial", "pick", "hand", "wheel", "none"};
+static const char* kMouseNames[] = {"Радиальное меню", "Пипетка", "Рука", "Цветовой круг", "Ничего"};
+
+static void mouseRow(const char* title, const char* desc, std::string* v) {
+    row(title, desc, 200 * S);
+    int cur = 4;
+    for (int i = 0; i < 5; ++i) if (*v == kMouseOpts[i]) cur = i;
+    ImGui::SetNextItemWidth(200 * S);
+    ImGui::PushID(title);
+    if (ImGui::BeginCombo("##m", kMouseNames[cur])) {
+        for (int i = 0; i < 5; ++i) if (ImGui::Selectable(kMouseNames[i], i == cur)) { *v = kMouseOpts[i]; saveSettings(); }
+        ImGui::EndCombo();
+    }
+    ImGui::PopID();
+    rowEnd();
+}
+
+static void generalPage() {
+    cardTitle("Внешний вид");
+    cardBegin("look");
+    row("Тема", "Светлая или тёмная. Холст при этом не меняется.", 220 * S);
+    const char* th[2] = {"Светлая", "Тёмная"};
+    int t = app.dark ? 1 : 0;
+    if (segmented("theme", th, 2, &t, 220 * S)) { app.dark = t == 1; saveSettings(); }
+    rowEnd();
+    row("Акцентный цвет", "Переключатели, выделение, радиальное меню, знак программы.", 262 * S);
+    struct Ac { const char* n; float c[3]; } acs[] = {{"Киноварь", {1.f, .353f, .212f}}, {"Синий", {.18f, .44f, .93f}}, {"Фиолетовый", {.52f, .36f, .93f}},
+                                                     {"Розовый", {.93f, .29f, .55f}}, {"Зелёный", {.16f, .66f, .42f}}, {"Янтарный", {.95f, .62f, .1f}}, {"Графит", {.35f, .37f, .42f}}};
+    {   // кружки рисуем по точным координатам, чтобы ряд не переносился
+        ImVec2 start = ImGui::GetCursorScreenPos();
+        float d = 26 * S, gap = 6 * S;
+        start.y += (ImGui::GetFrameHeight() - d) / 2;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (int i = 0; i < 7; ++i) {
+            ImVec2 pos(start.x + i * (d + gap), start.y);
+            ImGui::SetCursorScreenPos(pos);
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("ac", ImVec2(d, d))) { std::memcpy(app.accent, acs[i].c, sizeof app.accent); saveSettings(); }
+            tip(acs[i].n);
+            ImGui::PopID();
+            bool on = std::fabs(app.accent[0] - acs[i].c[0]) + std::fabs(app.accent[1] - acs[i].c[1]) + std::fabs(app.accent[2] - acs[i].c[2]) < .01f;
+            ImVec2 cc(pos.x + d / 2, pos.y + d / 2);
+            dl->AddCircleFilled(cc, d / 2 - 3 * S, ImGui::ColorConvertFloat4ToU32(ImVec4(acs[i].c[0], acs[i].c[1], acs[i].c[2], 1)), 24);
+            if (on) dl->AddCircle(cc, d / 2 - .5f * S, P.ink, 24, 1.8f * S);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(start.x + 7 * (d + gap), start.y + (d - ImGui::GetFrameHeight()) / 2));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 13 * S);
+        if (ImGui::ColorEdit3("##accent", app.accent, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoTooltip)) saveSettings();
+        ImGui::PopStyleVar();
+    }
+    tip("Свой цвет");
+    rowEnd();
+    static float pending = -1;
+    if (pending < 0) pending = app.uiScale;
+    row("Масштаб интерфейса", "Размер панелей и текста. Применится, когда отпустите ползунок.", 220 * S);
+    valueSlider("scale", &pending, .75f, 1.75f, "%.0f%%", pending * 100, 220 * S);
+    if (!ImGui::IsAnyItemActive() && std::fabs(pending - app.uiScale) > .001f) { app.uiScale = std::round(pending * 20) / 20; pending = app.uiScale; saveSettings(); }
+    rowEnd();
+    cardEnd();
+
+    cardTitle("Работа");
+    cardBegin("work");
+    row("Стартовое окно", "При запуске предлагать создать холст или открыть файл.", 36 * S);
+    switchCtl("start", &app.showStartup);
+    rowEnd();
+    row("Синхронизация кадров (VSync)", "Без разрывов картинки. Выключите, если линия отстаёт от пера.", 36 * S);
+    switchCtl("vsync", &app.vsync);
+    rowEnd();
+    row("Размер нового холста", "Предлагается в окне «Новый холст».", 220 * S);
+    ImGui::SetNextItemWidth(96 * S); ImGui::InputInt("##dw", &app.newW, 0); ImGui::SameLine(); ImGui::TextDisabled("×"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(96 * S); ImGui::InputInt("##dh", &app.newH, 0);
+    app.newW = std::clamp(app.newW, 16, app.cv.maxTex); app.newH = std::clamp(app.newH, 16, app.cv.maxTex);
+    rowEnd();
+    cardEnd();
+
+    cardTitle("Сброс");
+    cardBegin("reset");
+    row("Кисти по умолчанию", "Вернуть стандартный набор. Ваши кисти будут удалены.", 150 * S);
+    if (ImGui::Button("Сбросить кисти", ImVec2(150 * S, 0))) { app.brushes = defaultBrushes(); app.cur = 0; app.prev = 0; saveSettings(); showToast("Кисти сброшены"); }
+    rowEnd();
+    row("Боковая панель", "Вернуть исходный порядок разделов и развернуть их.", 150 * S);
+    if (ImGui::Button("Сбросить панель", ImVec2(150 * S, 0))) { app.panelOrder = {"layers", "color", "brush", "pen"}; app.panelCollapsed.clear(); saveSettings(); }
+    rowEnd();
+    cardEnd();
+}
+
+static void penPage() {
+    cardTitle("Перо");
+    cardBegin("pen");
+    row("Чувствительность", "Меньше 1 — мягче, давить слабее. Больше 1 — жёстче, тонкие линии легче.", 220 * S);
+    if (valueSlider("curve", &app.curve, .25f, 3.f, "%.2f", app.curve, 220 * S)) saveSettings();
+    rowEnd();
+    row("Нажим сейчас", "Проведите пером по планшету. Если полоска не двигается — включите Windows Ink в драйвере.", 220 * S);
+    {
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        float w = 220 * S, h = 8 * S;
+        a.y += (ImGui::GetFrameHeight() - h) / 2;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), P.ln, h / 2);
+        float pv = app.penIn ? std::pow(std::clamp(app.penP, 0.f, 1.f), app.curve) : 0.f;
+        if (pv > 0) dl->AddRectFilled(a, ImVec2(a.x + std::max(h, w * pv), a.y + h), P.ac, h / 2);
+        ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight()));
+    }
+    rowEnd();
+    cardEnd();
+
+    cardTitle("Кнопки");
+    cardBegin("buttons");
+    mouseRow("Правая кнопка мыши", "Пока зажата.", &app.mouseRight);
+    mouseRow("Средняя кнопка мыши", "Колесо, пока зажато.", &app.mouseMiddle);
+    mouseRow("Нижняя кнопка пера", "Работает и без касания. Не срабатывает — назначьте ей «Windows Ink» в драйвере.", &app.penBtn1);
+    mouseRow("Верхняя кнопка пера", "Вторая кнопка на корпусе.", &app.penBtn2);
+    cardEnd();
+}
+
+static const char* actionGroup(const std::string& id) {
+    if (id.rfind("hold", 0) == 0) return "Жесты и удержание";
+    if (id == "brush" || id == "eraser" || id == "pick" || id == "hand" || id == "colorWheel") return "Инструменты";
+    if (id == "undo" || id == "redo" || id == "redo2") return "Правка";
+    if (id == "smaller" || id == "bigger" || id == "opLess" || id == "opMore" || id == "swap") return "Кисть и цвет";
+    if (id.size() == 2 && id[0] == 'p') return "Кисти 1–9";
+    if (id[0] == 'l' && id.size() > 2 && std::isupper((unsigned char)id[1])) return "Слои";
+    if (id == "new" || id == "open" || id == "save" || id == "saveAs" || id == "export" || id == "import") return "Файл";
+    if (id == "settings" || id == "keys" || id == "radialSetup") return "Окна";
+    return "Вид";
+}
+
+static void keysPage() {
+    ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
+    ImGui::TextWrapped("Нажмите на сочетание и введите новое. Esc — отмена, Backspace — убрать. Раскладка не важна. "
+                       "Для «зажать и вести» можно назначить одни модификаторы, например Ctrl+Shift.");
+    ImGui::PopStyleColor();
+    static char filter[64] = "";
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##flt", "Поиск действия или клавиши…", filter, sizeof filter);
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    std::string fl = filter;
+    const char* groups[] = {"Инструменты", "Жесты и удержание", "Правка", "Кисть и цвет", "Кисти 1–9", "Вид", "Слои", "Файл", "Окна"};
+    for (const char* g : groups) {
+        std::vector<const Action*> list;
+        for (auto& a : actions()) {
+            if (std::string(actionGroup(a.id)) != g) continue;
+            std::string lab = a.label;
+            if (a.id[0] == 'p' && std::string(a.id).size() == 2) lab += " — " + itemLabel(a.id);
+            if (!fl.empty() && lab.find(fl) == std::string::npos && app.binds[a.id].find(fl) == std::string::npos) continue;
+            list.push_back(&a);
+        }
+        if (list.empty()) continue;
+        cardTitle(g);
+        cardBegin(g);
+        for (auto* a : list) {
+            std::string lab = a->label;
+            if (a->id[0] == 'p' && std::string(a->id).size() == 2) lab += " — " + itemLabel(a->id);
+            row(lab.c_str(), nullptr, 150 * S);
+            bool cap = app.capture == a->id;
+            std::string txt = cap ? (app.capturePend.empty() ? "Нажмите…" : app.capturePend + "…") : comboHuman(app.binds[a->id]);
+            if (cap) { ImGui::PushStyleColor(ImGuiCol_Text, V(P.ac)); ImGui::PushStyleColor(ImGuiCol_Button, V(withA(P.ac, .12f))); }
+            ImGui::PushID(a->id);
+            if (ImGui::Button(txt.c_str(), ImVec2(150 * S, 0))) { app.capture = a->id; app.capturePend.clear(); }
+            ImGui::PopID();
+            if (cap) ImGui::PopStyleColor(2);
+            rowEnd();
+        }
+        cardEnd();
+    }
+    if (ImGui::Button("Вернуть все клавиши по умолчанию")) {
+        for (auto& a : actions()) app.binds[a.id] = a.def;
+        saveSettings();
+    }
+}
+
+static void radialPage() {
+    ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
+    ImGui::TextWrapped("Зажмите правую кнопку мыши или кнопку на пере, наведите на пункт и отпустите. "
+                       "Пункты идут по часовой стрелке, первый — сверху. Кнопку для меню можно сменить в разделе «Перо и мышь».");
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(0, 4 * S));
     auto choices = radialChoices();
     auto& items = app.radialItems;
     int del = -1, up = -1;
+    cardTitle("Пункты меню");
+    cardBegin("items");
     for (int i = 0; i < (int)items.size(); ++i) {
         ImGui::PushID(i);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%2d", i + 1);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(-80 * S);
+        if (i) { ImVec2 a = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddLine(a, ImVec2(a.x + ImGui::GetContentRegionAvail().x, a.y), P.ln, 1); }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float fh = ImGui::GetFrameHeight();
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + fh / 2, p.y + fh / 2), fh / 2, P.pn, 24);
+        ImGui::GetWindowDrawList()->AddCircle(ImVec2(p.x + fh / 2, p.y + fh / 2), fh / 2, P.edge, 24, 1.f);
+        drawIcon(ImGui::GetWindowDrawList(), ImVec2(p.x + fh / 2, p.y + fh / 2), 16 * S, itemIcon(items[i]), P.ink);
+        ImGui::Dummy(ImVec2(fh, fh));
+        ImGui::SameLine(0, 10 * S);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 2 * (fh + 6 * S));
         if (ImGui::BeginCombo("##it", itemLabel(items[i]).c_str())) {
             for (auto& c : choices) {
                 std::string lab = itemLabel(c);
@@ -1003,112 +1229,102 @@ static void radialTab() {
             }
             ImGui::EndCombo();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("↑", ImVec2(32 * S, 0)) && i > 0) up = i;
-        tip("Выше по списку");
-        ImGui::SameLine();
-        if (ImGui::Button("×", ImVec2(32 * S, 0))) del = i;
+        ImGui::SameLine(0, 6 * S);
+        ImVec2 b = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("up", ImVec2(fh, fh)) && i > 0) up = i;
+        tip("Выше");
+        if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(b, ImVec2(b.x + fh, b.y + fh), P.hv, 8 * S);
+        drawIcon(ImGui::GetWindowDrawList(), ImVec2(b.x + fh / 2, b.y + fh / 2), 16 * S, I_UP, i > 0 ? P.ink : P.ln);
+        ImGui::SameLine(0, 6 * S);
+        b = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("del", ImVec2(fh, fh))) del = i;
         tip("Убрать пункт");
+        if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(b, ImVec2(b.x + fh, b.y + fh), P.hv, 8 * S);
+        drawIcon(ImGui::GetWindowDrawList(), ImVec2(b.x + fh / 2, b.y + fh / 2), 16 * S, I_TRASH, items.size() > 2 ? P.ink : P.ln);
+        ImGui::Dummy(ImVec2(0, 2 * S));
         ImGui::PopID();
     }
+    cardEnd();
     if (up > 0) { std::swap(items[up], items[up - 1]); saveSettings(); }
     if (del >= 0 && items.size() > 2) { items.erase(items.begin() + del); saveSettings(); }
     ImGui::BeginDisabled(items.size() >= 12);
     if (ImGui::Button("+ Добавить пункт")) { items.push_back("undo"); saveSettings(); }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("По умолчанию")) { items = defaultRadial(); saveSettings(); }
-}
-
-
-static void penMouseTab() {
-    ImGui::TextDisabled("Перо");
-    penSection();
-    ImGui::Dummy(ImVec2(0, 4 * S));
-    ImGui::TextDisabled("Кнопки мыши и пера");
-    mouseCombo("Правая кнопка мыши", &app.mouseRight, "Что делает правая кнопка, пока зажата");
-    mouseCombo("Средняя кнопка мыши", &app.mouseMiddle, "Что делает средняя кнопка (колесо), пока зажата");
-    mouseCombo("Нижняя кнопка пера", &app.penBtn1, "Кнопка на корпусе пера. Работает и без касания планшета.\nЕсли не срабатывает — в драйвере планшета назначьте ей «Windows Ink» или «правая кнопка».");
-    mouseCombo("Верхняя кнопка пера", &app.penBtn2, "Вторая кнопка на корпусе пера");
-    ImGui::Dummy(ImVec2(0, 4 * S));
-    ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
-    ImGui::TextWrapped("Нажим не работает? Включите «Windows Ink» в утилите драйвера планшета и перезапустите программу.");
-    ImGui::PopStyleColor();
-}
-
-static void generalTab() {
-    ImGui::TextDisabled("Внешний вид");
-    bool light = !app.dark;
-    if (ImGui::RadioButton("Светлая тема", light)) app.dark = false;
-    ImGui::SameLine(0, 20 * S);
-    if (ImGui::RadioButton("Тёмная тема", !light)) app.dark = true;
-    ImGui::TextUnformatted("Акцентный цвет");
-    tip("Цвет выделения: переключатели, выбранные пункты меню, знак программы");
-    struct Ac { const char* n; float c[3]; } acs[] = {{"Киноварь", {1.f, .353f, .212f}}, {"Синий", {.18f, .44f, .93f}}, {"Фиолетовый", {.52f, .36f, .93f}},
-                                                     {"Розовый", {.93f, .29f, .55f}}, {"Зелёный", {.16f, .66f, .42f}}, {"Янтарный", {.95f, .62f, .1f}}, {"Графит", {.35f, .37f, .42f}}};
-    for (int i = 0; i < 7; ++i) {
-        if (i) ImGui::SameLine(0, 6 * S);
-        ImGui::PushID(i);
-        ImVec2 pos = ImGui::GetCursorScreenPos();
-        float d = 26 * S;
-        if (ImGui::InvisibleButton("ac", ImVec2(d, d))) { std::memcpy(app.accent, acs[i].c, sizeof app.accent); saveSettings(); }
-        tip(acs[i].n);
-        bool on = std::fabs(app.accent[0] - acs[i].c[0]) + std::fabs(app.accent[1] - acs[i].c[1]) + std::fabs(app.accent[2] - acs[i].c[2]) < .01f;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImVec2 cc(pos.x + d / 2, pos.y + d / 2);
-        dl->AddCircleFilled(cc, d / 2 - 2 * S, ImGui::ColorConvertFloat4ToU32(ImVec4(acs[i].c[0], acs[i].c[1], acs[i].c[2], 1)), 24);
-        if (on) dl->AddCircle(cc, d / 2, P.ink, 24, 2 * S);
-        ImGui::PopID();
-    }
-    ImGui::SameLine(0, 10 * S);
-    if (ImGui::ColorEdit3("##accent", app.accent, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_PickerHueWheel)) saveSettings();
-    tip("Свой цвет");
-    static float pending = -1;
-    if (pending < 0) pending = app.uiScale;
-    slider("Масштаб интерфейса", &pending, .75f, 1.75f, "%.0f%%", pending * 100, "Размер панелей, кнопок и текста. Применяется, когда отпустите ползунок.");
-    if (!ImGui::IsItemActive() && std::fabs(pending - app.uiScale) > .001f) { app.uiScale = std::round(pending * 20) / 20; pending = app.uiScale; saveSettings(); }
-    ImGui::Dummy(ImVec2(0, 4 * S));
-    ImGui::TextDisabled("Работа");
-    toggle("Стартовое окно при запуске", &app.showStartup, "Показывать окно «Новый холст / Открыть» при запуске программы");
-    toggle("Синхронизация кадров (VSync)", &app.vsync, "Включено — без разрывов картинки.\nВыключите, если линия заметно отстаёт от пера.");
-    ImGui::TextUnformatted("Размер нового холста");
-    tip("Размер по умолчанию в окне «Новый холст»");
-    ImGui::SetNextItemWidth(100 * S); ImGui::InputInt("##dw", &app.newW, 0); ImGui::SameLine(); ImGui::TextUnformatted("×"); ImGui::SameLine();
-    ImGui::SetNextItemWidth(100 * S); ImGui::InputInt("##dh", &app.newH, 0);
-    app.newW = std::clamp(app.newW, 16, app.cv.maxTex); app.newH = std::clamp(app.newH, 16, app.cv.maxTex);
-    ImGui::Dummy(ImVec2(0, 4 * S));
-    ImGui::TextDisabled("Сброс");
-    if (ImGui::Button("Кисти по умолчанию")) { app.brushes = defaultBrushes(); app.cur = 0; app.prev = 0; saveSettings(); showToast("Кисти сброшены"); }
-    tip("Вернуть стандартный набор кистей. Ваши кисти будут удалены.");
-    ImGui::SameLine();
-    if (ImGui::Button("Порядок панели")) { app.panelOrder = {"layers", "color", "brush", "pen"}; app.panelCollapsed.clear(); saveSettings(); }
-    tip("Вернуть исходный порядок разделов боковой панели и развернуть их");
+    if (ImGui::Button("Вернуть по умолчанию")) { items = defaultRadial(); saveSettings(); }
 }
 
 static void settingsWindow() {
     if (!app.showSettings) { app.capture.clear(); return; }
-    ImGui::SetNextWindowSize(ImVec2(600 * S, std::min(680 * S, app.winH - app.titleH - 60 * S)), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * S, 14 * S));
-    if (ImGui::Begin("Настройки", &app.showSettings, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
-        if (ImGui::BeginTabBar("tabs")) {
-            const char* names[4] = {"Общие", "Перо и мышь", "Клавиши", "Радиальное меню"};
-            void (*fns[4])() = {generalTab, penMouseTab, keysTab, radialTab};
-            for (int i = 0; i < 4; ++i) {
-                ImGuiTabItemFlags fl = app.settingsTab == i ? ImGuiTabItemFlags_SetSelected : 0;
-                if (ImGui::BeginTabItem(names[i], nullptr, fl)) {
-                    ImGui::Dummy(ImVec2(0, 4 * S));
-                    if (i == 2) fns[i]();
-                    else { ImGui::BeginChild("c", ImVec2(0, 0)); fns[i](); ImGui::EndChild(); }
-                    ImGui::EndTabItem();
-                }
-            }
-            app.settingsTab = -1;
-            ImGui::EndTabBar();
+    static int page = 0;
+    if (app.settingsTab >= 0) { page = app.settingsTab; app.settingsTab = -1; }
+    float W = std::min(780 * S, app.winW - 40 * S), H = std::min(580 * S, app.winH - app.titleH - 40 * S);
+    ImGui::SetNextWindowSize(ImVec2(W, H), ImGuiCond_Always);
+    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.titleH + (app.winH - app.titleH) * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * S);
+    bool open = ImGui::Begin("##settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                                                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(2);
+    if (open) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 o = ImGui::GetWindowPos();
+        float navW = 200 * S, head = 56 * S;
+        // слева — подложка навигации
+        dl->AddRectFilled(o, ImVec2(o.x + navW, o.y + H), cardBg(), 16 * S, ImDrawFlags_RoundCornersLeft);
+        dl->AddLine(ImVec2(o.x + navW, o.y), ImVec2(o.x + navW, o.y + H), P.ln, 1);
+        // заголовок раздела навигации
+        ImGui::SetCursorPos(ImVec2(20 * S, 18 * S));
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
+        ImGui::TextUnformatted("Настройки");
+        ImGui::PopFont();
+        struct Pg { const char* n; Icon ic; } pages[4] = {{"Общие", I_SETTINGS}, {"Перо и мышь", I_BRUSH}, {"Клавиши", I_KEYS}, {"Радиальное меню", I_RADIAL}};
+        float y = head + 8 * S;
+        for (int i = 0; i < 4; ++i) {
+            ImGui::SetCursorPos(ImVec2(10 * S, y));
+            ImGui::PushID(i);
+            ImVec2 a = ImGui::GetCursorScreenPos();
+            float iw = navW - 20 * S, ih = 38 * S;
+            if (ImGui::InvisibleButton("nav", ImVec2(iw, ih))) { page = i; app.capture.clear(); }
+            bool hov = ImGui::IsItemHovered(), sel = page == i;
+            if (sel) { dl->AddRectFilled(a, ImVec2(a.x + iw, a.y + ih), P.pn, 10 * S); dl->AddRect(a, ImVec2(a.x + iw, a.y + ih), P.ln, 10 * S); }
+            else if (hov) dl->AddRectFilled(a, ImVec2(a.x + iw, a.y + ih), P.hv, 10 * S);
+            drawIcon(dl, ImVec2(a.x + 20 * S, a.y + ih / 2), 18 * S, pages[i].ic, sel ? P.ac : P.mut);
+            dl->AddText(ImVec2(a.x + 38 * S, a.y + (ih - ImGui::GetFontSize()) / 2), sel ? P.ink : P.mut, pages[i].n);
+            ImGui::PopID();
+            y += ih + 4 * S;
         }
+        // справа — шапка страницы и закрыть
+        ImGui::SetCursorPos(ImVec2(navW + 24 * S, 18 * S));
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
+        ImGui::TextUnformatted(pages[page].n);
+        ImGui::PopFont();
+        {
+            float cb = 32 * S;
+            ImGui::SetCursorPos(ImVec2(W - cb - 14 * S, 14 * S));
+            ImVec2 a = ImGui::GetCursorScreenPos();
+            if (ImGui::InvisibleButton("close", ImVec2(cb, cb))) app.showSettings = false;
+            if (ImGui::IsItemHovered()) dl->AddRectFilled(a, ImVec2(a.x + cb, a.y + cb), P.hv, 8 * S);
+            float r = 6 * S; ImVec2 c(a.x + cb / 2, a.y + cb / 2);
+            dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), P.ink, 1.6f * S);
+            dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), P.ink, 1.6f * S);
+            tip("Закрыть (Esc)");
+        }
+        ImGui::SetCursorPos(ImVec2(navW + 1, head));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24 * S, 8 * S));
+        ImGui::BeginChild("page", ImVec2(W - navW - 2, H - head - 6 * S), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar();
+        switch (page) {
+        case 0: generalPage(); break;
+        case 1: penPage(); break;
+        case 2: keysPage(); break;
+        case 3: radialPage(); break;
+        }
+        ImGui::Dummy(ImVec2(0, 12 * S));
+        ImGui::EndChild();
+        if (app.capture.empty() && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape)) app.showSettings = false;
     }
     ImGui::End();
-    ImGui::PopStyleVar();
     if (!app.showSettings) { app.capture.clear(); saveSettings(); }
 }
 
