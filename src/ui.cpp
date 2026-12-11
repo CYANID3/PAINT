@@ -59,7 +59,9 @@ void setupStyle(float scale) {
 // ---------------------------------------------------------------- иконки (сетка 24×24, как в SVG)
 enum Icon { I_BRUSH, I_ERASER, I_PICK, I_HAND, I_UNDO, I_REDO, I_FILE, I_KEYS, I_PLUS, I_COPY, I_MERGE, I_UP, I_DOWN, I_TRASH,
             I_EYE, I_EYEOFF, I_SUN, I_RADIAL, I_PALETTE, I_EXPORT, I_SWAP, I_FIT, I_FLIP, I_ROTATE, I_ZOOMIN, I_ZOOMOUT, I_ZOOM,
-            I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_SETTINGS, I_BUCKET, I_NONE };
+            I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_SETTINGS, I_BUCKET, I_SELECT, I_ELLIPSE, I_LASSO, I_WAND,
+            I_MOVE, I_SYM, I_GRID, I_PERSP, I_CROP, I_ADJUST, I_LOCK, I_ALPHA, I_CLIP, I_VIEW, I_SMUDGE, I_CUT, I_PASTE, I_FOLDERPLUS, I_OUT,
+            I_VIDEO, I_NONE };
 
 static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
     float k = size / 24.f, t = std::max(1.f, 1.8f * k);
@@ -228,12 +230,105 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         dl->PathBezierCubicCurveTo(p(20.6f, 16.4f), p(22.2f, 17.6f), p(22.2f, 19.2f));
         dl->PathStroke(col, ImDrawFlags_Closed, t);
         break;
+    case I_SELECT: {   // пунктирный прямоугольник
+        auto dash = [&](float a, float b, float x, float y) {
+            float len = std::hypot(x - a, y - b);
+            for (float t0 = 0; t0 < len; t0 += 4) { float t1 = std::min(len, t0 + 2.4f); L(a + (x - a) * t0 / len, b + (y - b) * t0 / len, a + (x - a) * t1 / len, b + (y - b) * t1 / len); }
+        };
+        dash(4, 5, 20, 5); dash(20, 5, 20, 19); dash(20, 19, 4, 19); dash(4, 19, 4, 5);
+        break;
+    }
+    case I_ELLIPSE:
+        for (int i = 0; i < 12; ++i) { float a0 = i * PI / 6, a1 = a0 + PI / 10; arc(12, 12, 8.5f, a0, a1); dl->PathStroke(col, 0, t); }
+        break;
+    case I_LASSO:
+        dl->PathEllipticalArcTo(p(13, 9), ImVec2(8 * k, 5.5f * k), 0, PI * .75f, PI * 2.6f, 28);
+        dl->PathStroke(col, 0, t);
+        dl->PathLineTo(p(7.5f, 12.4f)); dl->PathBezierCubicCurveTo(p(5, 15), p(8, 17), p(6, 21)); dl->PathStroke(col, 0, t);
+        dl->AddCircle(p(7.2f, 13), 1.6f * k, col, 10, t);
+        break;
+    case I_WAND:
+        L(4, 20, 14, 10);
+        L(17, 3, 17, 7); L(15, 5, 19, 5); L(20, 9, 20, 11); L(19, 10, 21, 10); L(11, 4, 11, 6); L(10, 5, 12, 5);
+        break;
+    case I_MOVE:
+        L(12, 3, 12, 21); L(3, 12, 21, 12);
+        poly({{9, 6}, {12, 3}, {15, 6}}, false); poly({{9, 18}, {12, 21}, {15, 18}}, false);
+        poly({{6, 9}, {3, 12}, {6, 15}}, false); poly({{18, 9}, {21, 12}, {18, 15}}, false);
+        break;
+    case I_SYM:   // ось и две зеркальные половинки
+        for (float y : {2.f, 7.f, 12.f, 17.f}) L(12, y, 12, y + 3);
+        dl->PathLineTo(p(9, 5)); dl->PathBezierCubicCurveTo(p(3, 7), p(3, 17), p(9, 19)); dl->PathStroke(col, 0, t);
+        dl->PathLineTo(p(15, 5)); dl->PathBezierCubicCurveTo(p(21, 7), p(21, 17), p(15, 19)); dl->PathStroke(col, 0, t);
+        break;
+    case I_GRID:
+        dl->AddRect(p(4, 4), p(20, 20), col, 2 * k, 0, t);
+        L(9.33f, 4, 9.33f, 20); L(14.67f, 4, 14.67f, 20); L(4, 9.33f, 20, 9.33f); L(4, 14.67f, 20, 14.67f);
+        break;
+    case I_PERSP:
+        L(2, 9, 22, 9);
+        L(12, 9, 3, 21); L(12, 9, 21, 21); L(12, 9, 9, 21); L(12, 9, 15, 21);
+        dl->AddCircleFilled(p(12, 9), t * 1.2f, col);
+        break;
+    case I_CROP:
+        poly({{6, 2}, {6, 18}, {22, 18}}, false); poly({{2, 6}, {18, 6}, {18, 22}}, false);
+        break;
+    case I_ADJUST:
+        dl->AddCircle(p(12, 12), 8.5f * k, col, 24, t);
+        arc(12, 12, 8.5f, -PI / 2, PI / 2); dl->PathFillConvex(col);
+        break;
+    case I_LOCK:
+        dl->AddRect(p(5, 11), p(19, 21), col, 2 * k, 0, t);
+        arc(12, 11, 4, PI, 2 * PI); dl->PathLineTo(p(16, 11)); dl->PathStroke(col, 0, t);
+        L(8, 11, 8, 8); L(16, 11, 16, 8);
+        dl->AddCircleFilled(p(12, 16), t * .8f, col);
+        break;
+    case I_ALPHA:   // квадрат «шахматкой» с замочком
+        dl->AddRect(p(3, 3), p(15, 15), col, 1.5f * k, 0, t);
+        dl->AddRectFilled(p(3, 3), p(9, 9), col); dl->AddRectFilled(p(9, 9), p(15, 15), col);
+        dl->AddRect(p(14, 15), p(22, 22), col, 1.5f * k, 0, t);
+        arc(18, 15, 2.2f, PI, 2 * PI); dl->PathStroke(col, 0, t);
+        break;
+    case I_CLIP:   // стрелка вниз в слой ниже
+        poly({{8, 4}, {8, 15}, {18, 15}}, false); poly({{15, 12}, {18, 15}, {15, 18}}, false);
+        break;
+    case I_VIEW:
+        dl->PathEllipticalArcTo(p(12, 12), ImVec2(9.5f * k, 6 * k), 0, 0, 2 * PI, 32);
+        dl->PathStroke(col, ImDrawFlags_Closed, t);
+        dl->AddCircleFilled(p(12, 12), 3 * k, col);
+        break;
+    case I_SMUDGE:   // палец
+        dl->PathLineTo(p(9, 21)); dl->PathLineTo(p(9, 7)); arc(11.5f, 7, 2.5f, PI, 2 * PI); dl->PathLineTo(p(14, 13));
+        dl->PathLineTo(p(18, 14)); dl->PathBezierCubicCurveTo(p(20, 15), p(19, 21), p(17, 21)); dl->PathStroke(col, 0, t);
+        L(3, 12, 6, 12); L(3, 16, 6, 16);
+        break;
+    case I_CUT:
+        dl->AddCircle(p(6, 18), 3 * k, col, 12, t); dl->AddCircle(p(18, 18), 3 * k, col, 12, t);
+        L(8, 16, 18, 3); L(16, 16, 6, 3);
+        break;
+    case I_PASTE:
+        dl->AddRect(p(5, 4), p(19, 21), col, 2 * k, 0, t);
+        dl->AddRectFilled(p(9, 2), p(15, 6), col, 1.5f * k);
+        L(9, 11, 15, 11); L(9, 15, 15, 15);
+        break;
+    case I_FOLDERPLUS:
+        poly({{3, 6}, {9, 6}, {11, 9}, {21, 9}, {21, 19}, {3, 19}}, true);
+        L(12, 11, 12, 17); L(9, 14, 15, 14);
+        break;
+    case I_OUT:   // из папки: стрелка вверх-влево
+        poly({{3, 6}, {9, 6}, {11, 9}, {21, 9}, {21, 19}, {3, 19}}, true);
+        L(12, 17, 12, 11); poly({{9, 13.5f}, {12, 10.5f}, {15, 13.5f}}, false);
+        break;
+    case I_VIDEO:
+        dl->AddRect(p(3, 6), p(16, 18), col, 2 * k, 0, t);
+        poly({{16, 10}, {21, 7}, {21, 17}, {16, 14}}, true);
+        break;
     case I_NONE: break;
     }
 }
 
 static Icon itemIcon(const std::string& id) {
-    auto brushIcon = [](const Brush* b) { return b && b->erase ? I_ERASER : I_BRUSH; };
+    auto brushIcon = [](const Brush* b) { return b && b->erase ? I_ERASER : b && b->kind == K_SMUDGE ? I_SMUDGE : I_BRUSH; };
     if (id.rfind("brush:", 0) == 0) { for (auto& b : app.brushes) if (b.name == id.substr(6)) return brushIcon(&b); return I_BRUSH; }
     if (id.size() == 2 && id[0] == 'p') { int i = id[1] - '1'; return brushIcon(i < (int)app.brushes.size() ? &app.brushes[i] : nullptr); }
     if (id == "brush") return I_BRUSH;
@@ -266,6 +361,24 @@ static Icon itemIcon(const std::string& id) {
     if (id == "settings") return I_SETTINGS;
     if (id == "radialSetup") return I_RADIAL;
     if (id == "export") return I_EXPORT;
+    if (id == "select" || id == "selAll" || id == "selNone" || id == "selInvert") return I_SELECT;
+    if (id == "lasso") return I_LASSO;
+    if (id == "wand") return I_WAND;
+    if (id == "copy" || id == "lDup") return I_COPY;
+    if (id == "cut") return I_CUT;
+    if (id == "paste") return I_PASTE;
+    if (id == "transform") return I_MOVE;
+    if (id == "symmetry") return I_SYM;
+    if (id == "grid") return I_GRID;
+    if (id == "persp") return I_PERSP;
+    if (id == "gray") return I_ADJUST;
+    if (id == "reference") return I_IMAGE;
+    if (id == "canvasSize" || id == "imageSize" || id == "crop") return I_CROP;
+    if (id == "adjust") return I_ADJUST;
+    if (id == "flipH" || id == "flipV") return I_FLIP;
+    if (id == "lFolder") return I_FOLDERPLUS;
+    if (id == "lLockA") return I_ALPHA;
+    if (id == "lClip") return I_CLIP;
     return I_RADIAL;
 }
 
@@ -439,6 +552,86 @@ static void titleBar() {
 }
 
 // ---------------------------------------------------------------- панель инструментов
+// Строка меню со значком, подписью, клавишей и галочкой.
+static bool menuRow(const char* id, Icon ic, const char* label, bool checked = false, bool enabled = true) {
+    std::string key;
+    for (auto& a : actions()) if (std::string(a.id) == id) key = app.binds[a.id];
+    float w = 300 * S, h = 32 * S;
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::PushID(id);
+    ImGui::BeginDisabled(!enabled);
+    bool pr = ImGui::InvisibleButton("m", ImVec2(w, h));
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (ImGui::IsItemHovered() && enabled) dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), P.hv, 7 * S);
+    ImU32 c = enabled ? P.ink : P.mut;
+    drawIcon(dl, ImVec2(a.x + 16 * S, a.y + h / 2), 17 * S, ic, c);
+    dl->AddText(ImVec2(a.x + 34 * S, a.y + (h - ImGui::GetFontSize()) / 2), c, label);
+    float rx = a.x + w - 10 * S;
+    if (checked) {
+        ImVec2 q(rx - 10 * S, a.y + h / 2);
+        dl->AddLine(ImVec2(q.x - 5 * S, q.y), ImVec2(q.x - 1 * S, q.y + 4 * S), P.ac, 2 * S);
+        dl->AddLine(ImVec2(q.x - 1 * S, q.y + 4 * S), ImVec2(q.x + 6 * S, q.y - 4 * S), P.ac, 2 * S);
+        rx -= 24 * S;
+    }
+    if (!key.empty()) { ImVec2 ks = ImGui::CalcTextSize(key.c_str()); dl->AddText(ImVec2(rx - ks.x, a.y + (h - ks.y) / 2), P.mut, key.c_str()); }
+    if (pr) { ImGui::CloseCurrentPopup(); if (app.place.active && std::string(id) != "transform") placeCommit(); runAction(id); }
+    return pr;
+}
+
+static void menuSep() { ImGui::Dummy(ImVec2(0, 2 * S)); ImVec2 a = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddLine(a, ImVec2(a.x + 300 * S, a.y), P.ln, 1); ImGui::Dummy(ImVec2(0, 3 * S)); }
+
+static void imageMenu() {
+    bool sel = app.cv.hasSel();
+    menuRow("transform", I_MOVE, "Трансформировать…");
+    menuRow("flipH", I_FLIP, "Отразить слой по горизонтали");
+    menuRow("flipV", I_FLIP, "Отразить слой по вертикали");
+    menuRow("adjust", I_ADJUST, "Коррекция цвета…");
+    menuSep();
+    menuRow("canvasSize", I_CROP, "Размер холста…");
+    menuRow("imageSize", I_SIZE, "Размер изображения…");
+    menuRow("crop", I_CROP, "Обрезать по выделению", false, sel);
+}
+
+static void viewMenu() {
+    float iw = 300 * S;
+    menuRow("grid", I_GRID, "Сетка", app.grid);
+    if (app.grid) {
+        ImGui::Indent(34 * S);
+        ImGui::SetNextItemWidth(iw - 44 * S);
+        if (ImGui::SliderFloat("##gs", &app.gridSize, 8, 400, "ячейка %.0f px", ImGuiSliderFlags_Logarithmic)) saveSettings();
+        ImGui::Unindent(34 * S);
+    }
+    menuRow("persp", I_PERSP, "Перспектива", app.persp != 0);
+    if (app.persp) {
+        ImGui::Indent(34 * S);
+        if (chip("1 точка", app.persp == 1)) { app.persp = 1; perspReset(); }
+        ImGui::SameLine();
+        if (chip("2 точки", app.persp == 2)) { app.persp = 2; perspReset(); }
+        ImGui::SameLine();
+        if (chip("Сброс", false)) perspReset();
+        ImGui::SetNextItemWidth(iw - 44 * S);
+        if (ImGui::Checkbox("Вести линии по перспективе", &app.perspSnap)) saveSettings();
+        tip("Мазок сам ложится на ближайшую линию: к точке схода или вертикаль.\nБез этого — только прямые с зажатой Z.");
+        ImGui::Unindent(34 * S);
+    }
+    menuRow("symmetry", I_SYM, "Симметрия", app.cv.symX || app.cv.symY);
+    if (app.cv.symX || app.cv.symY) {
+        ImGui::Indent(34 * S);
+        ImGui::Checkbox("Слева-справа", &app.cv.symX);
+        ImGui::SameLine();
+        ImGui::Checkbox("Сверху-снизу", &app.cv.symY);
+        ImGui::Unindent(34 * S);
+    }
+    menuRow("gray", I_ADJUST, "Оттенки серого", app.gray);
+    menuRow("reference", I_IMAGE, "Референс", app.showRef);
+    menuSep();
+    menuRow("flip", I_FLIP, "Отразить вид", app.v.f);
+    menuRow("rot0", I_ROTATE, "Сбросить поворот");
+    menuRow("fit", I_FIT, "Вписать холст");
+}
+
 static void toolbar() {
     float top = app.titleH;
     ImGui::SetNextWindowPos(ImVec2(12 * S, top + (app.winH - top) * .5f), ImGuiCond_Always, ImVec2(0, .5f));
@@ -453,12 +646,30 @@ static void toolbar() {
     if (iconButton("pick", I_PICK, t == "pick", withKey("Пипетка", "pick") + "\nили зажать Alt")) runAction("pick");
     if (iconButton("fill", I_BUCKET, t == "fill", withKey("Заливка", "fill"))) runAction("fill");
     if (iconButton("hand", I_HAND, t == "hand", withKey("Рука — двигать холст", "hand") + "\nили зажать пробел")) runAction("hand");
+    {
+        Icon si = app.selMode == 1 ? I_ELLIPSE : app.selMode == 2 ? I_LASSO : app.selMode == 3 ? I_WAND : I_SELECT;
+        if (iconButton("select", si, t == "select", withKey("Выделение", "select") + "\nЛассо — " + comboHuman(app.binds["lasso"]) + ", палочка — " + comboHuman(app.binds["wand"]) +
+                                                       "\nShift — добавить, Alt — вычесть")) app.tool = "select";
+    }
     if (iconButton("wheel", I_PALETTE, app.wheel.open, withKey("Цветовой круг", "holdColor") + " (зажать)")) openWheel(app.winW * .5f, app.winH * .5f, true);
     auto sep = [] { ImGui::Dummy(ImVec2(0, 3 * S)); ImVec2 a = ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x + 9 * S, a.y), ImVec2(a.x + 33 * S, a.y), P.ln, 1); ImGui::Dummy(ImVec2(0, 3 * S)); };
     sep();
     if (iconButton("undo", I_UNDO, false, withKey("Отменить", "undo"))) runAction("undo");
     if (iconButton("redo", I_REDO, false, withKey("Вернуть", "redo"))) runAction("redo");
+    sep();
+    if (iconButton("transform", I_MOVE, app.place.active && app.place.kind == 1, withKey("Трансформировать: двигать, размер, поворот", "transform"))) runAction("transform");
+    {
+        ImVec2 bp = ImGui::GetCursorScreenPos();
+        if (iconButton("image", I_CROP, ImGui::IsPopupOpen("##imgmenu"), "Изображение: размер, обрезка, коррекция, отражение")) ImGui::OpenPopup("##imgmenu");
+        ImGui::SetNextWindowPos(ImVec2(bp.x + 50 * S, bp.y), ImGuiCond_Appearing);
+        if (ImGui::BeginPopup("##imgmenu")) { imageMenu(); ImGui::EndPopup(); }
+        bp = ImGui::GetCursorScreenPos();
+        if (iconButton("view", I_VIEW, ImGui::IsPopupOpen("##viewmenu") || app.grid || app.persp || app.gray || app.cv.symX || app.cv.symY,
+                       "Вид: сетка, перспектива, симметрия, оттенки серого, референс")) ImGui::OpenPopup("##viewmenu");
+        ImGui::SetNextWindowPos(ImVec2(bp.x + 50 * S, bp.y), ImGuiCond_Appearing);
+        if (ImGui::BeginPopup("##viewmenu")) { viewMenu(); ImGui::EndPopup(); }
+    }
     sep();
     if (iconButton("file", I_FILE, app.showFile, "Файл: новый, открыть, сохранить")) app.showFile = !app.showFile;
     if (iconButton("export", I_EXPORT, app.showExport, withKey("Экспорт в PNG, JPEG, PSD…", "export"))) app.showExport = !app.showExport;
@@ -617,8 +828,49 @@ static void fillOptions() {
     ImGui::TextDisabled("Настройки кисти — когда выбрана кисть (B).");
 }
 
+static void smallButtons(std::initializer_list<std::pair<const char*, const char*>> items, int perRow) {
+    float sp = ImGui::GetStyle().ItemSpacing.x;
+    float bw = (ImGui::GetContentRegionAvail().x - sp * (perRow - 1)) / perRow;
+    int i = 0;
+    for (auto& it : items) {
+        if (i % perRow) ImGui::SameLine();
+        if (ImGui::Button(it.first, ImVec2(bw, 0))) runAction(it.second);
+        std::string k = app.binds[it.second];
+        if (!k.empty()) tip(k.c_str());
+        ++i;
+    }
+}
+
+static void selectOptions() {
+    const char* modes[] = {"Прямоуг.", "Овал", "Лассо", "Палочка"};
+    for (int i = 0; i < 4; ++i) {
+        if (i) flowNext(ImGui::CalcTextSize(modes[i]).x + 20 * S);
+        if (chip(modes[i], app.selMode == i)) app.selMode = i;
+    }
+    subTitle("Как добавлять");
+    const char* ops[] = {"Заменить", "Добавить", "Вычесть"};
+    for (int i = 0; i < 3; ++i) {
+        if (i) flowNext(ImGui::CalcTextSize(ops[i]).x + 20 * S);
+        if (chip(ops[i], app.selOp == i)) app.selOp = i;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
+    ImGui::TextWrapped("Или держите Shift — добавить, Alt — вычесть. Щелчок мимо — снять выделение.");
+    ImGui::PopStyleColor();
+    if (app.selMode == 3) {
+        if (slider("Допуск", &app.wandTol, 0, 1, "%.0f%%", app.wandTol * 100, "Насколько похожие по цвету пиксели захватывать")) saveSettings();
+        if (toggle("По всем слоям", &app.wandAll, "Включено — граница по всему видимому рисунку, выключено — по текущему слою")) saveSettings();
+    }
+    subTitle("Действия");
+    smallButtons({{"Всё", "selAll"}, {"Снять", "selNone"}, {"Инверсия", "selInvert"}}, 3);
+    smallButtons({{"Копировать", "copy"}, {"Вырезать", "cut"}, {"Вставить", "paste"}}, 3);
+    smallButtons({{"Трансформировать", "transform"}, {"Обрезать холст", "crop"}}, 2);
+    smallButtons({{"Очистить", "lClear"}, {"Коррекция", "adjust"}}, 2);
+    if (app.cv.hasSel()) { const Rect& r = app.cv.selBox; ImGui::TextDisabled("Выделено: %d × %d", r.w(), r.h()); }
+}
+
 static void brushSection() {
     if (curTool() == "fill") { fillOptions(); return; }
+    if (curTool() == "select") { selectOptions(); return; }
     for (int i = 0; i < (int)app.brushes.size(); ++i) {
         const char* nm = app.brushes[i].name.c_str();
         if (i) flowNext(ImGui::CalcTextSize(nm).x + 20 * S);
@@ -653,6 +905,28 @@ static void brushSection() {
     }
     tip("Название кисти");
 
+    {
+        const char* kinds[K_COUNT] = {"Обычная", "Смешивание", "Палец", "Размытие"};
+        const char* kt[K_COUNT] = {"Кладёт цвет кисти", "Подхватывает краску с холста и смешивает с цветом кисти — как «Акварель» в SAI",
+                                   "Размазывает краску, как пальцем", "Смягчает и размывает под кистью"};
+        for (int i = 0; i < K_COUNT; ++i) {
+            if (i) flowNext(ImGui::CalcTextSize(kinds[i]).x + 20 * S);
+            ImGui::PushID(100 + i);
+            if (chip(kinds[i], b.kind == i)) b.kind = i;
+            tip(kt[i]);
+            ImGui::PopID();
+        }
+        if (b.kind == K_MIX) {
+            slider("Смешивание", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Сколько краски с холста подмешивается к цвету кисти.\n0% — обычная кисть, 100% — почти только краска холста.");
+            slider("Память цвета", &b.persist, 0, .97f, "%.0f%%", b.persist * 100, "Как долго кисть тянет подхваченный цвет за собой.\nБольше — длиннее тянется.");
+        } else if (b.kind == K_SMUDGE) {
+            slider("Сила", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Насколько сильно палец сдвигает краску");
+            slider("Длина мазка", &b.persist, 0, .98f, "%.0f%%", b.persist * 100, "Как далеко тянется краска");
+        } else if (b.kind == K_BLUR) {
+            slider("Сила размытия", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Радиус размытия относительно размера кисти");
+        }
+    }
+
     subTitle("Мазок");
     slider("Размер", &b.size, 1, 2000, b.size < 10 ? "%.1f px" : "%.0f px", b.size, "Диаметр кисти в пикселях холста.\nБыстро: [ и ] или зажать Ctrl+Shift и вести влево-вправо.", true);
     slider("Непрозрачность", &b.op, .01f, 1, "%.0f%%", b.op * 100, "Насколько плотным получится весь мазок целиком.\nДаже если водить по одному месту, темнее этого значения он не станет.");
@@ -666,6 +940,7 @@ static void brushSection() {
     toggle("Сильнее нажим — толще", &b.ps, "Толщина линии зависит от силы нажима");
     toggle("Сильнее нажим — плотнее", &b.po, "Прозрачность линии зависит от силы нажима");
 
+    if (b.kind == K_NORMAL) {
     subTitle("Форма отпечатка");
     TipTex tt = tipTexture(b.tip);
     {
@@ -697,9 +972,18 @@ static void brushSection() {
     toggle("Поворачивать по линии", &b.follow, "Отпечаток разворачивается по направлению движения пера");
     slider("Случайный поворот", &b.jitter, 0, 1, "%.0f%%", b.jitter * 100, "Каждый отпечаток поворачивается случайно.\n100% — в любую сторону.");
     slider("Рассеивание", &b.scatter, 0, 2, "%.0f%%", b.scatter * 100, "Отпечатки разлетаются от линии в случайные стороны.\nХорошо для листвы, звёзд, брызг.");
+    }
 
     subTitle("Прочее");
-    toggle("Работает как ластик", &b.erase, "Кисть стирает вместо рисования.\nТакже ластиком становится обратный конец пера.");
+    if (b.kind == K_NORMAL) toggle("Работает как ластик", &b.erase, "Кисть стирает вместо рисования.\nТакже ластиком становится обратный конец пера.");
+    {
+        float hw = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+        if (ImGui::Button("Сохранить набор…", ImVec2(hw, 0))) exportBrushes();
+        tip("Все ваши кисти — в файл .molbrush, чтобы перенести или поделиться");
+        ImGui::SameLine();
+        if (ImGui::Button("Загрузить набор…", ImVec2(hw, 0))) openFileDialog(9);
+        tip("Добавить кисти из файла .molbrush");
+    }
     ImGui::BeginDisabled(app.brushes.size() < 2);
     if (ImGui::Button("Удалить эту кисть", ImVec2(-1, 0))) {
         app.brushes.erase(app.brushes.begin() + app.cur);
@@ -726,6 +1010,24 @@ static void penSection() {
 static int renameId = -1;
 static char renameBuf[128];
 
+static bool flagButton(const char* id, Icon ic, const char* label, bool on, float w, const char* help) {
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    float h = 30 * S;
+    bool pr = ImGui::InvisibleButton(id, ImVec2(w, h));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    bool hov = ImGui::IsItemHovered();
+    if (on) dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), withA(P.ac, .16f), 8 * S);
+    else if (hov) dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), P.hv, 8 * S);
+    dl->AddRect(a, ImVec2(a.x + w, a.y + h), on ? withA(P.ac, .8f) : P.edge, 8 * S);
+    ImU32 c = on ? P.ac : P.ink;
+    ImVec2 ts = ImGui::CalcTextSize(label);
+    float x = a.x + (w - ts.x - 20 * S) / 2;
+    drawIcon(dl, ImVec2(x + 7 * S, a.y + h / 2), 14 * S, ic, c);
+    dl->AddText(ImVec2(x + 20 * S, a.y + (h - ts.y) / 2), c, label);
+    tip(help);
+    return pr;
+}
+
 static void layerSection() {
     Canvas& cv = app.cv;
     Layer& A = cv.active();
@@ -735,57 +1037,97 @@ static void layerSection() {
         ImGui::EndCombo();
     }
     tip("Режим наложения слоя: как он смешивается со слоями под ним");
-    if (slider("Непрозрачность слоя", &A.op, 0, 1, "%.0f%%", A.op * 100, "Прозрачность всего выбранного слоя")) cv.touched();
+    if (slider(A.folder ? "Непрозрачность папки" : "Непрозрачность слоя", &A.op, 0, 1, "%.0f%%", A.op * 100, "Прозрачность всего выбранного слоя или папки")) cv.touched();
+    {
+        float sp = 4 * S, fw = (ImGui::GetContentRegionAvail().x - 2 * sp) / 3;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp, sp));
+        ImGui::BeginDisabled(A.folder);
+        if (flagButton("lockA", I_ALPHA, "Прозр.", A.lockA, fw, ("Закрепить прозрачность: краска ложится только на уже нарисованное.\nУдобно красить внутри линий и тени. " + std::string(comboHuman(app.binds["lLockA"]))).c_str())) { A.lockA = !A.lockA; cv.touched(); }
+        ImGui::SameLine();
+        if (flagButton("clip", I_CLIP, "Обтравка", A.clip, fw, ("Обтравочная маска: слой виден только там, где нарисован слой ниже.\nТени и блики без выхода за край. " + std::string(comboHuman(app.binds["lClip"]))).c_str())) { A.clip = !A.clip; cv.touched(); }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (flagButton("lock", I_LOCK, "Замок", A.locked, fw, "Закрыть слой от случайных изменений")) { A.locked = !A.locked; cv.touched(); }
+        ImGui::PopStyleVar();
+    }
     float rowH = 40 * S;
     for (int i = (int)cv.layers.size() - 1; i >= 0; --i) {
+        bool shown = true;
+        for (int p = cv.parentOf(i); p >= 0; p = cv.parentOf(p)) if (!cv.layers[p]->open) { shown = false; break; }
+        if (!shown) continue;
         Layer& L = *cv.layers[i];
+        bool dim = !L.vis || cv.hiddenByParent(i);
         ImGui::PushID(L.id);
         ImVec2 pos = ImGui::GetCursorScreenPos();
         float w = ImGui::GetContentRegionAvail().x;
+        float ind = std::min(L.depth, 6) * 14 * S;
         ImDrawList* dl = ImGui::GetWindowDrawList();
         bool sel = i == cv.ai;
         if (sel) { dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + rowH), P.hv, 9 * S); dl->AddRect(pos, ImVec2(pos.x + w, pos.y + rowH), P.edge, 9 * S); }
+        for (int d = 0; d < std::min(L.depth, 6); ++d) dl->AddLine(ImVec2(pos.x + 34 * S + d * 14 * S, pos.y + 4 * S), ImVec2(pos.x + 34 * S + d * 14 * S, pos.y + rowH - 4 * S), P.ln, 1.f);
         ImGui::SetCursorScreenPos(pos);
         if (ImGui::InvisibleButton("eye", ImVec2(28 * S, rowH))) { L.vis = !L.vis; cv.touched(); }
-        tip(L.vis ? "Скрыть слой" : "Показать слой");
+        tip(L.vis ? "Скрыть" : "Показать");
         drawIcon(dl, ImVec2(pos.x + 14 * S, pos.y + rowH / 2), 16 * S, L.vis ? I_EYE : I_EYEOFF, L.vis ? P.ink : P.mut);
         float tw = 48 * S, th = 32 * S;
-        ImVec2 ta(pos.x + 32 * S, pos.y + (rowH - th) / 2), tb(ta.x + tw, ta.y + th);
-        dl->AddRectFilled(ta, tb, IM_COL32_WHITE, 5 * S);
-        float cs = 8 * S;
-        for (float y = ta.y; y < tb.y; y += cs) for (float x = ta.x; x < tb.x; x += cs)
-            if (((int)((x - ta.x) / cs) + (int)((y - ta.y) / cs)) & 1) dl->AddRectFilled(ImVec2(x, y), ImVec2(std::min(x + cs, tb.x), std::min(y + cs, tb.y)), IM_COL32(0xE7, 0xE7, 0xEB, 255));
-        float sc = std::min(tw / cv.w, th / cv.h);
-        float iw = cv.w * sc, ih = cv.h * sc;
-        ImVec2 ia(ta.x + (tw - iw) / 2, ta.y + (th - ih) / 2);
-        dl->AddImageRounded((ImTextureID)(intptr_t)cv.thumb(L), ia, ImVec2(ia.x + iw, ia.y + ih), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 5 * S);
-        dl->AddRect(ta, tb, P.edge, 5 * S);
-        ImGui::SetCursorScreenPos(ImVec2(pos.x + 88 * S, pos.y));
+        float tx = pos.x + 32 * S + ind + (L.clip ? 12 * S : 0);
+        if (L.clip) drawIcon(dl, ImVec2(tx - 8 * S, pos.y + rowH / 2), 12 * S, I_CLIP, P.ac);
+        ImVec2 ta(tx, pos.y + (rowH - th) / 2), tb(ta.x + tw, ta.y + th);
+        if (L.folder) {
+            ImGui::SetCursorScreenPos(ta);
+            if (ImGui::InvisibleButton("open", ImVec2(tw, th))) L.open = !L.open;
+            tip(L.open ? "Свернуть папку" : "Развернуть папку");
+            ImVec2 c(ta.x + 9 * S, ta.y + th / 2);
+            float r = 4 * S;
+            if (L.open) dl->AddTriangleFilled(ImVec2(c.x - r, c.y - r * .6f), ImVec2(c.x + r, c.y - r * .6f), ImVec2(c.x, c.y + r * .8f), P.mut);
+            else dl->AddTriangleFilled(ImVec2(c.x - r * .6f, c.y - r), ImVec2(c.x - r * .6f, c.y + r), ImVec2(c.x + r * .8f, c.y), P.mut);
+            drawIcon(dl, ImVec2(ta.x + 30 * S, ta.y + th / 2), 22 * S, I_FOLDER, dim ? P.mut : P.ink);
+        } else {
+            dl->AddRectFilled(ta, tb, IM_COL32_WHITE, 5 * S);
+            float cs = 8 * S;
+            for (float y = ta.y; y < tb.y; y += cs) for (float x = ta.x; x < tb.x; x += cs)
+                if (((int)((x - ta.x) / cs) + (int)((y - ta.y) / cs)) & 1) dl->AddRectFilled(ImVec2(x, y), ImVec2(std::min(x + cs, tb.x), std::min(y + cs, tb.y)), IM_COL32(0xE7, 0xE7, 0xEB, 255));
+            float sc = std::min(tw / cv.w, th / cv.h);
+            float iw = cv.w * sc, ih = cv.h * sc;
+            ImVec2 ia(ta.x + (tw - iw) / 2, ta.y + (th - ih) / 2);
+            dl->AddImageRounded((ImTextureID)(intptr_t)cv.thumb(L), ia, ImVec2(ia.x + iw, ia.y + ih), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 5 * S);
+            dl->AddRect(ta, tb, P.edge, 5 * S);
+        }
+        float nx = tb.x + 8 * S, nw = pos.x + w - nx;
+        ImGui::SetCursorScreenPos(ImVec2(nx, pos.y));
         if (renameId == L.id) {
-            ImGui::SetCursorScreenPos(ImVec2(pos.x + 88 * S, pos.y + (rowH - ImGui::GetFrameHeight()) / 2));
-            ImGui::SetNextItemWidth(w - 92 * S);
+            ImGui::SetCursorScreenPos(ImVec2(nx, pos.y + (rowH - ImGui::GetFrameHeight()) / 2));
+            ImGui::SetNextItemWidth(nw - 4 * S);
             ImGui::SetKeyboardFocusHere();
             if (ImGui::InputText("##rn", renameBuf, sizeof renameBuf, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
                 if (renameBuf[0]) L.name = renameBuf;
                 renameId = -1;
             } else if (ImGui::IsItemDeactivated()) { if (renameBuf[0]) L.name = renameBuf; renameId = -1; }
         } else {
-            if (ImGui::InvisibleButton("row", ImVec2(w - 88 * S, rowH))) cv.selectLayer(i);
+            if (ImGui::InvisibleButton("row", ImVec2(std::max(1.f, nw), rowH))) { if (app.place.active) placeCommit(); cv.selectLayer(i); }
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) { renameId = L.id; std::snprintf(renameBuf, sizeof renameBuf, "%s", L.name.c_str()); }
             if (ImGui::IsItemHovered() && !sel) dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + rowH), withA(P.hv, .6f), 9 * S);
-            tip("Выбрать слой. Двойной клик — переименовать");
-            dl->AddText(ImVec2(pos.x + 88 * S, pos.y + (rowH - ImGui::GetFontSize()) / 2), L.vis ? P.ink : P.mut, L.name.c_str());
+            tip(L.folder ? "Выбрать папку. Двойной клик — переименовать" : "Выбрать слой. Двойной клик — переименовать");
+            float badges = 0;
+            if (L.locked) { badges += 18 * S; drawIcon(dl, ImVec2(pos.x + w - badges + 6 * S, pos.y + rowH / 2), 13 * S, I_LOCK, P.mut); }
+            if (L.lockA) { badges += 18 * S; drawIcon(dl, ImVec2(pos.x + w - badges + 6 * S, pos.y + rowH / 2), 13 * S, I_ALPHA, P.mut); }
+            dl->PushClipRect(ImVec2(nx, pos.y), ImVec2(pos.x + w - badges - 4 * S, pos.y + rowH), true);
+            dl->AddText(ImVec2(nx, pos.y + (rowH - ImGui::GetFontSize()) / 2), dim ? P.mut : P.ink, L.name.c_str());
+            dl->PopClipRect();
         }
         ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + rowH + 2 * S));
         ImGui::Dummy(ImVec2(0, 0));
         ImGui::PopID();
     }
-    float bw = (ImGui::GetContentRegionAvail().x - 5 * 4 * S) / 6;
+    const int NB = 7;
+    float bw = (ImGui::GetContentRegionAvail().x - (NB - 1) * 4 * S) / NB;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4 * S, 4 * S));
-    struct B { const char* id; Icon ic; const char* tip; } bs[] = {
-        {"add", I_PLUS, "Новый слой"}, {"dup", I_COPY, "Дублировать слой"}, {"merge", I_MERGE, "Объединить с нижним"},
-        {"up", I_UP, "Переместить выше"}, {"down", I_DOWN, "Переместить ниже"}, {"del", I_TRASH, "Удалить слой"}};
-    for (int k = 0; k < 6; ++k) {
+    bool inFolder = cv.parentOf(cv.ai) >= 0;
+    struct B { const char* id; Icon ic; std::string tip; } bs[NB] = {
+        {"add", I_PLUS, withKey("Новый слой", "lNew")}, {"fold", inFolder ? I_OUT : I_FOLDERPLUS, inFolder ? std::string("Вынуть из папки") : withKey("Положить в новую папку", "lFolder")},
+        {"dup", I_COPY, withKey("Дублировать", "lDup")}, {"merge", I_MERGE, A.folder ? std::string("Свести папку в один слой") : withKey("Объединить с нижним", "lMerge")},
+        {"up", I_UP, "Выше (в папку и из папки — тоже)"}, {"down", I_DOWN, "Ниже"}, {"del", I_TRASH, A.folder ? "Удалить папку вместе с содержимым" : "Удалить слой"}};
+    for (int k = 0; k < NB; ++k) {
         if (k) ImGui::SameLine();
         ImVec2 p = ImGui::GetCursorScreenPos();
         bool pr = ImGui::InvisibleButton(bs[k].id, ImVec2(bw, 32 * S));
@@ -793,16 +1135,67 @@ static void layerSection() {
         if (ImGui::IsItemHovered()) dl->AddRectFilled(p, ImVec2(p.x + bw, p.y + 32 * S), P.hv, 8 * S);
         dl->AddRect(p, ImVec2(p.x + bw, p.y + 32 * S), P.edge, 8 * S);
         drawIcon(dl, ImVec2(p.x + bw / 2, p.y + 16 * S), 16 * S, bs[k].ic, P.ink);
-        tip(bs[k].tip);
-        if (pr) switch (k) {
+        tip(bs[k].tip.c_str());
+        if (pr) {
+            if (app.place.active) placeCommit();
+            switch (k) {
             case 0: cv.addLayer(); break;
-            case 1: cv.duplicateLayer(); break;
-            case 2: cv.mergeDown(); break;
-            case 3: cv.moveLayer(1); break;
-            case 4: cv.moveLayer(-1); break;
-            case 5: if (cv.layers.size() > 1) cv.deleteLayer(); else showToast("Нужен хотя бы один слой"); break;
+            case 1: if (inFolder) cv.outOfFolder(); else cv.addFolder(); break;
+            case 2: cv.duplicateLayer(); break;
+            case 3: cv.mergeDown(); break;
+            case 4: cv.moveLayer(1); break;
+            case 5: cv.moveLayer(-1); break;
+            case 6: { int rest = 0; for (auto& L : cv.layers) if (!L->folder) ++rest; if (rest > 1 || A.folder) cv.deleteLayer(); else showToast("Нужен хотя бы один слой"); break; }
+            }
         }
     }
+    ImGui::PopStyleVar();
+}
+
+// Навигатор: весь рисунок и рамка того, что видно на экране. Щелчок или перетаскивание — перейти.
+static void navSection() {
+    Canvas& cv = app.cv;
+    int nw, nh;
+    GLuint tex = cv.navTex(nw, nh);
+    float aw = ImGui::GetContentRegionAvail().x, ah = 170 * S;
+    float sc = std::min(aw / nw, ah / nh);
+    float iw = nw * sc, ih = nh * sc;
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImVec2 ia(a.x + (aw - iw) / 2, a.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ia, ImVec2(ia.x + iw, ia.y + ih), IM_COL32_WHITE);
+    dl->AddImage((ImTextureID)(intptr_t)tex, ia, ImVec2(ia.x + iw, ia.y + ih));
+    dl->AddRect(ia, ImVec2(ia.x + iw, ia.y + ih), P.edge);
+    ImGui::SetCursorScreenPos(ia);
+    ImGui::InvisibleButton("nav", ImVec2(iw, ih));
+    if (ImGui::IsItemActive()) {   // центр вида — в точку щелчка
+        ImVec2 m = ImGui::GetIO().MousePos;
+        float px = (m.x - ia.x) / iw * cv.w, py = (m.y - ia.y) / ih * cv.h;
+        float cx = (70 * S + app.winW - 306 * S) * .5f, cy = app.titleH + (app.winH - app.titleH) * .5f, sx, sy;
+        toScreen(px, py, sx, sy);
+        app.v.x += cx - sx; app.v.y += cy - sy;
+    }
+    tip("Щёлкните или тяните — перейти к месту на холсте");
+    float sw = (float)app.winW, sh = (float)app.winH;   // рамка видимой области
+    ImVec2 q[4];
+    float pts[4][2] = {{0, app.titleH}, {sw, app.titleH}, {sw, sh}, {0, sh}};
+    for (int i = 0; i < 4; ++i) { float px, py; toDoc(pts[i][0], pts[i][1], px, py); q[i] = ImVec2(ia.x + px / cv.w * iw, ia.y + py / cv.h * ih); }
+    dl->PushClipRect(ImVec2(ia.x - 1, ia.y - 1), ImVec2(ia.x + iw + 1, ia.y + ih + 1), true);
+    for (int i = 0; i < 4; ++i) { dl->AddLine(q[i], q[(i + 1) % 4], IM_COL32(255, 255, 255, 230), 3 * S); }
+    for (int i = 0; i < 4; ++i) { dl->AddLine(q[i], q[(i + 1) % 4], P.ac, 1.5f * S); }
+    dl->PopClipRect();
+    ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + ih + 4 * S));
+    float bw = (aw - 3 * 4 * S) / 4;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4 * S, 4 * S));
+    if (ImGui::Button("−", ImVec2(bw, 0))) runAction("zoomOut");
+    ImGui::SameLine();
+    char zb[16]; std::snprintf(zb, sizeof zb, "%d%%", (int)std::lround(app.v.z * 100));
+    if (ImGui::Button(zb, ImVec2(bw, 0))) runAction("zoom100");
+    tip("Масштаб 100%");
+    ImGui::SameLine();
+    if (ImGui::Button("+", ImVec2(bw, 0))) runAction("zoomIn");
+    ImGui::SameLine();
+    if (ImGui::Button("Вписать", ImVec2(bw, 0))) runAction("fit");
     ImGui::PopStyleVar();
 }
 
@@ -837,7 +1230,7 @@ static void panel() {
                                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * S, 6 * S));
     struct Sec { const char* id; const char* title; void (*fn)(); };
-    static const Sec secs[] = {{"layers", "Слои", layerSection}, {"color", "Цвет", colorSection}, {"brush", "Кисть", brushSection}, {"pen", "Перо", penSection}};
+    static const Sec secs[] = {{"layers", "Слои", layerSection}, {"color", "Цвет", colorSection}, {"brush", "Кисть", brushSection}, {"nav", "Навигатор", navSection}, {"pen", "Перо", penSection}};
     auto& order = app.panelOrder;
     bool dragging = !g_dragSec.empty();
     bool justStarted = dragging && !g_wasDragging;   // первый кадр: сразу на места, без «съезда» из развёрнутого вида
@@ -874,7 +1267,7 @@ static void panel() {
             dl->AddRectFilled(a, ImVec2(a.x + fw, a.y + hh), withA(P.ac, .08f), 8 * S);
             dl->AddRect(a, ImVec2(a.x + fw, a.y + hh), withA(P.ac, .7f), 8 * S, 0, 1.5f * S);
         } else {
-            const char* title = (std::string(sec->id) == "brush" && curTool() == "fill") ? "Заливка" : sec->title;
+            const char* title = (std::string(sec->id) == "brush" && curTool() == "fill") ? "Заливка" : (std::string(sec->id) == "brush" && curTool() == "select") ? "Выделение" : sec->title;
             sectionHeader(dl, ImVec2(pos.x, ay), fw, hh, title, collapsed || dragging, hov && !dragging, false);
         }
         if (!collapsed && !dragging) { ImGui::Dummy(ImVec2(0, 1 * S)); sec->fn(); }
@@ -996,6 +1389,21 @@ static void fileWindow(bool start) {
         ImGui::SetCursorScreenPos(backup);
     }
     ImGui::Dummy(ImVec2(0, 6 * S));
+    if (!app.recoveryPath.empty()) {   // после сбоя
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        float bw = W - pad * 2, bh = 52 * S;
+        dl->AddRectFilled(a, ImVec2(a.x + bw, a.y + bh), withA(P.ac, .12f), 12 * S);
+        dl->AddRect(a, ImVec2(a.x + bw, a.y + bh), withA(P.ac, .6f), 12 * S);
+        std::string nm = app.recoveryDoc.empty() ? "без названия" : shortPath(app.recoveryDoc);
+        dl->AddText(ImVec2(a.x + 16 * S, a.y + 8 * S), P.ink, "Есть несохранённый рисунок с прошлого раза");
+        dl->AddText(ImVec2(a.x + 16 * S, a.y + 28 * S), P.mut, nm.c_str());
+        ImGui::SetCursorScreenPos(ImVec2(a.x + bw - 250 * S, a.y + 9 * S));
+        if (iconTextButton("recover", I_NONE, "Восстановить", ImVec2(140 * S, 34 * S), true)) recoverAutosave();
+        ImGui::SameLine(0, 8 * S);
+        if (iconTextButton("dropr", I_NONE, "Удалить", ImVec2(92 * S, 34 * S))) dropRecovery();
+        tip("Удалить сохранённую копию навсегда");
+        ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + bh + 10 * S));
+    }
     auto card = [&](const char* id, float w, float h) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, V(cardBg()));
         ImGui::PushStyleColor(ImGuiCol_Border, V(P.ln));
@@ -1083,7 +1491,7 @@ static void fileWindow(bool start) {
     if (!start) {
         ImGui::Dummy(ImVec2(0, 4 * S));
         ImGui::TextDisabled("Этот рисунок");
-        float bw = (W - pad * 2 - 3 * 8 * S) / 4, bh = 40 * S;
+        float bw = (W - pad * 2 - 4 * 8 * S) / 5, bh = 40 * S;
         if (iconTextButton("save", I_SAVE, "Сохранить", ImVec2(bw, bh))) { saveProject(false); app.showFile = false; }
         ImGui::SameLine(0, 8 * S);
         if (iconTextButton("saveas", I_SAVE, "Как…", ImVec2(bw, bh))) { saveProject(true); app.showFile = false; }
@@ -1093,7 +1501,10 @@ static void fileWindow(bool start) {
         tip("PNG, JPEG, PSD со слоями…");
         ImGui::SameLine(0, 8 * S);
         if (iconTextButton("imp", I_IMAGE, "Слой…", ImVec2(bw, bh))) { openFileDialog(1); app.showFile = false; }
-        tip("Добавить картинку новым слоем. Можно просто перетащить файл в окно.");
+        tip("Добавить картинку новым слоем. Можно просто перетащить файл в окно или вставить Ctrl+V.");
+        ImGui::SameLine(0, 8 * S);
+        if (iconTextButton("tl", I_VIDEO, "Таймлапс…", ImVec2(bw, bh))) { exportTimelapse(); app.showFile = false; }
+        tip("Видео процесса рисования (AVI). Записывается само, пока вы рисуете, и хранится в файле .molbert.");
     } else {
         ImGui::Dummy(ImVec2(0, 2 * S));
         ImGui::TextDisabled("Позже это окно открывается кнопкой «Файл» слева или Ctrl+N.");
@@ -1344,6 +1755,15 @@ static void generalPage() {
     row("Синхронизация кадров (VSync)", "Без разрывов картинки. Выключите, если линия отстаёт от пера.", 36 * S);
     switchCtl("vsync", &app.vsync);
     rowEnd();
+    row("Автосохранение", "Копия на случай сбоя. После вылета программа предложит восстановить рисунок.", 220 * S);
+    {
+        float m = (float)app.autosaveMin;
+        if (valueSlider("autos", &m, 0, 30, app.autosaveMin ? "%.0f мин" : "выкл", m, 220 * S)) { app.autosaveMin = (int)std::lround(m); saveSettings(); }
+    }
+    rowEnd();
+    row("Записывать таймлапс", "Процесс рисования сохраняется в файл. Видео — «Файл → Таймлапс…».", 36 * S);
+    if (switchCtl("tl", &app.timelapse)) saveSettings();
+    rowEnd();
     row("Размер нового холста", "Предлагается в окне «Новый холст».", 220 * S);
     ImGui::SetNextItemWidth(96 * S); ImGui::InputInt("##dw", &app.newW, 0); ImGui::SameLine(); ImGui::TextDisabled("×"); ImGui::SameLine();
     ImGui::SetNextItemWidth(96 * S); ImGui::InputInt("##dh", &app.newH, 0);
@@ -1357,7 +1777,7 @@ static void generalPage() {
     if (ImGui::Button("Сбросить кисти", ImVec2(150 * S, 0))) { app.brushes = defaultBrushes(); app.cur = 0; app.prev = 0; saveSettings(); showToast("Кисти сброшены"); }
     rowEnd();
     row("Боковая панель", "Вернуть исходный порядок разделов и развернуть их.", 150 * S);
-    if (ImGui::Button("Сбросить панель", ImVec2(150 * S, 0))) { app.panelOrder = {"layers", "color", "brush", "pen"}; app.panelCollapsed.clear(); saveSettings(); }
+    if (ImGui::Button("Сбросить панель", ImVec2(150 * S, 0))) { app.panelOrder = {"layers", "color", "brush", "nav", "pen"}; app.panelCollapsed.clear(); saveSettings(); }
     rowEnd();
     cardEnd();
 }
@@ -1393,12 +1813,15 @@ static void penPage() {
 
 static const char* actionGroup(const std::string& id) {
     if (id.rfind("hold", 0) == 0) return "Жесты и удержание";
-    if (id == "brush" || id == "eraser" || id == "pick" || id == "hand" || id == "colorWheel") return "Инструменты";
+    if (id == "brush" || id == "eraser" || id == "pick" || id == "hand" || id == "colorWheel" || id == "fill" || id == "select" || id == "lasso" || id == "wand") return "Инструменты";
+    if (id == "selAll" || id == "selNone" || id == "selInvert" || id == "copy" || id == "cut" || id == "paste" || id == "transform") return "Выделение";
+    if (id == "canvasSize" || id == "imageSize" || id == "crop" || id == "adjust" || id == "flipH" || id == "flipV") return "Изображение";
     if (id == "undo" || id == "redo" || id == "redo2") return "Правка";
     if (id == "smaller" || id == "bigger" || id == "opLess" || id == "opMore" || id == "swap") return "Кисть и цвет";
     if (id.size() == 2 && id[0] == 'p') return "Кисти 1–9";
     if (id[0] == 'l' && id.size() > 2 && std::isupper((unsigned char)id[1])) return "Слои";
     if (id == "new" || id == "open" || id == "save" || id == "saveAs" || id == "export" || id == "import") return "Файл";
+    if (id == "zen") return "Вид";
     if (id == "settings" || id == "keys" || id == "radialSetup") return "Окна";
     return "Вид";
 }
@@ -1406,14 +1829,15 @@ static const char* actionGroup(const std::string& id) {
 static void keysPage() {
     ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
     ImGui::TextWrapped("Нажмите на сочетание и введите новое. Esc — отмена, Backspace — убрать. Раскладка не важна. "
-                       "Для «зажать и вести» можно назначить одни модификаторы, например Ctrl+Shift.");
+                       "Для «зажать и вести» можно назначить одни модификаторы, например Ctrl+Shift. "
+                       "Одно сочетание — одно действие: если назначить занятое, у прежнего действия оно снимется.");
     ImGui::PopStyleColor();
     static char filter[64] = "";
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##flt", "Поиск действия или клавиши…", filter, sizeof filter);
     ImGui::Dummy(ImVec2(0, 4 * S));
     std::string fl = filter;
-    const char* groups[] = {"Инструменты", "Жесты и удержание", "Правка", "Кисть и цвет", "Кисти 1–9", "Вид", "Слои", "Файл", "Окна"};
+    const char* groups[] = {"Инструменты", "Жесты и удержание", "Правка", "Выделение", "Кисть и цвет", "Кисти 1–9", "Вид", "Слои", "Изображение", "Файл", "Окна"};
     for (const char* g : groups) {
         std::vector<const Action*> list;
         for (auto& a : actions()) {
@@ -1437,12 +1861,14 @@ static void keysPage() {
             if (ImGui::Button(txt.c_str(), ImVec2(150 * S, 0))) { app.capture = a->id; app.capturePend.clear(); }
             ImGui::PopID();
             if (cap) ImGui::PopStyleColor(2);
+            for (auto& c : bindConflicts(a->id)) { ImGui::SameLine(); ImGui::TextColored(V(COLRGB(0xE8, 0x40, 0x30)), "занято: %s", c.c_str()); }
             rowEnd();
         }
         cardEnd();
     }
     if (ImGui::Button("Вернуть все клавиши по умолчанию")) {
         for (auto& a : actions()) app.binds[a.id] = a.def;
+        g_explicitBinds.clear();
         saveSettings();
     }
 }
@@ -1780,14 +2206,22 @@ static void drawWheel() {
 // ---------------------------------------------------------------- вставленная картинка: рамка, углы, кнопки
 static void placeCorners(ImVec2 c[4]) {
     Place& p = app.place;
-    float hw = p.w * p.sc / 2, hh = p.h * p.sc / 2;
-    float xs[4] = {p.cx - hw, p.cx + hw, p.cx + hw, p.cx - hw}, ys[4] = {p.cy - hh, p.cy - hh, p.cy + hh, p.cy + hh};
-    for (int i = 0; i < 4; ++i) toScreen(xs[i], ys[i], c[i].x, c[i].y);
+    float hw = p.w * p.sc / 2, hh = p.h * p.sc / 2, cr = std::cos(p.rot), sr = std::sin(p.rot);
+    float lx[4] = {-hw, hw, hw, -hw}, ly[4] = {-hh, -hh, hh, hh};
+    for (int i = 0; i < 4; ++i) toScreen(p.cx + lx[i] * cr - ly[i] * sr, p.cy + lx[i] * sr + ly[i] * cr, c[i].x, c[i].y);
+}
+
+static ImVec2 rotHandle(const ImVec2 c[4]) {   // кружок поворота над верхней стороной
+    ImVec2 m((c[0].x + c[1].x) / 2, (c[0].y + c[1].y) / 2), q((c[2].x + c[3].x) / 2, (c[2].y + c[3].y) / 2);
+    float dx = m.x - q.x, dy = m.y - q.y, l = std::max(1.f, std::hypot(dx, dy));
+    return ImVec2(m.x + dx / l * 30 * S, m.y + dy / l * 30 * S);
 }
 
 int placeHit(float x, float y) {
     if (!app.place.active) return 0;
     ImVec2 c[4]; placeCorners(c);
+    ImVec2 rh = rotHandle(c);
+    if (std::hypot(x - rh.x, y - rh.y) < 12 * S) return 6;
     for (int i = 0; i < 4; ++i) if (std::hypot(x - c[i].x, y - c[i].y) < 11 * S) return 2 + i;
     // внутри четырёхугольника (вид может быть повёрнут)
     bool in = true;
@@ -1797,6 +2231,111 @@ int placeHit(float x, float y) {
         if (i == 0) in = cr >= 0; else if ((cr >= 0) != in) return 0;
     }
     return 1;
+}
+
+static void dashLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 c1, ImU32 c2, float w, float step) {
+    float len = std::hypot(b.x - a.x, b.y - a.y);
+    if (len < .5f) return;
+    dl->AddLine(a, b, c1, w);
+    for (float t = 0; t < len; t += step * 2) {
+        float t2 = std::min(len, t + step);
+        dl->AddLine(ImVec2(a.x + (b.x - a.x) * t / len, a.y + (b.y - a.y) * t / len), ImVec2(a.x + (b.x - a.x) * t2 / len, a.y + (b.y - a.y) * t2 / len), c2, w);
+    }
+}
+
+// Помощники на холсте: сетка, перспектива, ось симметрии, граница выделения.
+static ImVec2 scr(float x, float y) { ImVec2 r; toScreen(x, y, r.x, r.y); return r; }
+
+int vpHit(float x, float y) {
+    for (int i = 0; i < app.persp; ++i) { ImVec2 v = scr(app.vp[i][0], app.vp[i][1]); if (std::hypot(x - v.x, y - v.y) < 13 * S) return i; }
+    return -1;
+}
+
+static bool symHandle(int axis, ImVec2& h) {
+    Canvas& cv = app.cv;
+    if (axis == 0 && cv.symX) { ImVec2 a = scr(cv.symCx, 0), b = scr(cv.symCx, (float)cv.h); float dx = a.x - b.x, dy = a.y - b.y, l = std::max(1.f, std::hypot(dx, dy)); h = ImVec2(a.x + dx / l * 18 * S, a.y + dy / l * 18 * S); return true; }
+    if (axis == 1 && cv.symY) { ImVec2 a = scr(0, cv.symCy), b = scr((float)cv.w, cv.symCy); float dx = a.x - b.x, dy = a.y - b.y, l = std::max(1.f, std::hypot(dx, dy)); h = ImVec2(a.x + dx / l * 18 * S, a.y + dy / l * 18 * S); return true; }
+    return false;
+}
+
+bool symHit(float x, float y) {
+    ImVec2 h;
+    for (int i = 0; i < 2; ++i) if (symHandle(i, h) && std::hypot(x - h.x, y - h.y) < 12 * S) return true;
+    return false;
+}
+
+static void drawGuides() {
+    Canvas& cv = app.cv;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    float W = (float)cv.w, H = (float)cv.h;
+    if (app.grid) {
+        float g = app.gridSize;
+        while (g * app.v.z < 6) g *= 2;
+        ImU32 c1 = app.dark ? IM_COL32(255, 255, 255, 34) : IM_COL32(0, 0, 0, 30), c2 = app.dark ? IM_COL32(255, 255, 255, 70) : IM_COL32(0, 0, 0, 62);
+        int n = 0;
+        for (float x = 0; x <= W && n < 2000; x += g, ++n) dl->AddLine(scr(x, 0), scr(x, H), (n % 4 == 0) ? c2 : c1, 1.f);
+        n = 0;
+        for (float y = 0; y <= H && n < 2000; y += g, ++n) dl->AddLine(scr(0, y), scr(W, y), (n % 4 == 0) ? c2 : c1, 1.f);
+    }
+    if (app.persp) {
+        ImU32 cols[2] = {IM_COL32(46, 112, 237, 90), IM_COL32(232, 72, 60, 90)};
+        ImVec2 q[4] = {scr(0, 0), scr(W, 0), scr(W, H), scr(0, H)};
+        float x0 = std::min({q[0].x, q[1].x, q[2].x, q[3].x}), x1 = std::max({q[0].x, q[1].x, q[2].x, q[3].x});
+        float y0 = std::min({q[0].y, q[1].y, q[2].y, q[3].y}), y1 = std::max({q[0].y, q[1].y, q[2].y, q[3].y});
+        dl->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
+        for (int i = 0; i < app.persp; ++i) {
+            ImVec2 v = scr(app.vp[i][0], app.vp[i][1]);
+            for (int k = 0; k < 48; ++k) {
+                float a = k * 3.14159265f / 24;
+                dl->AddLine(v, ImVec2(v.x + std::cos(a) * 6000, v.y + std::sin(a) * 6000), cols[i], 1.f);
+            }
+        }
+        ImVec2 v0 = scr(app.vp[0][0], app.vp[0][1]);   // линия горизонта
+        if (app.persp == 2) {
+            ImVec2 v1 = scr(app.vp[1][0], app.vp[1][1]);
+            float dx = v1.x - v0.x, dy = v1.y - v0.y, l = std::max(1.f, std::hypot(dx, dy));
+            dl->AddLine(ImVec2(v0.x - dx / l * 9000, v0.y - dy / l * 9000), ImVec2(v1.x + dx / l * 9000, v1.y + dy / l * 9000), IM_COL32(30, 160, 90, 170), 1.5f);
+        } else { ImVec2 h1 = scr(-W * 3, app.vp[0][1]), h2 = scr(W * 4, app.vp[0][1]); dl->AddLine(h1, h2, IM_COL32(30, 160, 90, 170), 1.5f); }
+        dl->PopClipRect();
+        for (int i = 0; i < app.persp; ++i) {
+            ImVec2 v = scr(app.vp[i][0], app.vp[i][1]);
+            bool hot = app.vpDrag == i || (app.mode == M_NONE && vpHit(app.hx, app.hy) == i);
+            dl->AddCircleFilled(v, (hot ? 9.f : 7.f) * S, IM_COL32_WHITE, 20);
+            dl->AddCircle(v, (hot ? 9.f : 7.f) * S, (cols[i] & 0x00FFFFFF) | 0xFF000000, 20, 2 * S);
+            dl->AddCircleFilled(v, 2 * S, (cols[i] & 0x00FFFFFF) | 0xFF000000);
+        }
+    }
+    for (int ax = 0; ax < 2; ++ax) {
+        ImVec2 h;
+        if (!symHandle(ax, h)) continue;
+        ImVec2 a = ax == 0 ? scr(cv.symCx, 0) : scr(0, cv.symCy), b = ax == 0 ? scr(cv.symCx, H) : scr(W, cv.symCy);
+        dashLine(dl, a, b, withA(P.ac, .35f), P.ac, 1.5f * S, 6 * S);
+        dl->AddLine(h, a, P.ac, 1.5f * S);
+        dl->AddCircleFilled(h, 7 * S, IM_COL32_WHITE, 18);
+        dl->AddCircle(h, 7 * S, P.ac, 18, 2 * S);
+    }
+    if (!cv.selEdges.empty() && !(app.place.active && app.place.kind == 1)) {   // граница выделения: светлая линия с тёмным пунктиром
+        const auto& e = cv.selEdges;
+        bool many = e.size() > 4 * 6000;
+        for (size_t i = 0; i + 3 < e.size(); i += 4) {
+            ImVec2 a = scr(e[i], e[i + 1]), b = scr(e[i + 2], e[i + 3]);
+            if (many) { dl->AddLine(a, b, IM_COL32(20, 20, 24, 220), 1.f); continue; }
+            dashLine(dl, a, b, IM_COL32(255, 255, 255, 235), IM_COL32(20, 20, 24, 235), 1.f, 4.f);
+        }
+    }
+    if (app.mode == M_SEL && app.selPts.size() >= 4) {
+        const auto& v = app.selPts;
+        std::vector<ImVec2> pts;
+        if (app.selMode == 2) for (size_t i = 0; i + 1 < v.size(); i += 2) pts.push_back(scr(v[i], v[i + 1]));
+        else if (app.selMode == 1) {
+            float cx = (v[0] + v[2]) / 2, cy = (v[1] + v[3]) / 2, rx = std::fabs(v[2] - v[0]) / 2, ry = std::fabs(v[3] - v[1]) / 2;
+            for (int i = 0; i < 64; ++i) { float t = i * 6.2831853f / 64; pts.push_back(scr(cx + std::cos(t) * rx, cy + std::sin(t) * ry)); }
+        } else pts = {scr(v[0], v[1]), scr(v[2], v[1]), scr(v[2], v[3]), scr(v[0], v[3])};
+        for (size_t i = 0; i < pts.size(); ++i) {
+            ImVec2 a = pts[i], b = pts[(i + 1) % pts.size()];
+            dashLine(dl, a, b, IM_COL32(255, 255, 255, 240), withA(P.ac, 1), 1.5f, 5.f);
+        }
+    }
 }
 
 static void drawPlace() {
@@ -1818,12 +2357,20 @@ static void drawPlace() {
         }
     }
     int hot = app.mode == M_PLACE ? p.drag : placeHit(app.hx, app.hy);
+    {
+        ImVec2 rh = rotHandle(c), m((c[0].x + c[1].x) / 2, (c[0].y + c[1].y) / 2);
+        bg->AddLine(m, rh, P.ac, 1.5f * S);
+        float r = (hot == 6 ? 7.5f : 6.f) * S;
+        bg->AddCircleFilled(rh, r + 1.5f * S, P.ac, 18);
+        bg->AddCircleFilled(rh, r, IM_COL32_WHITE, 18);
+    }
     for (int i = 0; i < 4; ++i) {
         float r = (hot == 2 + i ? 7.f : 5.5f) * S;
         bg->AddCircleFilled(c[i], r + 1.5f * S, P.ac, 16);
         bg->AddCircleFilled(c[i], r, IM_COL32_WHITE, 16);
     }
-    if (hot >= 2) ImGui::SetMouseCursor((hot == 2 || hot == 4) ? ImGuiMouseCursor_ResizeNWSE : ImGuiMouseCursor_ResizeNESW);
+    if (hot == 6) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    else if (hot >= 2) ImGui::SetMouseCursor((hot == 2 || hot == 4) ? ImGuiMouseCursor_ResizeNWSE : ImGuiMouseCursor_ResizeNESW);
     else if (hot == 1) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     else ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
 
@@ -1833,7 +2380,8 @@ static void drawPlace() {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * S, 6 * S));
     ImGui::Begin("##placebar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
                                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
-    char info[64]; std::snprintf(info, sizeof info, "%d × %d  ·  %d%%", (int)std::lround(p.w * p.sc), (int)std::lround(p.h * p.sc), (int)std::lround(p.sc * 100));
+    char info[80]; std::snprintf(info, sizeof info, "%d × %d  ·  %d%%  ·  %d°", (int)std::lround(p.w * p.sc), (int)std::lround(p.h * p.sc), (int)std::lround(p.sc * 100),
+                                 (int)std::lround(std::remainder(p.rot, 6.2831853f) * 57.29578f));
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("  %s  ", info);
     ImGui::SameLine();
@@ -1912,13 +2460,183 @@ static void overlays() {
     else ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 }
 
+// ---------------------------------------------------------------- окна изображения
+static void anchorPicker(int* ax, int* ay) {
+    float c = 26 * S, g = 4 * S;
+    ImVec2 o = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int j = 0; j < 3; ++j) for (int i = 0; i < 3; ++i) {
+        ImVec2 a(o.x + i * (c + g), o.y + j * (c + g));
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushID(j * 3 + i);
+        if (ImGui::InvisibleButton("an", ImVec2(c, c))) { *ax = i; *ay = j; }
+        ImGui::PopID();
+        bool on = *ax == i && *ay == j;
+        dl->AddRectFilled(a, ImVec2(a.x + c, a.y + c), on ? P.ac : (ImGui::IsItemHovered() ? P.hv : P.ln), 5 * S);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + 3 * (c + g)));
+}
+
+static void canvasSizeWindow() {
+    if (!app.showCanvasSize) return;
+    static int nw = 0, nh = 0, ax = 1, ay = 1;
+    static bool init = false;
+    if (!init) { nw = app.cv.w; nh = app.cv.h; init = true; }
+    if (beginDialog("Размер холста", &app.showCanvasSize, 380)) {
+        ImGui::TextDisabled("Рисунок не масштабируется: холст расширяется или обрезается.");
+        ImGui::SetNextItemWidth(120 * S); ImGui::InputInt("Ширина##cw", &nw, 0);
+        ImGui::SetNextItemWidth(120 * S); ImGui::InputInt("Высота##ch", &nh, 0);
+        nw = std::clamp(nw, 16, app.cv.maxTex); nh = std::clamp(nh, 16, app.cv.maxTex);
+        ImGui::TextDisabled("Где останется рисунок");
+        anchorPicker(&ax, &ay);
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (iconTextButton("apply", I_NONE, "Применить", ImVec2(160 * S, 36 * S), true)) {
+            if (app.place.active) placeCommit();
+            int ox = ax == 0 ? 0 : ax == 1 ? (nw - app.cv.w) / 2 : nw - app.cv.w;
+            int oy = ay == 0 ? 0 : ay == 1 ? (nh - app.cv.h) / 2 : nh - app.cv.h;
+            app.cv.resizeCanvas(nw, nh, ox, oy);
+            fitView();
+            app.showCanvasSize = false;
+        }
+        ImGui::SameLine();
+        if (iconTextButton("cancel", I_NONE, "Отмена", ImVec2(110 * S, 36 * S))) app.showCanvasSize = false;
+    }
+    ImGui::End();
+    if (!app.showCanvasSize) init = false;
+}
+
+static void imageSizeWindow() {
+    if (!app.showImageSize) return;
+    static int nw = 0, nh = 0;
+    static bool keep = true, init = false;
+    if (!init) { nw = app.cv.w; nh = app.cv.h; init = true; }
+    if (beginDialog("Размер изображения", &app.showImageSize, 380)) {
+        ImGui::TextDisabled("Весь рисунок со слоями растягивается или сжимается.");
+        int ow = nw, oh = nh;
+        ImGui::SetNextItemWidth(120 * S); ImGui::InputInt("Ширина##iw", &nw, 0);
+        ImGui::SetNextItemWidth(120 * S); ImGui::InputInt("Высота##ih", &nh, 0);
+        if (keep && nw != ow) nh = std::max(1, (int)std::lround(nw * (double)app.cv.h / app.cv.w));
+        else if (keep && nh != oh) nw = std::max(1, (int)std::lround(nh * (double)app.cv.w / app.cv.h));
+        nw = std::clamp(nw, 16, app.cv.maxTex); nh = std::clamp(nh, 16, app.cv.maxTex);
+        ImGui::Checkbox("Сохранять пропорции", &keep);
+        for (int pc : {25, 50, 200}) {
+            char b[16]; std::snprintf(b, sizeof b, "%d%%", pc);
+            if (ImGui::Button(b, ImVec2(70 * S, 0))) { nw = std::clamp(app.cv.w * pc / 100, 16, app.cv.maxTex); nh = std::clamp(app.cv.h * pc / 100, 16, app.cv.maxTex); }
+            ImGui::SameLine();
+        }
+        ImGui::NewLine();
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (iconTextButton("apply", I_NONE, "Применить", ImVec2(160 * S, 36 * S), true)) {
+            if (app.place.active) placeCommit();
+            app.cv.scaleImage(nw, nh);
+            fitView();
+            app.showImageSize = false;
+        }
+        ImGui::SameLine();
+        if (iconTextButton("cancel", I_NONE, "Отмена", ImVec2(110 * S, 36 * S))) app.showImageSize = false;
+    }
+    ImGui::End();
+    if (!app.showImageSize) init = false;
+}
+
+static void adjustWindow() {
+    Canvas& cv = app.cv;
+    if (!app.showAdjust) { if (cv.adjPreview) { cv.adjPreview = false; cv.adj = AdjP{}; cv.markAll(); } return; }
+    bool open = true;
+    if (beginDialog("Коррекция цвета", &open, 400)) {
+        AdjP& a = cv.adj;
+        AdjP before = a;
+        ImGui::TextDisabled(cv.hasSel() ? "Меняется только выделенное на текущем слое." : "Меняется весь текущий слой.");
+        subTitle("Цвет");
+        float hue = a.hue * 360;
+        if (slider("Оттенок", &hue, -180, 180, "%.0f°", hue, "Сдвиг всех цветов по цветовому кругу")) a.hue = hue / 360;
+        slider("Насыщенность", &a.sat, -1, 1, "%+.0f%%", a.sat * 100, "−100% — чёрно-белое");
+        slider("Светлота", &a.light, -1, 1, "%+.0f%%", a.light * 100, "Темнее или светлее");
+        slider("Контраст", &a.contrast, -1, .95f, "%+.0f%%", a.contrast * 100, "Разница между светлым и тёмным");
+        subTitle("Уровни");
+        slider("Чёрная точка", &a.black, 0, .95f, "%.0f", a.black * 255, "Всё темнее этого — станет чёрным");
+        slider("Белая точка", &a.white, .05f, 1, "%.0f", a.white * 255, "Всё светлее этого — станет белым");
+        if (a.white < a.black + .05f) a.white = a.black + .05f;
+        slider("Гамма", &a.gamma, .2f, 3, "%.2f", a.gamma, "Больше 1 — светлее полутона, меньше — темнее", true);
+        toggle("Инвертировать", &a.invert, "Негатив");
+        if (std::memcmp(&before, &a, sizeof a) != 0) cv.markAll();
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (iconTextButton("apply", I_NONE, "Применить", ImVec2(150 * S, 36 * S), true)) { cv.applyAdjust(); app.showAdjust = false; }
+        ImGui::SameLine();
+        if (iconTextButton("reset", I_NONE, "Сбросить", ImVec2(110 * S, 36 * S))) { a = AdjP{}; cv.markAll(); }
+        ImGui::SameLine();
+        if (iconTextButton("cancel", I_NONE, "Отмена", ImVec2(100 * S, 36 * S))) open = false;
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Enter)) { cv.applyAdjust(); app.showAdjust = false; }
+    }
+    ImGui::End();
+    if (!open) app.showAdjust = false;
+}
+
+// Референс: картинка-образец в своём окне. Колесо — масштаб, правая кнопка — двигать, щелчок — взять цвет.
+static void refWindow() {
+    if (!app.showRef) return;
+    static float z = 0, ox = 0, oy = 0;
+    ImGui::SetNextWindowSize(ImVec2(340 * S, 300 * S), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(90 * S, app.titleH + 20 * S), ImGuiCond_FirstUseEver);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * S, 8 * S));
+    if (ImGui::Begin("Референс", &app.showRef, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        float bw = 96 * S;
+        if (ImGui::Button("Открыть…", ImVec2(bw, 0))) openFileDialog(7);
+        ImGui::SameLine();
+        if (ImGui::Button("Из буфера", ImVec2(bw, 0))) { refFromClipboard(); z = 0; }
+        tip("Вставить скопированную картинку");
+        ImGui::SameLine();
+        if (ImGui::Button("Вписать", ImVec2(-1, 0))) z = 0;
+        ImVec2 a = ImGui::GetCursorScreenPos(), av = ImGui::GetContentRegionAvail();
+        av.x = std::max(av.x, 20.f); av.y = std::max(av.y, 20.f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(a, ImVec2(a.x + av.x, a.y + av.y), cardBg(), 8 * S);
+        ImGui::InvisibleButton("area", av, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+        if (!app.refTex) {
+            const char* e = "Откройте картинку или\nвставьте её из буфера обмена";
+            ImVec2 ts = ImGui::CalcTextSize(e);
+            dl->AddText(ImVec2(a.x + (av.x - ts.x) / 2, a.y + (av.y - ts.y) / 2), P.mut, e);
+        } else {
+            float fit = std::min(av.x / app.refW, av.y / app.refH);
+            if (z <= 0) { z = fit; ox = (av.x - app.refW * z) / 2; oy = (av.y - app.refH * z) / 2; }
+            ImGuiIO& io = ImGui::GetIO();
+            if (ImGui::IsItemHovered() && io.MouseWheel != 0) {
+                float nz = std::clamp(z * std::pow(1.15f, io.MouseWheel), fit * .25f, 32.f);
+                float mx = io.MousePos.x - a.x, my = io.MousePos.y - a.y;
+                ox = mx - (mx - ox) * nz / z; oy = my - (my - oy) * nz / z; z = nz;
+            }
+            if (ImGui::IsItemActive() && (ImGui::IsMouseDragging(1) || ImGui::IsMouseDragging(2))) { ox += io.MouseDelta.x; oy += io.MouseDelta.y; }
+            if (ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {   // пипетка
+                int px = (int)((io.MousePos.x - a.x - ox) / z), py = (int)((io.MousePos.y - a.y - oy) / z);
+                if (px >= 0 && py >= 0 && px < app.refW && py < app.refH) {
+                    const uint8_t* q = &app.refPx[(size_t(py) * app.refW + px) * 4];
+                    float c[3] = {q[0] / 255.f, q[1] / 255.f, q[2] / 255.f};
+                    setColor(c);
+                }
+            }
+            if (ImGui::IsItemDeactivated()) addRecent();
+            dl->PushClipRect(a, ImVec2(a.x + av.x, a.y + av.y), true);
+            dl->AddImage((ImTextureID)(intptr_t)app.refTex, ImVec2(a.x + ox, a.y + oy), ImVec2(a.x + ox + app.refW * z, a.y + oy + app.refH * z));
+            dl->PopClipRect();
+            if (ImGui::IsItemHovered()) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); tip("Щелчок — взять цвет. Колесо — масштаб, правая кнопка — двигать."); }
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
 void drawUI() {
+    drawGuides();
     if (!app.zen) { titleBar(); panel(); statusBar(); }
     toolbar();   // в режиме «только холст» остаётся одна левая панель
     fileWindow(true);
     fileWindow(false);
     exportWindow();
     settingsWindow();
+    canvasSizeWindow();
+    imageSizeWindow();
+    adjustWindow();
+    refWindow();
     confirmWindow();
     overlays();
 }

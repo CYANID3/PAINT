@@ -7,7 +7,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <atomic>
 #include <mutex>
+#include <thread>
 #include "gl.h"
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -23,6 +25,10 @@ static const std::vector<Action> ACTS = {
     {"pick", "Пипетка", "I"},
     {"fill", "Заливка", "G", false, false, "Заливка"},
     {"hand", "Рука", "H"},
+    {"select", "Выделение", "S", false, false, "Выделение"},
+    {"lasso", "Лассо", "L", false, false, "Лассо"},
+    {"wand", "Волшебная палочка", "W", false, false, "Палочка"},
+    {"holdLine", "Прямая линия, пока зажата", "Z", true},
     {"holdHand", "Рука, пока зажата", "Space", true},
     {"holdPick", "Пипетка, пока зажата", "Alt", true},
     {"holdColor", "Цветовой круг, пока зажат", "C", true},
@@ -47,7 +53,28 @@ static const std::vector<Action> ACTS = {
     {"rotR", "Повернуть вправо", ".", false, true, "Вправо"},
     {"rot0", "Сбросить поворот", "/", false, false, "Поворот 0°"},
     {"flip", "Отразить вид", "M", false, false, "Отразить"},
+    {"selAll", "Выделить всё", "Ctrl+A", false, false, "Выделить всё"},
+    {"selNone", "Снять выделение", "Ctrl+D", false, false, "Снять выделение"},
+    {"selInvert", "Инвертировать выделение", "Ctrl+I", false, false, "Инверсия"},
+    {"copy", "Копировать", "Ctrl+C", false, false, "Копировать"},
+    {"cut", "Вырезать", "Ctrl+X", false, false, "Вырезать"},
+    {"transform", "Трансформировать: двигать, размер, поворот", "Ctrl+T", false, false, "Трансформ."},
+    {"symmetry", "Симметрия (зеркальное рисование)", "Shift+M", false, false, "Симметрия"},
+    {"grid", "Сетка", "Ctrl+'", false, false, "Сетка"},
+    {"persp", "Перспективная сетка", "P", false, false, "Перспектива"},
+    {"gray", "Просмотр в оттенках серого", "Y", false, false, "Ч/б"},
+    {"reference", "Окно-референс", "Shift+R", false, false, "Референс"},
+    {"canvasSize", "Размер холста", "Ctrl+Alt+C", false, false, "Холст"},
+    {"imageSize", "Размер изображения", "Ctrl+Alt+I", false, false, "Размер"},
+    {"crop", "Обрезать по выделению", "", false, false, "Обрезать"},
+    {"adjust", "Коррекция цвета слоя", "Ctrl+U", false, false, "Коррекция"},
+    {"flipH", "Отразить слой по горизонтали", "", false, false, "Отразить слой"},
+    {"flipV", "Отразить слой по вертикали", "", false, false, "Отразить ↕"},
     {"lNew", "Новый слой", "Shift+N", false, false, "Новый слой"},
+    {"lDup", "Дублировать слой", "Ctrl+J", false, false, "Дубль"},
+    {"lFolder", "Папка из выбранного слоя", "Ctrl+G", false, false, "В папку"},
+    {"lLockA", "Закрепить прозрачность слоя", "Shift+L", false, false, "Прозрачность"},
+    {"lClip", "Обтравочная маска", "Ctrl+Alt+G", false, false, "Обтравка"},
     {"lClear", "Очистить слой", "Delete", false, false, "Очистить"},
     {"lMerge", "Объединить с нижним", "Ctrl+E", false, false, "Объединить"},
     {"lUp", "Выбрать слой выше", "Shift+Up", false, false, "Слой выше"},
@@ -70,7 +97,9 @@ static const std::vector<Action> ACTS = {
 const std::vector<Action>& actions() { return ACTS; }
 
 static double now() { return SDL_GetTicks() / 1000.0; }
-void showToast(const std::string& s) { app.toast = s; app.toastUntil = now() + 2.0; }
+void showToast(const std::string& s) { app.toast = s; app.toastUntil = now() + 2.0 + std::min(2.0, s.size() / 60.0); }
+static std::mutex g_toastMx;            // подсказки из фоновых потоков
+static std::string g_pendingToast;
 void showHud(float x, float y, const std::string& s) { app.hud = s; app.hudX = x; app.hudY = y; app.hudUntil = now() + 0.7; }
 
 // ---------------------------------------------------------------- вид
@@ -240,13 +269,15 @@ void loadTipFromImage(const std::string& path, int mode) {
     showToast(mode == 1 ? "Новая кисть из картинки" : "Новый штамп: один клик — один отпечаток");
 }
 
-// ---------------------------------------------------------------- вставка картинки с размещением
-static bool placeBegin(uint8_t* img, int w, int h, const std::string& name) {
+// ---------------------------------------------------------------- вставка картинки и трансформация
+static LayerP layerById(int id) { for (auto& L : app.cv.layers) if (L->id == id) return L; return nullptr; }
+
+static bool placeBegin(const uint8_t* img, int w, int h, const std::string& name) {
     if (!img || w < 1 || h < 1) return false;
-    placeCancel();
+    placeCommit();
     Place& p = app.place;
     p.rgba.assign(img, img + size_t(w) * h * 4);
-    p.w = w; p.h = h; p.name = name; p.flip = false; p.drag = 0;
+    p.w = w; p.h = h; p.name = name; p.flip = false; p.drag = 0; p.rot = 0; p.kind = 0; p.layerId = 0; p.before.clear();
     Tex t = makeTex(w, h, false, p.rgba.data());
     glDeleteFramebuffers(1, &t.fbo);
     p.tex = t.tex;
@@ -256,21 +287,65 @@ static bool placeBegin(uint8_t* img, int w, int h, const std::string& name) {
     screenToDoc(sx, sy, dx, dy);
     p.cx = std::clamp(dx, 0.f, cw); p.cy = std::clamp(dy, 0.f, ch);
     p.active = true;
-    app.tool = "draw";
-    showToast("Тяните за середину или углы. Enter — применить, Esc — отмена");
     return true;
+}
+
+static uint8_t* decodeImage(const void* d, size_t n, int& w, int& h) {
+    int c;
+    return stbi_load_from_memory((const uint8_t*)d, (int)n, &w, &h, &c, 4);
 }
 
 bool placeFromFile(const std::string& path) {
     size_t n = 0;
     void* d = SDL_LoadFile(path.c_str(), &n);
     if (!d) return false;
-    int w, h, c;
-    uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4);
+    int w, h;
+    uint8_t* img = decodeImage(d, n, w, h);
     SDL_free(d);
     bool ok = placeBegin(img, w, h, fileStem(path));
     if (img) stbi_image_free(img);
+    if (ok) showToast("Тяните за середину, углы или кружок сверху. Enter — применить, Esc — отмена");
     return ok;
+}
+
+// Что скопировано из Molbert: при вставке кладём на то же место.
+static std::vector<uint8_t> g_clipPng, g_clipBmp;
+static int g_clipX = 0, g_clipY = 0, g_clipW = 0, g_clipH = 0;
+
+static const void* SDLCALL clipData(void*, const char* mime, size_t* size) {
+    const std::vector<uint8_t>* v = nullptr;
+    if (mime && std::strcmp(mime, "image/png") == 0) v = &g_clipPng;
+    if (mime && std::strcmp(mime, "image/bmp") == 0) v = &g_clipBmp;
+    if (!v || v->empty()) { *size = 0; return nullptr; }
+    *size = v->size();
+    return v->data();
+}
+
+void copySelection(bool cut) {
+    Canvas& cv = app.cv;
+    if (app.place.active) placeCommit();
+    if (cv.active().folder) { showToast("Выберите слой, а не папку"); return; }
+    Rect r;
+    auto img = cv.copySel(r);
+    if (img.empty()) { showToast("Нечего копировать — слой пуст"); return; }
+    g_clipPng.clear(); g_clipBmp.clear();
+    stbi_write_png_compression_level = 3;
+    stbi_write_png_to_func(pngToVec, &g_clipPng, r.w(), r.h(), 4, img.data(), r.w() * 4);
+    std::vector<uint8_t> flat(size_t(r.w()) * r.h() * 3);   // BMP — на белом: многие программы не понимают прозрачность
+    for (size_t i = 0; i < size_t(r.w()) * r.h(); ++i) {
+        unsigned a = img[i * 4 + 3];
+        for (int k = 0; k < 3; ++k) flat[i * 3 + k] = (uint8_t)((img[i * 4 + k] * a + 255 * (255 - a) + 127) / 255);
+    }
+    stbi_write_bmp_to_func(pngToVec, &g_clipBmp, r.w(), r.h(), 3, flat.data());
+    const char* mimes[] = {"image/png", "image/bmp"};
+    SDL_SetClipboardData(clipData, nullptr, nullptr, mimes, 2);
+    g_clipX = r.x0; g_clipY = r.y0; g_clipW = r.w(); g_clipH = r.h();
+    if (cut) {
+        std::string why;
+        if (!cv.canPaint(&why)) { showToast("Скопировано. Вырезать нельзя: " + why); return; }
+        cv.clearLayer();
+        showToast("Вырезано");
+    } else showToast("Скопировано");
 }
 
 bool placeFromClipboard() {
@@ -279,13 +354,19 @@ bool placeFromClipboard() {
         size_t n = 0;
         void* d = SDL_GetClipboardData(mt, &n);
         if (!d) continue;
-        int w, h, c;
-        uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4);
+        int w, h;
+        uint8_t* img = decodeImage(d, n, w, h);
         SDL_free(d);
         if (!img) continue;
         bool ok = placeBegin(img, w, h, "Вставка");
         stbi_image_free(img);
-        if (ok) return true;
+        if (ok) {
+            if (w == g_clipW && h == g_clipH) {   // своё — на прежнее место, в натуральную величину
+                app.place.sc = 1; app.place.cx = g_clipX + w * .5f; app.place.cy = g_clipY + h * .5f;
+            }
+            showToast("Тяните за середину, углы или кружок сверху. Enter — применить, Esc — отмена");
+            return true;
+        }
     }
     if (SDL_HasClipboardText()) {   // в буфере путь к файлу картинки
         char* t = SDL_GetClipboardText();
@@ -293,52 +374,98 @@ bool placeFromClipboard() {
         SDL_free(t);
         while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
         if (s.size() > 1 && s.front() == '"' && s.back() == '"') s = s.substr(1, s.size() - 2);
-        if (!s.empty() && placeFromFile(s)) return true;
+        if (!s.empty() && s.size() < 1024 && placeFromFile(s)) return true;
     }
     showToast("В буфере обмена нет картинки");
     return false;
 }
 
+// Ctrl+T: выделенное (или весь слой) поднимается в рамку — двигать, масштабировать, поворачивать.
+void transformBegin() {
+    Canvas& cv = app.cv;
+    if (app.place.active) { placeCommit(); return; }
+    std::string why;
+    if (!cv.canPaint(&why)) { showToast(why); return; }
+    Layer& L = cv.active();
+    cv.update();
+    Rect full{0, 0, cv.w, cv.h};
+    std::vector<uint8_t> before = cv.read(L.t, full);
+    Rect r;
+    std::vector<uint8_t> img = cv.copySel(r);
+    if (img.empty()) { showToast("Нечего трансформировать — слой пуст"); return; }
+    std::vector<uint8_t> after = before;   // убираем поднятое со слоя
+    for (int y = r.y0; y < r.y1; ++y) for (int x = r.x0; x < r.x1; ++x) {
+        unsigned k = cv.hasSel() ? 255 - cv.sel[size_t(y) * cv.w + x] : 0;
+        uint8_t* d = &after[(size_t(y) * cv.w + x) * 4];
+        for (int c = 0; c < 4; ++c) d[c] = (uint8_t)((d[c] * k + 127) / 255);
+    }
+    cv.write(L.t, full, after);
+    cv.markAll();
+    std::string name = L.name;
+    int id = L.id;
+    if (!placeBegin(img.data(), r.w(), r.h(), name)) { cv.write(L.t, full, before); return; }
+    Place& p = app.place;
+    p.kind = 1; p.layerId = id; p.before = std::move(before);
+    p.sc = 1; p.cx = r.x0 + r.w() * .5f; p.cy = r.y0 + r.h() * .5f;
+    showToast("Трансформация: середина — двигать, углы — размер, кружок — поворот. Enter — готово");
+}
+
 void placeCancel() {
     Place& p = app.place;
+    if (p.active && p.kind == 1) {   // вернуть слой как было
+        if (auto L = layerById(p.layerId)) { app.cv.write(L->t, Rect{0, 0, app.cv.w, app.cv.h}, p.before); app.cv.markAll(); }
+    }
     if (p.tex) glDeleteTextures(1, &p.tex);
-    p.tex = 0; p.active = false; p.rgba.clear(); p.drag = 0;
+    p.tex = 0; p.active = false; p.rgba.clear(); p.before.clear(); p.before.shrink_to_fit(); p.drag = 0;
     if (app.mode == M_PLACE) app.mode = M_NONE;
 }
 
 void placeFitCanvas() {
     Place& p = app.place;
     if (!p.active) return;
-    p.sc = std::min((float)app.cv.w / p.w, (float)app.cv.h / p.h);
+    float c = std::fabs(std::cos(p.rot)), s = std::fabs(std::sin(p.rot));
+    float bw = p.w * c + p.h * s, bh = p.w * s + p.h * c;
+    p.sc = std::min((float)app.cv.w / bw, (float)app.cv.h / bh);
     p.cx = app.cv.w * .5f; p.cy = app.cv.h * .5f;
 }
 
-// Растеризуем с усреднением (при уменьшении) и билинейно (при увеличении) в новый слой.
+// Растеризуем с поворотом: усреднение при уменьшении, билинейно при увеличении.
 void placeCommit() {
     Place& p = app.place;
     if (!p.active) return;
     Canvas& cv = app.cv;
     float hw = p.w * p.sc / 2, hh = p.h * p.sc / 2;
-    int x0 = std::max(0, (int)std::floor(p.cx - hw)), y0 = std::max(0, (int)std::floor(p.cy - hh));
-    int x1 = std::min(cv.w, (int)std::ceil(p.cx + hw)), y1 = std::min(cv.h, (int)std::ceil(p.cy + hh));
-    if (x1 <= x0 || y1 <= y0) { showToast("Картинка за пределами холста"); placeCancel(); return; }
+    float cr = std::cos(p.rot), sr = std::sin(p.rot);
+    float ex = std::fabs(hw * cr) + std::fabs(hh * sr), ey = std::fabs(hw * sr) + std::fabs(hh * cr);
+    int x0 = std::max(0, (int)std::floor(p.cx - ex)), y0 = std::max(0, (int)std::floor(p.cy - ey));
+    int x1 = std::min(cv.w, (int)std::ceil(p.cx + ex)), y1 = std::min(cv.h, (int)std::ceil(p.cy + ey));
+    LayerP target = p.kind == 1 ? layerById(p.layerId) : nullptr;
+    if (p.kind == 1 && !target) { placeCancel(); return; }
+    if (x1 <= x0 || y1 <= y0) {
+        if (p.kind == 1) { placeCancel(); showToast("Рамка за пределами холста — отменено"); return; }
+        showToast("Картинка за пределами холста"); placeCancel(); return;
+    }
     std::vector<float> src(size_t(p.w) * p.h * 4);   // premultiplied
     for (size_t i = 0; i < size_t(p.w) * p.h; ++i) {
         float a = p.rgba[i * 4 + 3] / 255.f;
         for (int k = 0; k < 3; ++k) src[i * 4 + k] = p.rgba[i * 4 + k] * a;
         src[i * 4 + 3] = p.rgba[i * 4 + 3];
     }
-    auto at = [&](int x, int y, int k) { x = std::clamp(x, 0, p.w - 1); y = std::clamp(y, 0, p.h - 1); return src[(size_t(y) * p.w + x) * 4 + k]; };
-    int sub = std::clamp((int)std::ceil(1.f / p.sc), 1, 8);
+    auto at = [&](int x, int y, int k) {
+        if (x < 0 || y < 0 || x >= p.w || y >= p.h) return 0.f;   // за краем — прозрачно: края сглаживаются
+        return src[(size_t(y) * p.w + x) * 4 + k];
+    };
+    int sub = std::clamp((int)std::ceil(1.f / p.sc), 2, 8);
     Rect r{x0, y0, x1, y1};
     std::vector<uint8_t> out(size_t(r.w()) * r.h() * 4, 0);
     for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
         float acc[4] = {0, 0, 0, 0};
         for (int j = 0; j < sub; ++j) for (int i = 0; i < sub; ++i) {
-            float dx = x + (i + .5f) / sub, dy = y + (j + .5f) / sub;
-            float u = (dx - (p.cx - hw)) / p.sc - .5f, v = (dy - (p.cy - hh)) / p.sc - .5f;
-            if (u < -.5f || v < -.5f || u > p.w - .5f || v > p.h - .5f) continue;
-            if (p.flip) u = p.w - 1 - u;
+            float dx = x + (i + .5f) / sub - p.cx, dy = y + (j + .5f) / sub - p.cy;
+            float lx = (dx * cr + dy * sr) / p.sc + p.w * .5f, ly = (-dx * sr + dy * cr) / p.sc + p.h * .5f;
+            if (lx < 0 || ly < 0 || lx > p.w || ly > p.h) continue;
+            if (p.flip) lx = p.w - lx;
+            float u = lx - .5f, v = ly - .5f;
             int ux = (int)std::floor(u), vy = (int)std::floor(v);
             float fx = u - ux, fy = v - vy;
             for (int k = 0; k < 4; ++k)
@@ -347,11 +474,70 @@ void placeCommit() {
         uint8_t* o = &out[(size_t(y - y0) * r.w() + (x - x0)) * 4];
         for (int k = 0; k < 4; ++k) o[k] = (uint8_t)std::clamp(std::lround(acc[k] / (sub * sub)), 0L, 255L);
     }
+    if (p.kind == 1) {   // обратно в тот же слой, поверх оставшегося
+        Rect full{0, 0, cv.w, cv.h};
+        std::vector<uint8_t> cur = cv.read(target->t, full);
+        for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+            const uint8_t* s = &out[(size_t(y - y0) * r.w() + (x - x0)) * 4];
+            uint8_t* d = &cur[(size_t(y) * cv.w + x) * 4];
+            unsigned ia = 255 - s[3];
+            for (int c = 0; c < 4; ++c) d[c] = (uint8_t)std::min(255u, s[c] + (d[c] * ia + 127) / 255);
+        }
+        cv.write(target->t, full, cur);
+        std::vector<uint8_t> before = std::move(p.before);
+        cv.pushPixels(*target, full, std::move(before), std::move(cur));
+        cv.selNone();
+        p.before.clear();
+        p.kind = 0;   // чтобы placeCancel не вернул старое
+        placeCancel();
+        cv.markAll();
+        return;
+    }
     auto L = cv.makeLayer(p.name.empty() ? "Картинка" : p.name);
     cv.putPixels(*L, r, out);
     cv.addLayer(L);
     placeCancel();
     showToast("Картинка добавлена новым слоем");
+}
+
+// ---------------------------------------------------------------- референс
+static void refSet(const uint8_t* img, int w, int h, const std::string& path) {
+    if (app.refTex) glDeleteTextures(1, &app.refTex);
+    Tex t = makeTex(w, h, false, img);
+    glDeleteFramebuffers(1, &t.fbo);
+    app.refTex = t.tex; app.refW = w; app.refH = h;
+    app.refPx.assign(img, img + size_t(w) * h * 4);
+    app.refPath = path;
+    app.showRef = true;
+}
+
+void refLoad(const std::string& path) {
+    size_t n = 0;
+    void* d = SDL_LoadFile(path.c_str(), &n);
+    if (!d) { showToast("Не удалось открыть картинку"); return; }
+    int w, h;
+    uint8_t* img = decodeImage(d, n, w, h);
+    SDL_free(d);
+    if (!img) { showToast("Формат картинки не поддерживается"); return; }
+    refSet(img, w, h, path);
+    stbi_image_free(img);
+}
+
+void refFromClipboard() {
+    for (const char* mt : {"image/png", "image/bmp", "image/jpeg"}) {
+        if (!SDL_HasClipboardData(mt)) continue;
+        size_t n = 0;
+        void* d = SDL_GetClipboardData(mt, &n);
+        if (!d) continue;
+        int w, h;
+        uint8_t* img = decodeImage(d, n, w, h);
+        SDL_free(d);
+        if (!img) continue;
+        refSet(img, w, h, "");
+        stbi_image_free(img);
+        return;
+    }
+    showToast("В буфере обмена нет картинки");
 }
 
 // ---------------------------------------------------------------- файлы
@@ -371,11 +557,16 @@ void openFileDialog(int kind) {
     static const SDL_DialogFileFilter fOpen[] = {{"Рисунки", "molbert;png;jpg;jpeg;bmp;tga;gif;psd"}, {"Все файлы", "*"}};
     static const SDL_DialogFileFilter fImg[] = {{"Картинки", "png;jpg;jpeg;bmp;tga;gif;psd"}};
     static const SDL_DialogFileFilter fProj[] = {{"Проект Molbert", "molbert"}};
+    static const SDL_DialogFileFilter fBrush[] = {{"Набор кистей Molbert", "molbrush"}};
+    static const SDL_DialogFileFilter fAvi[] = {{"Видео AVI", "avi"}};
     static SDL_DialogFileFilter fExp[1];
     void* ud = (void*)(intptr_t)kind;
     switch (kind) {
     case 0: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fOpen, 2, nullptr, false); break;
-    case 1: case 4: case 5: case 6: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fImg, 1, nullptr, false); break;
+    case 8: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fBrush, 1, nullptr); break;
+    case 9: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fBrush, 1, nullptr, false); break;
+    case 10: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fAvi, 1, nullptr); break;
+    case 1: case 4: case 5: case 6: case 7: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fImg, 1, nullptr, false); break;
     case 2: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fProj, 1, app.docPath.empty() ? nullptr : app.docPath.c_str()); break;
     case 3:
         fExp[0] = {kExportName[app.exportFmt], kExportExt[app.exportFmt]};
@@ -419,6 +610,18 @@ void openPath(const std::string& p) {
     }
 }
 
+static bool saveBrushes(const std::string& path);
+static void loadBrushes(const std::string& path);
+static void saveTimelapse(const std::string& path);
+static void removeAutosave();
+
+static bool saveTo(const std::string& p) {
+    if (app.place.active) placeCommit();
+    if (!app.cv.saveProject(p)) return false;
+    removeAutosave();
+    return true;
+}
+
 static void processDialogs() {
     std::vector<DlgResult> q;
     { std::lock_guard<std::mutex> lk(dlgMx); q.swap(dlgQueue); }
@@ -430,7 +633,7 @@ static void processDialogs() {
         case 1: if (!placeFromFile(p)) showToast("Не удалось открыть картинку"); break;
         case 2:
             if (!hasExt(p, ".molbert")) p += ".molbert";
-            if (app.cv.saveProject(p)) {
+            if (saveTo(p)) {
                 app.docPath = p; addRecentFile(p); showToast("Сохранено");
                 if (!app.afterSave.empty()) runPending(app.afterSave);
             } else showToast("Не удалось сохранить");
@@ -439,10 +642,15 @@ static void processDialogs() {
         case 3: {
             std::string ext = std::string(".") + kExportExt[app.exportFmt];
             if (!hasExt(p, ext.c_str()) && !(app.exportFmt == 1 && hasExt(p, ".jpeg"))) p += ext;
+            if (app.place.active) placeCommit();
             bool ok = app.cv.saveImage(p, app.exportFmt, app.jpgQ, app.exportBg);
             showToast(ok ? std::string("Экспортировано: ") + kExportName[app.exportFmt] : "Не удалось экспортировать");
             break;
         }
+        case 7: refLoad(p); break;
+        case 8: if (!hasExt(p, ".molbrush")) p += ".molbrush"; showToast(saveBrushes(p) ? "Набор кистей сохранён" : "Не удалось сохранить"); break;
+        case 9: loadBrushes(p); break;
+        case 10: if (!hasExt(p, ".avi")) p += ".avi"; saveTimelapse(p); break;
         case 4: loadTipFromImage(p, 0); break;
         case 5: loadTipFromImage(p, 1); break;
         case 6: loadTipFromImage(p, 2); break;
@@ -452,9 +660,247 @@ static void processDialogs() {
 
 void saveProject(bool as) {
     if (as || app.docPath.empty()) { openFileDialog(2); return; }
-    if (app.cv.saveProject(app.docPath)) { addRecentFile(app.docPath); showToast("Сохранено"); }
+    if (saveTo(app.docPath)) { addRecentFile(app.docPath); showToast("Сохранено"); }
     else showToast("Не удалось сохранить");
 }
+
+// ---------------------------------------------------------------- фоновые задачи
+static std::atomic<int> g_workers{0};
+static std::atomic<bool> g_autosaving{false};
+
+static std::string autosavePath() { return app.prefDir + "autosave.molbert"; }
+static std::string recoveredPath() { return app.prefDir + "recovered.molbert"; }
+
+static void removeAutosave() {
+    SDL_RemovePath(autosavePath().c_str());
+    SDL_RemovePath((app.prefDir + "autosave.txt").c_str());
+}
+
+// После сбоя: прошлый автосейв откладываем отдельно и предлагаем восстановить.
+static void checkRecovery() {
+    SDL_PathInfo info;
+    if (SDL_GetPathInfo(autosavePath().c_str(), &info)) {
+        SDL_RemovePath(recoveredPath().c_str());
+        SDL_RenamePath(autosavePath().c_str(), recoveredPath().c_str());
+        size_t n = 0;
+        char* t = (char*)SDL_LoadFile((app.prefDir + "autosave.txt").c_str(), &n);
+        std::string doc = t ? std::string(t, n) : "";
+        SDL_free(t);
+        SDL_SaveFile((app.prefDir + "recovered.txt").c_str(), doc.data(), doc.size());
+        SDL_RemovePath((app.prefDir + "autosave.txt").c_str());
+    }
+    if (SDL_GetPathInfo(recoveredPath().c_str(), &info)) {
+        app.recoveryPath = recoveredPath();
+        size_t n = 0;
+        char* t = (char*)SDL_LoadFile((app.prefDir + "recovered.txt").c_str(), &n);
+        app.recoveryDoc = t ? std::string(t, n) : "";
+        SDL_free(t);
+    }
+}
+
+void dropRecovery() {
+    SDL_RemovePath(recoveredPath().c_str());
+    SDL_RemovePath((app.prefDir + "recovered.txt").c_str());
+    app.recoveryPath.clear(); app.recoveryDoc.clear();
+}
+
+void recoverAutosave() {
+    if (app.recoveryPath.empty()) return;
+    if (app.cv.loadProject(app.recoveryPath)) {
+        app.docPath = app.recoveryDoc;
+        app.cv.modified = true;   // ещё не сохранено туда, где лежал рисунок
+        fitView();
+        app.showStart = app.showFile = false;
+        showToast("Рисунок восстановлен — сохраните его");
+        dropRecovery();
+    } else showToast("Не удалось восстановить");
+}
+
+static void autosaveTick() {
+    static double last = now();
+    static int lastEdit = -1;
+    Canvas& cv = app.cv;
+    if (app.autosaveMin <= 0 || !cv.modified || cv.drawing || app.place.active || g_autosaving) return;
+    static double period = getenv("MOLBERT_AUTOSAVE_SEC") ? std::atof(getenv("MOLBERT_AUTOSAVE_SEC")) : 0;   // для проверки
+    if (cv.editCount == lastEdit || now() - last < (period > 0 ? period : app.autosaveMin * 60.0)) return;
+    last = now(); lastEdit = cv.editCount;
+    auto snap = cv.snapshot(true);
+    std::string doc = app.docPath, path = autosavePath(), info = app.prefDir + "autosave.txt";
+    g_autosaving = true; ++g_workers;
+    std::thread([snap, doc, path, info] {
+        if (Canvas::writeProject(*snap, path)) SDL_SaveFile(info.c_str(), doc.data(), doc.size());
+        g_autosaving = false; --g_workers;
+    }).detach();
+}
+
+// ---------------------------------------------------------------- таймлапс
+static void timelapseTick() {
+    static int last = -1;
+    static double lastT = 0;
+    Canvas& cv = app.cv;
+    if (!app.timelapse || cv.drawing || app.place.active || cv.editCount == last || now() - lastT < .35) return;
+    if (g_workers > 3) return;
+    last = cv.editCount; lastT = now();
+    int w, h;
+    auto px = cv.smallRGBA(960, w, h);
+    ++g_workers;
+    std::thread([px = std::move(px), w, h] {
+        std::vector<uint8_t> jpg;
+        stbi_write_jpg_to_func(pngToVec, &jpg, w, h, 4, px.data(), 82);
+        {
+            std::lock_guard<std::mutex> lk(app.cv.tlMx);
+            auto& tl = app.cv.tl;
+            tl.push_back(std::move(jpg));
+            if (tl.size() > 1600) {   // слишком длинно — оставляем каждый второй кадр
+                std::vector<std::vector<uint8_t>> t2;
+                bool even = tl.size() % 2 == 0;
+                for (size_t i = 0; i < tl.size(); i += 2) t2.push_back(std::move(tl[i]));
+                if (even) t2.push_back(std::move(tl.back()));
+                tl.swap(t2);
+            }
+        }
+        --g_workers;
+    }).detach();
+}
+
+// Видео MJPEG в AVI: открывается в VLC, браузерах, большинстве плееров и видеоредакторов.
+static bool writeAvi(const std::string& path, const std::vector<std::vector<uint8_t>>& frames, int w, int h, int fps) {
+    std::vector<uint8_t> o;
+    auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) o.push_back((v >> (i * 8)) & 255); };
+    auto u16 = [&](uint16_t v) { o.push_back(v & 255); o.push_back(v >> 8); };
+    auto cc = [&](const char* s) { o.insert(o.end(), s, s + 4); };
+    auto at = [&](size_t pos, uint32_t v) { for (int i = 0; i < 4; ++i) o[pos + i] = (v >> (i * 8)) & 255; };
+    uint32_t maxSz = 0;
+    for (auto& f : frames) maxSz = std::max(maxSz, (uint32_t)f.size());
+    cc("RIFF"); size_t riff = o.size(); u32(0); cc("AVI ");
+    cc("LIST"); size_t hdrl = o.size(); u32(0); cc("hdrl");
+    cc("avih"); u32(56);
+    u32(1000000 / fps); u32(maxSz * fps); u32(0); u32(0x10); u32((uint32_t)frames.size()); u32(0); u32(1); u32(maxSz + 8);
+    u32(w); u32(h); u32(0); u32(0); u32(0); u32(0);
+    cc("LIST"); size_t strl = o.size(); u32(0); cc("strl");
+    cc("strh"); u32(56);
+    cc("vids"); cc("MJPG"); u32(0); u16(0); u16(0); u32(0); u32(1); u32(fps); u32(0); u32((uint32_t)frames.size()); u32(maxSz + 8);
+    u32(0xFFFFFFFF); u32(0); u16(0); u16(0); u16((uint16_t)w); u16((uint16_t)h);
+    cc("strf"); u32(40);
+    u32(40); u32(w); u32(h); u16(1); u16(24); cc("MJPG"); u32(w * h * 3); u32(0); u32(0); u32(0); u32(0);
+    at(strl, (uint32_t)(o.size() - strl - 4));
+    at(hdrl, (uint32_t)(o.size() - hdrl - 4));
+    cc("LIST"); size_t movi = o.size(); u32(0); cc("movi");
+    size_t moviStart = movi + 4;
+    std::vector<std::pair<uint32_t, uint32_t>> idx;
+    for (auto& f : frames) {
+        idx.push_back({(uint32_t)(o.size() - moviStart), (uint32_t)f.size()});
+        cc("00dc"); u32((uint32_t)f.size());
+        o.insert(o.end(), f.begin(), f.end());
+        if (f.size() & 1) o.push_back(0);
+    }
+    at(movi, (uint32_t)(o.size() - movi - 4));
+    cc("idx1"); u32((uint32_t)(idx.size() * 16));
+    for (auto& e : idx) { cc("00dc"); u32(0x10); u32(e.first); u32(e.second); }
+    at(riff, (uint32_t)(o.size() - riff - 4));
+    return SDL_SaveFile(path.c_str(), o.data(), o.size());
+}
+
+static void saveTimelapse(const std::string& path) {
+    std::vector<std::vector<uint8_t>> frames;
+    { std::lock_guard<std::mutex> lk(app.cv.tlMx); frames = app.cv.tl; }
+    if (frames.size() < 2) { showToast("Таймлапс пуст — порисуйте немного"); return; }
+    int w, h;
+    auto pin = [&](const std::vector<uint8_t>& f, int& iw, int& ih) { int c; return stbi_load_from_memory(f.data(), (int)f.size(), &iw, &ih, &c, 3); };
+    { uint8_t* l = pin(frames.back(), w, h); if (!l) { showToast("Не удалось собрать видео"); return; } stbi_image_free(l); }
+    showToast("Собираю видео…");
+    ++g_workers;
+    std::thread([frames = std::move(frames), w, h, path, pin]() mutable {
+        for (auto& f : frames) {   // кадры другого размера (холст меняли) — вписываем на белое поле
+            int iw, ih, c;
+            if (!stbi_info_from_memory(f.data(), (int)f.size(), &iw, &ih, &c) || (iw == w && ih == h)) continue;
+            uint8_t* img = pin(f, iw, ih);
+            if (!img) continue;
+            std::vector<uint8_t> out(size_t(w) * h * 3, 255);
+            float s = std::min((float)w / iw, (float)h / ih);
+            int ow = (int)(iw * s), oh = (int)(ih * s), ox = (w - ow) / 2, oy = (h - oh) / 2;
+            for (int y = 0; y < oh; ++y) for (int x = 0; x < ow; ++x) {
+                int sx = std::min(iw - 1, (int)(x / s)), sy = std::min(ih - 1, (int)(y / s));
+                std::memcpy(&out[(size_t(y + oy) * w + x + ox) * 3], &img[(size_t(sy) * iw + sx) * 3], 3);
+            }
+            stbi_image_free(img);
+            f.clear();
+            stbi_write_jpg_to_func(pngToVec, &f, w, h, 3, out.data(), 85);
+        }
+        int fps = std::clamp((int)frames.size() / 15, 6, 30);
+        for (int i = 0; i < fps * 2; ++i) frames.push_back(frames.back());   // готовый рисунок пару секунд
+        bool ok = writeAvi(path, frames, w, h, fps);
+        { std::lock_guard<std::mutex> lk(g_toastMx); g_pendingToast = ok ? "Таймлапс сохранён" : "Не удалось сохранить видео"; }
+        --g_workers;
+    }).detach();
+}
+
+void exportTimelapse() {
+    size_t n;
+    { std::lock_guard<std::mutex> lk(app.cv.tlMx); n = app.cv.tl.size(); }
+    if (n < 2) { showToast("Таймлапс пуст — он пишется, пока вы рисуете"); return; }
+    openFileDialog(10);
+}
+
+// ---------------------------------------------------------------- наборы кистей
+// .molbrush: строка «MOLBRUSH1», затем для каждой кисти строка параметров и PNG формы (если есть).
+static bool saveBrushes(const std::string& path) {
+    std::vector<uint8_t> o;
+    auto put = [&](const std::string& s) { o.insert(o.end(), s.begin(), s.end()); };
+    put("MOLBRUSH1\n");
+    for (auto& b : app.brushes) {
+        put("brush=" + brushLine(b) + "\n");
+        size_t n = 0;
+        void* d = b.tip.empty() ? nullptr : SDL_LoadFile((app.prefDir + b.tip).c_str(), &n);
+        put("tip=" + std::to_string(d ? n : 0) + "\n");
+        if (d) { o.insert(o.end(), (uint8_t*)d, (uint8_t*)d + n); SDL_free(d); }
+        put("\n");
+    }
+    return SDL_SaveFile(path.c_str(), o.data(), o.size());
+}
+
+static void loadBrushes(const std::string& path) {
+    size_t n = 0;
+    char* d = (char*)SDL_LoadFile(path.c_str(), &n);
+    if (!d) { showToast("Не удалось открыть набор"); return; }
+    std::string all(d, n);
+    SDL_free(d);
+    if (all.rfind("MOLBRUSH1\n", 0) != 0) { showToast("Это не набор кистей Molbert"); return; }
+    size_t p = 10;
+    int added = 0;
+    auto line = [&](std::string& out) {
+        size_t e = all.find('\n', p);
+        if (e == std::string::npos) return false;
+        out = all.substr(p, e - p); p = e + 1;
+        return true;
+    };
+    std::string l;
+    while (line(l)) {
+        if (l.rfind("brush=", 0) != 0) continue;
+        Brush b;
+        if (!parseBrushLine(l.substr(6), b)) continue;
+        std::string t;
+        if (!line(t) || t.rfind("tip=", 0) != 0) break;
+        size_t sz = (size_t)std::strtoull(t.c_str() + 4, nullptr, 10);
+        if (p + sz > all.size()) break;
+        b.tip.clear();
+        if (sz) {
+            std::string name = "tip_" + std::to_string(SDL_GetTicksNS()) + "_" + std::to_string(added) + ".png";
+            if (SDL_SaveFile((app.prefDir + name).c_str(), all.data() + p, sz)) b.tip = name;
+        }
+        p += sz;
+        if (p < all.size() && all[p] == '\n') ++p;
+        std::string base = b.name;
+        for (int k = 2; std::any_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == b.name; }); ++k)
+            b.name = base + " " + std::to_string(k);
+        app.brushes.push_back(b);
+        ++added;
+    }
+    saveSettings();
+    showToast(added ? "Добавлено кистей: " + std::to_string(added) : "В наборе нет кистей");
+}
+
+void exportBrushes() { openFileDialog(8); }
 
 // Заголовок для панели задач Windows (в самом окне рисуется своя строка заголовка).
 void updateTitle() {
@@ -506,6 +952,7 @@ static std::string holdTool(const std::string& id) {
     if (id == "holdSize") return "size";
     if (id == "holdRot") return "rot";
     if (id == "holdOp") return "opac";
+    if (id == "holdLine") return "line";
     return "";
 }
 std::string curTool() { std::string t = holdTool(app.hold); return t.empty() ? app.tool : t; }
@@ -549,7 +996,9 @@ static void syncHold() {
     }
     if (h.empty()) {
         std::string m = modStr(SDL_GetModState());
-        if (!m.empty()) for (auto& a : ACTS) if (a.hold && app.binds[a.id] == m) { h = a.id; break; }
+        // с инструментом выделения Shift и Alt — добавить и вычесть, а не удержание
+        bool selMods = app.tool == "select" && (m == "Shift" || m == "Alt");
+        if (!m.empty() && !selMods) for (auto& a : ACTS) if (a.hold && app.binds[a.id] == m) { h = a.id; break; }
     }
     if (h == "holdColor" && app.hold != "holdColor") openWheel(app.hx, app.hy, false);
     if (app.hold == "holdColor" && h != "holdColor" && app.wheel.open && !app.wheel.sticky && app.mode != M_WHEEL) app.wheel.open = false;
@@ -600,8 +1049,31 @@ void runAction(const std::string& id) {
     else if (id == "pick") app.tool = "pick";
     else if (id == "fill") app.tool = "fill";
     else if (id == "hand") app.tool = "hand";
-    else if (id == "undo") cv.undo();
-    else if (id == "redo" || id == "redo2") cv.redo();
+    else if (id == "select") { app.tool = "select"; if (app.selMode > 1) app.selMode = 0; }
+    else if (id == "lasso") { app.tool = "select"; app.selMode = 2; }
+    else if (id == "wand") { app.tool = "select"; app.selMode = 3; }
+    else if (id == "undo") { if (app.place.active) placeCancel(); else cv.undo(); }
+    else if (id == "redo" || id == "redo2") { if (!app.place.active) cv.redo(); }
+    else if (id == "selAll") cv.selAll();
+    else if (id == "selNone") cv.selNone();
+    else if (id == "selInvert") cv.selInvert();
+    else if (id == "copy") copySelection(false);
+    else if (id == "cut") copySelection(true);
+    else if (id == "transform") transformBegin();
+    else if (id == "symmetry") { if (cv.symY && !cv.symX) cv.symY = false; else cv.symX = !cv.symX; showToast(cv.symX ? "Симметрия включена: ось можно перетащить за кружок" : "Симметрия выключена"); }
+    else if (id == "grid") app.grid = !app.grid;
+    else if (id == "persp") { app.persp = app.persp ? 0 : 2; if (app.persp) { perspReset(); showToast("Перспектива: перетаскивайте точки схода. Прямые — по линиям (зажмите Z)"); } }
+    else if (id == "gray") { app.gray = !app.gray; showToast(app.gray ? "Оттенки серого — проверка тона" : "Цветной просмотр"); }
+    else if (id == "reference") app.showRef = !app.showRef;
+    else if (id == "canvasSize") app.showCanvasSize = true;
+    else if (id == "imageSize") app.showImageSize = true;
+    else if (id == "crop") { if (app.place.active) placeCommit(); if (cv.cropToSel()) fitView(); else showToast("Сначала выделите область"); }
+    else if (id == "adjust") { std::string why; if (cv.canPaint(&why)) { cv.adj = AdjP{}; cv.adjPreview = true; app.showAdjust = true; } else showToast(why); }
+    else if (id == "flipH" || id == "flipV") { std::string why; if (cv.canPaint(&why)) cv.flipLayer(id == "flipH"); else showToast(why); }
+    else if (id == "lDup") cv.duplicateLayer();
+    else if (id == "lFolder") cv.addFolder();
+    else if (id == "lLockA") { Layer& L = cv.active(); if (!L.folder) { L.lockA = !L.lockA; cv.touched(); showToast(L.lockA ? "Прозрачность закреплена: краска только поверх нарисованного" : "Прозрачность свободна"); } }
+    else if (id == "lClip") { Layer& L = cv.active(); if (!L.folder) { L.clip = !L.clip; cv.touched(); showToast(L.clip ? "Обтравочная маска: слой виден только поверх нижнего" : "Обтравочная маска снята"); } }
     else if (id == "smaller") bump(true, 1 / 1.12f);
     else if (id == "bigger") bump(true, 1.12f);
     else if (id == "opLess") bump(false, -.05f);
@@ -616,7 +1088,7 @@ void runAction(const std::string& id) {
     else if (id == "rot0") rotBy(0, true);
     else if (id == "flip") flipView();
     else if (id == "lNew") cv.addLayer();
-    else if (id == "lClear") cv.clearLayer();
+    else if (id == "lClear") { std::string why; if (cv.canPaint(&why)) cv.clearLayer(); else showToast(why); }
     else if (id == "lMerge") cv.mergeDown();
     else if (id == "lUp") cv.selectLayer(cv.ai + 1);
     else if (id == "lDown") cv.selectLayer(cv.ai - 1);
@@ -635,10 +1107,23 @@ void runAction(const std::string& id) {
     else if (id.size() == 2 && id[0] == 'p') selectBrush(id[1] - '1');
 }
 
+std::vector<std::string> bindConflicts(const std::string& id) {
+    std::vector<std::string> r;
+    std::string k = app.binds[id];
+    if (k.empty()) return r;
+    for (auto& a : ACTS) if (id != a.id && app.binds[a.id] == k) r.push_back(a.label);
+    return r;
+}
+
 static void commitBind(const std::string& k) {
     for (auto& a : ACTS)
-        if (a.id != app.capture && app.binds[a.id] == k) { app.binds[a.id] = ""; showToast(std::string("Снято с «") + a.label + "»"); }
+        if (a.id != app.capture && app.binds[a.id] == k) {
+            app.binds[a.id] = "";
+            g_explicitBinds.push_back(a.id);
+            showToast(k + " теперь — «" + itemLabel(app.capture) + "». У «" + a.label + "» клавиши больше нет");
+        }
     app.binds[app.capture] = k;
+    g_explicitBinds.push_back(app.capture);
     app.capture.clear(); app.capturePend.clear();
     saveSettings();
 }
@@ -655,6 +1140,7 @@ static void onKey(const SDL_KeyboardEvent& e) {
         commitBind(k);
         return;
     }
+    if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_SEL) { app.mode = M_NONE; app.selPts.clear(); return; }
     if (e.down && app.place.active && !ImGui::GetIO().WantTextInput) {
         if (e.scancode == SDL_SCANCODE_ESCAPE) { placeCancel(); return; }
         if (e.scancode == SDL_SCANCODE_RETURN || e.scancode == SDL_SCANCODE_KP_ENTER) { placeCommit(); return; }
@@ -681,6 +1167,8 @@ static void onKey(const SDL_KeyboardEvent& e) {
     if (a->hold) { if (!e.repeat) { app.keyHoldScancode = k; syncHold(); } return; }
     if (e.repeat && !a->rep) return;
     if (app.cv.drawing && a->id != std::string("smaller") && a->id != std::string("bigger")) return;
+    if (app.place.active && a->id != std::string("undo") && a->id != std::string("fit") && a->id != std::string("zoomIn") &&
+        a->id != std::string("zoomOut") && a->id != std::string("transform") && std::strncmp(a->id, "rot", 3) != 0) placeCommit();
     runAction(a->id);
 }
 
@@ -719,6 +1207,41 @@ void openWheel(float x, float y, bool sticky) {
     app.wheel.cy = std::clamp(y, m, std::max(m, app.winH - m));
 }
 
+void perspReset() {
+    float w = (float)app.cv.w, h = (float)app.cv.h;
+    if (app.persp == 1) { app.vp[0][0] = w * .5f; app.vp[0][1] = h * .42f; }
+    else { app.vp[0][0] = w * .04f; app.vp[0][1] = h * .42f; app.vp[1][0] = w * .96f; app.vp[1][1] = h * .42f; }
+}
+
+// Направляющие перспективы из точки: к точкам схода, вертикаль и (для одной точки) горизонталь.
+static void perspGuides(float x, float y, std::vector<std::pair<float, float>>& dirs) {
+    dirs.clear();
+    for (int i = 0; i < app.persp; ++i) {
+        float dx = app.vp[i][0] - x, dy = app.vp[i][1] - y, l = std::hypot(dx, dy);
+        if (l > 1e-3f) dirs.push_back({dx / l, dy / l});
+    }
+    dirs.push_back({0, 1});
+    if (app.persp == 1) dirs.push_back({1, 0});
+}
+
+// Точку мазка — на выбранную направляющую (решаем по первым пикселям движения).
+static void snapPoint(float& px, float& py) {
+    if (app.snapDir == -2) return;
+    float dx = px - app.snapX, dy = py - app.snapY;
+    if (app.snapDir < 0) {
+        if (std::hypot(dx, dy) * app.v.z < 8) { px = app.snapX; py = app.snapY; return; }
+        std::vector<std::pair<float, float>> dirs;
+        perspGuides(app.snapX, app.snapY, dirs);
+        float best = -1;
+        for (size_t i = 0; i < dirs.size(); ++i) {
+            float c = std::fabs(dx * dirs[i].first + dy * dirs[i].second) / std::hypot(dx, dy);
+            if (c > best) { best = c; app.snapDir = (int)i; app.snapDx = dirs[i].first; app.snapDy = dirs[i].second; }
+        }
+    }
+    float t = dx * app.snapDx + dy * app.snapDy;
+    px = app.snapX + app.snapDx * t; py = app.snapY + app.snapDy * t;
+}
+
 static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
     if (app.wheel.open) {   // цветовой круг перехватывает нажатия
         if (b == BL && wheelPointer(0, x, y)) { app.mode = M_WHEEL; return; }
@@ -730,12 +1253,15 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         Place& p = app.place;
         int hit = placeHit(x, y);
         if (hit == 0) { placeCommit(); return; }
-        p.drag = hit; p.mx0 = x; p.my0 = y; p.cx0 = p.cx; p.cy0 = p.cy; p.sc0 = p.sc;
+        p.drag = hit; p.mx0 = x; p.my0 = y; p.cx0 = p.cx; p.cy0 = p.cy; p.sc0 = p.sc; p.rot0 = p.rot;
         float csx, csy; docToScreen(p.cx, p.cy, csx, csy);
         p.d0 = std::max(1.f, std::hypot(x - csx, y - csy));
+        p.a0 = std::atan2(y - csy, x - csx);
         app.mode = M_PLACE;
         return;
     }
+    if (b == BL && app.persp) { int v = vpHit(x, y); if (v >= 0) { app.vpDrag = v; app.mode = M_VP; return; } }
+    if (b == BL && (app.cv.symX || app.cv.symY) && symHit(x, y)) { app.mode = M_SYM; return; }
     syncHold();
     std::string t = curTool();
     app.hx = x; app.hy = y;
@@ -750,9 +1276,22 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         return;
     }
     if (t == "pick") { app.mode = M_PICK; pickAt(x, y); return; }
+    if (t == "select") {
+        float px, py; screenToDoc(x, y, px, py);
+        SDL_Keymod km = SDL_GetModState();
+        app.selOpNow = (km & SDL_KMOD_SHIFT) ? 1 : (km & SDL_KMOD_ALT) ? 2 : app.selOp;
+        if (app.selMode == 3) {
+            if (!app.cv.selWand(px, py, app.wandTol, app.wandAll, app.selOpNow) && app.selOpNow == 0) app.cv.selNone();
+            return;
+        }
+        app.selPts = {px, py, px, py};
+        app.mode = M_SEL;
+        return;
+    }
     if (t == "fill") {
         float px, py; screenToDoc(x, y, px, py);
-        if (!app.cv.active().vis) { showToast("Слой скрыт — включите его, чтобы заливать"); return; }
+        std::string why;
+        if (!app.cv.canPaint(&why)) { showToast(why); return; }
         long n = app.cv.fill(px, py, app.color, app.fillTol, app.fillAll, app.fillGrow, app.fillOp);
         if (n > 0) addRecent(); else showToast("Щёлкните внутри холста");
         return;
@@ -764,9 +1303,14 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         if (!found) br.erase = true;
     }
     float px, py; screenToDoc(x, y, px, py);
+    std::string why;
+    if (!app.cv.canPaint(&why)) { showToast(why); return; }
+    app.lineOn = t == "line";
+    app.snapDir = (app.persp && (app.perspSnap || app.lineOn)) ? -1 : -2;
+    app.snapX = px; app.snapY = py;
+    app.lineA = {px, py, p};
     app.cv.beginStroke(br, {px, py, p}, app.color, tipTexture(br.tip));
     if (app.cv.drawing) app.mode = M_DRAW;
-    else showToast("Слой скрыт — включите его, чтобы рисовать");
 }
 
 static void pointerMove(float x, float y, float p) {
@@ -790,21 +1334,60 @@ static void pointerMove(float x, float y, float p) {
         if (p.drag == 1) {
             float ax, ay, bx, by; screenToDoc(p.mx0, p.my0, ax, ay); screenToDoc(x, y, bx, by);
             p.cx = p.cx0 + bx - ax; p.cy = p.cy0 + by - ay;
+        } else if (p.drag == 6) {   // поворот; с Shift — шагами по 15°
+            float csx, csy; docToScreen(p.cx, p.cy, csx, csy);
+            float r = p.rot0 + (std::atan2(y - csy, x - csx) - p.a0) * (app.v.f ? -1.f : 1.f);
+            if (SDL_GetModState() & SDL_KMOD_SHIFT) { float st = 3.14159265f / 12; r = std::round(r / st) * st; }
+            p.rot = r;
         } else if (p.drag >= 2) {
             float csx, csy; docToScreen(p.cx, p.cy, csx, csy);
             p.sc = std::clamp(p.sc0 * std::hypot(x - csx, y - csy) / p.d0, .01f, 50.f);
         }
         break;
     }
-    case M_DRAW: { float px, py; screenToDoc(x, y, px, py); app.cv.moveStroke({px, py, p}); break; }
+    case M_SEL: {
+        float px, py; screenToDoc(x, y, px, py);
+        auto& v = app.selPts;
+        if (app.selMode == 2) {
+            float lx = v[v.size() - 2], ly = v.back();
+            if (std::hypot(px - lx, py - ly) * app.v.z > 2) { v.push_back(px); v.push_back(py); }
+        } else { v[2] = px; v[3] = py; }
+        break;
+    }
+    case M_VP: { float px, py; screenToDoc(x, y, px, py); app.vp[app.vpDrag][0] = px; app.vp[app.vpDrag][1] = py; break; }
+    case M_SYM: { float px, py; screenToDoc(x, y, px, py); if (app.cv.symX) app.cv.symCx = std::round(px); if (app.cv.symY) app.cv.symCy = std::round(py); break; }
+    case M_DRAW: {
+        float px, py; screenToDoc(x, y, px, py);
+        snapPoint(px, py);
+        if (app.lineOn) app.cv.strokeLine(app.lineA, {px, py, p});
+        else app.cv.moveStroke({px, py, p});
+        break;
+    }
     }
 }
 
 static void pointerUp() {
     if (app.mode == M_PLACE) { app.place.drag = 0; app.mode = M_NONE; return; }
+    if (app.mode == M_VP || app.mode == M_SYM) { app.mode = M_NONE; app.vpDrag = -1; return; }
+    if (app.mode == M_SEL) {
+        app.mode = M_NONE;
+        auto& v = app.selPts;
+        Canvas& cv = app.cv;
+        if (app.selMode == 2) {
+            if (v.size() >= 6) cv.selShape(v, app.selOpNow);
+            else if (app.selOpNow == 0) cv.selNone();
+        } else {
+            bool tiny = std::hypot(v[2] - v[0], v[3] - v[1]) * app.v.z < 3;
+            if (tiny) { if (app.selOpNow == 0) cv.selNone(); }
+            else cv.selRect(v[0], v[1], v[2], v[3], app.selOpNow, app.selMode == 1);
+        }
+        v.clear();
+        syncHold();
+        return;
+    }
     if (app.mode == M_RADIAL) { closeRadial(true); syncHold(); return; }
     if (app.mode == M_WHEEL) { wheelPointer(2, 0, 0); app.mode = M_NONE; return; }
-    if (app.mode == M_DRAW) { app.cv.endStroke(); if (!app.brushes[app.cur].erase) addRecent(); }
+    if (app.mode == M_DRAW) { app.cv.endStroke(); app.lineOn = false; if (!app.brushes[app.cur].erase) addRecent(); }
     if (app.mode == M_ADJ) adjEnd();
     app.mode = M_NONE;
     syncHold();
@@ -831,7 +1414,7 @@ void confirmChoice(int c) {
     if (c == 2 || a.empty()) return;
     if (c == 1) { runPending(a); return; }
     if (app.docPath.empty()) { app.afterSave = a; openFileDialog(2); return; }
-    if (app.cv.saveProject(app.docPath)) { addRecentFile(app.docPath); runPending(a); }
+    if (saveTo(app.docPath)) { addRecentFile(app.docPath); runPending(a); }
     else showToast("Не удалось сохранить");
 }
 
@@ -922,6 +1505,7 @@ int main(int argc, char** argv) {
 
     if (!app.cv.init()) SDL_Log("Шейдеры не собрались");
     app.cv.newDoc(app.newW, app.newH);
+    checkRecovery();
     SDL_GetWindowSize(app.win, &app.winW, &app.winH);
     app.titleH = 36 * scale * app.uiScale;
     app.showStart = app.showStartup;
@@ -1009,6 +1593,10 @@ int main(int argc, char** argv) {
             got = SDL_PollEvent(&e);
         }
         processDialogs();
+        {
+            std::lock_guard<std::mutex> lk(g_toastMx);
+            if (!g_pendingToast.empty()) { showToast(g_pendingToast); g_pendingToast.clear(); }
+        }
         if (app.wantQuit) break;
         if (zen != app.zen) {   // только холст: полный экран без заголовка и панелей
             zen = app.zen;
@@ -1029,6 +1617,7 @@ int main(int argc, char** argv) {
         ImGui::Render();
 
         app.cv.update();
+        if (!selftest) { autosaveTick(); timelapseTick(); }
         int fbw, fbh;
         SDL_GetWindowSizeInPixels(app.win, &fbw, &fbh);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1041,7 +1630,7 @@ int main(int argc, char** argv) {
         float m[9] = {2 * c * zx / W, -2 * s * z / W, 2 * app.v.x / W - 1,
                       -2 * s * zx / H, -2 * c * z / H, 1 - 2 * app.v.y / H,
                       0, 0, 1};
-        app.cv.drawView(m, fbw, fbh, app.v.z, app.dark);
+        app.cv.drawView(m, fbw, fbh, app.v.z, app.dark, app.gray);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (selftest) {
             ++frame; busy = 3;
@@ -1102,6 +1691,105 @@ int main(int argc, char** argv) {
                     SDL_Log("fill px=%ld", n);
                     app.tool = "fill";
                 }
+                auto line = [](int bi, float x0, float y0, float x1, float y1) {
+                    selectBrush(bi); Brush b = app.brushes[bi];
+                    app.cv.beginStroke(b, {x0, y0, .9f}, app.color, tipTexture(b.tip));
+                    for (int i = 1; i <= 60; ++i) { float t = i / 60.f; app.cv.moveStroke({x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, .9f}); }
+                    app.cv.endStroke();
+                };
+                auto brushIdx = [](const char* n) { for (int i = 0; i < (int)app.brushes.size(); ++i) if (app.brushes[i].name == n) return i; return 0; };
+                if (ui == "sel" || ui == "transform" || ui == "transformDone") {
+                    app.tool = "select";
+                    app.cv.selRect(300, 250, 1100, 900, 0, false);
+                    app.cv.selRect(900, 700, 1500, 1300, 1, true);
+                    std::vector<float> lasso = {1700, 200, 2200, 300, 2100, 800, 1800, 700};
+                    app.cv.selShape(lasso, 1);
+                    float green[3] = {.2f, .7f, .35f}; setColor(green);
+                    Brush b = app.brushes[0]; b.size = 160; b.erase = false; b.kind = K_NORMAL;
+                    app.cv.beginStroke(b, {100, 600, 1}, app.color, TipTex{});
+                    for (int i = 1; i <= 80; ++i) app.cv.moveStroke({100 + i * 28.f, 600 + std::sin(i * .15f) * 300, 1});
+                    app.cv.endStroke();
+                    if (ui != "sel") {
+                        app.cv.selRect(300, 250, 1100, 900, 0, false);
+                        transformBegin();
+                        app.place.rot = .5f; app.place.sc = .8f; app.place.cx += 300;
+                        if (ui == "transformDone") placeCommit();
+                    }
+                }
+                if (ui == "mix") {
+                    float c1[3] = {.9f, .2f, .2f}, c2[3] = {.15f, .35f, .95f}, c3[3] = {.95f, .85f, .1f};
+                    setColor(c1); Brush b = app.brushes[0]; b.size = 220; b.stab = 0;
+                    app.cv.beginStroke(b, {300, 300, 1}, c1, TipTex{}); app.cv.moveStroke({2100, 300, 1}); app.cv.endStroke();
+                    app.cv.beginStroke(b, {300, 520, 1}, c2, TipTex{}); app.cv.moveStroke({2100, 520, 1}); app.cv.endStroke();
+                    app.cv.beginStroke(b, {300, 740, 1}, c3, TipTex{}); app.cv.moveStroke({2100, 740, 1}); app.cv.endStroke();
+                    float white[3] = {1, 1, 1}; setColor(white);
+                    int mi = brushIdx("Смешивание"); app.brushes[mi].size = 90;
+                    for (int k = 0; k < 4; ++k) line(mi, 500 + k * 120, 200, 500 + k * 120, 900);
+                    int si = brushIdx("Палец"); app.brushes[si].size = 80;
+                    for (int k = 0; k < 4; ++k) line(si, 1100 + k * 110, 200, 1100 + k * 110, 900);
+                    int bi = brushIdx("Размытие"); app.brushes[bi].size = 160;
+                    for (int k = 0; k < 3; ++k) line(bi, 1650 + k * 140, 200, 1650 + k * 140, 900);
+                    app.cv.symX = true;
+                    float ink2[3] = {.1f, .1f, .12f}; setColor(ink2);
+                    line(0, 200, 1100, 900, 1500);
+                    app.cv.symX = false;
+                    selectBrush(mi);
+                }
+                if (ui == "layers") {
+                    Canvas& cv = app.cv;
+                    cv.selectLayer(1);
+                    float red[3] = {.9f, .2f, .2f};
+                    Brush b = app.brushes[0]; b.size = 300; b.stab = 0;
+                    cv.beginStroke(b, {600, 800, 1}, red, TipTex{}); cv.moveStroke({1500, 800, 1}); cv.endStroke();   // основа
+                    cv.addLayer();
+                    cv.active().clip = true; cv.active().name = "Тень (обтравка)";
+                    float blue[3] = {.1f, .2f, .8f}; b.size = 200;
+                    cv.beginStroke(b, {500, 650, 1}, blue, TipTex{}); cv.moveStroke({1700, 950, 1}); cv.endStroke();
+                    cv.selectLayer(1);
+                    cv.active().lockA = true;
+                    float yel[3] = {1, .85f, .1f}; b.size = 120;
+                    cv.beginStroke(b, {500, 800, 1}, yel, TipTex{}); cv.moveStroke({1800, 800, 1}); cv.endStroke();
+                    cv.addFolder();
+                    cv.addLayer();
+                    cv.active().name = "В папке";
+                    cv.selectLayer((int)cv.layers.size() - 1);
+                    cv.addLayer();
+                    cv.active().name = "Сверху";
+                    cv.moveLayer(-1);   // в папку сверху
+                    cv.active().locked = true;
+                    SDL_Log("layers: %d, folder depth ok=%d", (int)cv.layers.size(), cv.layers[cv.ai]->depth == 1);
+                    cv.undo(); cv.redo();
+                }
+                if (ui == "guides") {
+                    app.grid = true; app.persp = 2; perspReset(); app.cv.symX = true;
+                    app.perspSnap = true;
+                }
+                if (ui == "canvas") {
+                    app.cv.resizeCanvas(3000, 1600, 300, 0);
+                    app.cv.scaleImage(1500, 800);
+                    app.cv.undo();
+                    SDL_Log("canvas after undo: %dx%d", app.cv.w, app.cv.h);
+                    fitView();
+                }
+                if (ui == "adjust") { app.cv.selectLayer(1); runAction("adjust"); app.cv.adj.hue = .35f; app.cv.adj.sat = .4f; app.cv.markAll(); }
+                if (ui == "adjustApply") { app.cv.selectLayer(1); app.cv.adj.hue = .35f; app.cv.adjPreview = true; app.cv.applyAdjust(); }
+                if (ui == "ref") { refLoad("/tmp/star.png"); }
+                if (ui == "imgmenu") ImGui::OpenPopup("##imgmenu");
+                if (ui == "timelapse") {
+                    for (int i = 0; i < 12; ++i) {
+                        float c[3] = {i / 12.f, .3f, 1 - i / 12.f}; setColor(c);
+                        line(0, 200 + i * 150.f, 200, 400 + i * 150.f, 1400);
+                        int tw, th; auto px = app.cv.smallRGBA(960, tw, th);
+                        std::vector<uint8_t> jpg; stbi_write_jpg_to_func(pngToVec, &jpg, tw, th, 4, px.data(), 82);
+                        std::lock_guard<std::mutex> lk(app.cv.tlMx); app.cv.tl.push_back(jpg);
+                    }
+                    saveTimelapse(std::string(selftest) + ".avi");
+                }
+                if (ui == "recovery") {
+                    Canvas::writeProject(*app.cv.snapshot(true), app.prefDir + "recovered.molbert");
+                    app.recoveryPath = app.prefDir + "recovered.molbert"; app.recoveryDoc = "C:/Рисунки/кот.molbert";
+                    app.showStart = true;
+                }
                 if (ui == "radialAll") {   // все действия сразу — проверить значки
                     app.radialItems = {"fit", "flip", "rot0", "zoomIn", "zoomOut", "lUp", "open", "save", "import", "bigger", "opMore", "zen"};
                     openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 0;
@@ -1128,6 +1816,8 @@ int main(int argc, char** argv) {
         if (now() - lastSave > 30) { saveSettings(); lastSave = now(); }
     }
     saveSettings();
+    for (int i = 0; i < 400 && g_workers > 0; ++i) SDL_Delay(50);   // дописать фоновые файлы
+    removeAutosave();   // обычный выход: восстанавливать нечего
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

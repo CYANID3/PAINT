@@ -20,7 +20,7 @@ struct Action {
     const char* shortLabel = nullptr;   // подпись в радиальном меню
 };
 
-enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE };
+enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM };
 
 struct Radial {
     bool open = false;
@@ -35,10 +35,14 @@ struct Place {
     int w = 0, h = 0;
     GLuint tex = 0;
     float cx = 0, cy = 0, sc = 1;   // центр в координатах холста и масштаб
+    float rot = 0;                  // поворот, радианы
     bool flip = false;
     std::string name;
-    int drag = 0;                   // 0 нет, 1 перенос, 2..5 угол
-    float mx0 = 0, my0 = 0, cx0 = 0, cy0 = 0, sc0 = 1, d0 = 1;
+    int kind = 0;                   // 0 вставка новым слоем, 1 трансформация слоя
+    int layerId = 0;
+    std::vector<uint8_t> before;    // трансформация: слой до начала (premultiplied, весь холст)
+    int drag = 0;                   // 0 нет, 1 перенос, 2..5 угол, 6 поворот
+    float mx0 = 0, my0 = 0, cx0 = 0, cy0 = 0, sc0 = 1, d0 = 1, a0 = 0, rot0 = 0;
 };
 
 struct ColorWheel {
@@ -98,6 +102,39 @@ struct App {
     bool quitAfterSave = false, wantQuit = false;
     std::string confirmAction, afterSave;   // действие, ждущее ответа «сохранить?»
 
+    // выделение
+    int selMode = 0;      // 0 прямоугольник, 1 овал, 2 лассо, 3 волшебная палочка
+    int selOp = 0;        // 0 заменить, 1 добавить, 2 вычесть
+    int selOpNow = 0;
+    float wandTol = .12f;
+    bool wandAll = true;
+    std::vector<float> selPts;   // точки рисуемого выделения (координаты холста)
+
+    // вид и помощники
+    bool grid = false, gray = false;
+    float gridSize = 64;
+    int persp = 0;                         // 0 выкл, 1 одна точка схода, 2 две
+    float vp[2][2] = {{0, 0}, {0, 0}};     // точки схода (координаты холста)
+    bool perspSnap = false;                // вести линии по перспективе
+    int vpDrag = -1;
+    bool lineOn = false;                   // рисуется прямая
+    Pt lineA{0, 0, 1};
+    int snapDir = -1;                      // выбранная направляющая перспективы
+    float snapX = 0, snapY = 0, snapDx = 0, snapDy = 0;
+
+    // окна
+    bool showCanvasSize = false, showImageSize = false, showAdjust = false, showRef = false;
+    GLuint refTex = 0;
+    int refW = 0, refH = 0;
+    std::vector<uint8_t> refPx;   // для пипетки в референсе
+    std::string refPath;
+
+    // автосохранение, восстановление, таймлапс
+    int autosaveMin = 3;
+    std::string recoveryPath;      // найденный после сбоя файл
+    std::string recoveryDoc;
+    bool timelapse = true;
+
     std::map<std::string, TipTex> tips;
     std::string prefDir;
 
@@ -154,6 +191,16 @@ void openWheel(float x, float y, bool sticky);
 void toScreen(float px, float py, float& sx, float& sy);
 void toDoc(float sx, float sy, float& px, float& py);
 bool placeFromFile(const std::string& path);
+void transformBegin();
+void copySelection(bool cut);
+void refLoad(const std::string& path);
+void refFromClipboard();
+void recoverAutosave();
+void dropRecovery();
+void exportTimelapse();
+void exportBrushes();
+std::vector<std::string> bindConflicts(const std::string& id);
+void perspReset();
 bool placeFromClipboard();
 void placeCommit();
 void placeCancel();
@@ -166,11 +213,17 @@ const char* comboHuman(const std::string& c);
 void loadSettings();
 void saveSettings();
 std::vector<Brush> defaultBrushes();
+std::string brushLine(const Brush& b);
+bool parseBrushLine(const std::string& v, Brush& b);
+extern std::vector<std::string> g_explicitBinds;
+void fixBindConflicts();
 std::vector<std::string> defaultRadial();
 
 // ui.cpp: геометрия меню (общая для рисования и попаданий)
 int radialHit(float x, float y);                    // номер пункта или -1
-int placeHit(float x, float y);                     // 0 мимо, 1 внутри, 2..5 угол
+int placeHit(float x, float y);                     // 0 мимо, 1 внутри, 2..5 угол, 6 поворот
+int vpHit(float x, float y);                        // точка схода под курсором или -1
+bool symHit(float x, float y);                      // ручка оси симметрии
 bool wheelPointer(int ev, float x, float y);        // ev: 0 нажатие, 1 движение, 2 отпускание; true = событие съедено
 bool titleBarHit(float x, float y, int* kind);      // для перетаскивания окна
 

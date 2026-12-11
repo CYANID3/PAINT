@@ -1,8 +1,9 @@
 #pragma once
-// Холст: слои на GPU, движок кисти, композитинг, история, файлы.
+// Холст: слои и папки на GPU, движок кисти, выделение, композитинг, история, файлы.
 #include "gl.h"
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -23,12 +24,19 @@ static const int kThumbW = 96, kThumbH = 64;
 struct Layer {
     int id = 0;
     std::string name;
-    Tex t, thumb;
+    Tex t, thumb;          // у папки t — её содержимое, собранное из вложенных слоёв
     bool vis = true;
     float op = 1.f;
     int blend = B_NORMAL;
+    bool lockA = false;    // закрепить прозрачность: краска ложится только на уже нарисованное
+    bool clip = false;     // обтравочная маска: виден только там, где есть слой ниже
+    bool locked = false;   // слой закрыт от изменений
+    bool folder = false, open = true;
+    int depth = 0;         // уровень вложенности в папки
 };
 using LayerP = std::shared_ptr<Layer>;
+
+enum BrushKind { K_NORMAL, K_MIX, K_SMUDGE, K_BLUR, K_COUNT };
 
 struct Brush {
     std::string name = "Кисть";
@@ -42,6 +50,9 @@ struct Brush {
     bool follow = false; // поворачивать по направлению линии
     bool keep = false;   // штамп: цвета картинки вместо цвета кисти
     bool single = false; // один отпечаток за нажатие
+    int kind = K_NORMAL; // смешивающая кисть, палец, размытие
+    float mix = .5f;     // смешивание с краской на холсте / сила пальца и размытия
+    float persist = .6f; // как долго кисть «помнит» подхваченный цвет
 };
 
 struct TipTex { GLuint mask = 0, color = 0; };
@@ -58,22 +69,43 @@ struct FRect {
 struct Pt { float x, y, p; };
 struct Dab { float x, y, s, a, r; };
 
+// Коррекция цвета слоя.
+struct AdjP {
+    float hue = 0, sat = 0, light = 0, contrast = 0;   // оттенок −0.5..0.5 оборота, остальное −1..1
+    float black = 0, white = 1, gamma = 1;             // уровни
+    bool invert = false;
+    bool identity() const { return hue == 0 && sat == 0 && light == 0 && contrast == 0 && black == 0 && white == 1 && gamma == 1 && !invert; }
+};
+
 struct UndoE {
-    enum { PX, ADD, DEL, MOVE, GROUP } t = PX;
+    enum { PX, ADD, DEL, MOVE, GROUP, ORDER, RESIZE } t = PX;
     int id = 0;
     Rect r;
     std::vector<uint8_t> b, a;
     LayerP L;
     int i = 0, from = 0, to = 0;
     std::vector<UndoE> items;
+    std::vector<std::pair<LayerP, int>> ob, oa;   // порядок слоёв и уровни: до / после
+    int aib = 0, aia = 0;
+    mutable std::vector<std::pair<int, Tex>> texs; // RESIZE: текстуры слоёв другого размера
+    mutable int w0 = 0, h0 = 0;
     size_t bytes() const;
+};
+
+// Снимок проекта для записи в файл (в том числе в фоне — без обращений к GPU).
+struct ProjectSnap {
+    int w = 0, h = 0, ai = 0;
+    struct L { std::string name; bool vis; float op; int blend; uint8_t flags, depth; std::vector<uint8_t> px; };
+    std::vector<L> layers;
+    std::vector<std::vector<uint8_t>> tl;
 };
 
 struct Canvas {
     int w = 0, h = 0, maxTex = 8192;
     std::vector<LayerP> layers;
-    int ai = 0, uid = 0, layerN = 1;
+    int ai = 0, uid = 0, layerN = 1, folderN = 0;
     bool modified = false;
+    int editCount = 0;   // растёт при каждом изменении (для таймлапса)
 
     bool init();
     void newDoc(int w, int h, bool whiteBg = true);
@@ -82,22 +114,61 @@ struct Canvas {
     bool drawing = false;
     void beginStroke(const Brush& b, Pt p, const float col[3], TipTex tip);
     void moveStroke(Pt raw);
+    void strokeLine(Pt a, Pt b);   // заменить текущий мазок прямой линией
     void endStroke();
     void cancelStroke();
+    bool symX = false, symY = false;   // симметрия: зеркало по вертикальной / горизонтальной оси
+    float symCx = 0, symCy = 0;
 
     // слои
     Layer& active() { return *layers[ai]; }
+    bool canPaint(std::string* why = nullptr);   // можно ли рисовать на активном слое
     LayerP makeLayer(const std::string& name, bool white = false);
-    void putPixels(Layer& L, const Rect& r, const std::vector<uint8_t>& premulRGBA) { write(L.t, r, premulRGBA); thumbsDirty = true; }
     void addLayer(LayerP L = nullptr);
+    void addFolder();            // папка с активным слоем внутри
     void duplicateLayer();
     void deleteLayer();
-    void moveLayer(int d);
+    void moveLayer(int d);       // вверх/вниз с входом в папки и выходом из них
+    void outOfFolder();
     void mergeDown();
-    void clearLayer();
+    void clearLayer();           // с выделением — только выделенное
+    void flipLayer(bool horiz);
     void selectLayer(int i) { if (i >= 0 && i < (int)layers.size() && i != ai) { ai = i; markAll(); } }
     void markAll() { fullDirty = true; }
-    void touched() { markAll(); modified = true; }
+    void touched() { markAll(); modified = true; ++editCount; }
+    bool hiddenByParent(int i) const;   // скрыт ли слой из-за свёрнутой/скрытой папки
+    int parentOf(int i) const;
+    int blockStart(int i) const;        // нижний индекс блока (папка вместе с содержимым)
+
+    // выделение: маска w×h (0..255), пусто — выделения нет
+    std::vector<uint8_t> sel;
+    Rect selBox;
+    std::vector<float> selEdges;   // отрезки границы x0,y0,x1,y1 в координатах холста
+    bool hasSel() const { return !sel.empty(); }
+    void selShape(const std::vector<float>& xy, int mode);   // многоугольник; mode 0 заменить, 1 добавить, 2 вычесть
+    void selRect(float x0, float y0, float x1, float y1, int mode, bool ellipse);
+    long selWand(float x, float y, float tol, bool all, int mode);
+    void selAll();
+    void selNone();
+    void selInvert();
+    std::vector<uint8_t> copySel(Rect& r);   // обычный RGBA активного слоя под выделением (или весь слой)
+
+    // пиксели
+    std::vector<uint8_t> read(const Tex& t, const Rect& r);
+    void write(Tex& t, const Rect& r, const std::vector<uint8_t>& px);
+    void putPixels(Layer& L, const Rect& r, const std::vector<uint8_t>& premulRGBA) { write(L.t, r, premulRGBA); thumbsDirty = true; }
+    void pushPixels(Layer& L, const Rect& r, std::vector<uint8_t>&& before, std::vector<uint8_t>&& after);
+    Rect contentBox(const Layer& L);
+
+    // изображение
+    void resizeCanvas(int nw, int nh, int ox, int oy);   // ox, oy — где окажется старый левый верхний угол
+    void scaleImage(int nw, int nh);
+    bool cropToSel();
+
+    // коррекция
+    AdjP adj;
+    bool adjPreview = false;
+    void applyAdjust();
 
     // история
     std::vector<UndoE> hist, redoS;
@@ -106,25 +177,33 @@ struct Canvas {
 
     // вывод
     void update();  // композит, если что-то изменилось
-    void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark);
+    void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray);
     bool pick(float x, float y, float rgb[3]);
-    // Заливка: tol 0..1 — допуск по цвету, all — смотреть на все видимые слои, grow — расширить край на N px.
-    // Возвращает число залитых пикселей.
     long fill(float x, float y, const float rgb[3], float tol, bool all, int grow, float opacity);
     GLuint thumb(const Layer& L) const { return L.thumb.tex; }
+    GLuint navTex(int& nw, int& nh) const { nw = nav.w; nh = nav.h; return nav.tex; }
+    std::vector<uint8_t> smallRGBA(int maxSide, int& ow, int& oh);   // уменьшенный рисунок на белом (для таймлапса)
+
+    // таймлапс: кадры JPEG (пишутся из фоновых потоков)
+    std::mutex tlMx;
+    std::vector<std::vector<uint8_t>> tl;
 
     // файлы
     std::vector<uint8_t> exportRGBA();   // обычный (не premultiplied) RGBA
     bool savePNG(const std::string& path);
     bool saveImage(const std::string& path, int fmt, int quality, bool whiteBg);   // 0 png, 1 jpg, 2 bmp, 3 tga, 4 psd
+    std::shared_ptr<ProjectSnap> snapshot(bool withTimelapse);
+    static bool writeProject(const ProjectSnap& s, const std::string& path);
     bool saveProject(const std::string& path);
     bool loadProject(const std::string& path);
-    bool importImage(const std::string& path);   // как новый слой
     bool openImageAsDoc(const std::string& path);
 
 private:
-    Tex stroke, below, comp, scratch[2];
-    GLuint progThumb = 0, progDab = 0, progLayer = 0, progCommit = 0, progView = 0, progCopy = 0;
+    Tex stroke, comp, nav, tlTex;
+    std::vector<Tex> levels;   // по паре на уровень вложенности
+    Tex selTex;
+    GLuint whiteTex = 0;
+    GLuint progThumb = 0, progDab = 0, progLayer = 0, progView = 0, progCopy = 0;
     GLuint vaoQuad = 0, vboQuad = 0, vaoDab = 0, vboDab = 0;
     bool fullDirty = true, thumbsDirty = true;
     FRect dirty;
@@ -141,23 +220,36 @@ private:
     float acc = 0;
     FRect box;
     std::vector<Dab> pending;
+    // смешивающие кисти считаются на процессоре
+    bool cpu = false;
+    std::vector<uint8_t> cbuf, corig;
+    FRect upd;
+    float carried[3] = {0, 0, 0};
+    bool hasCarried = false;
+    std::vector<float> patch;
+    int patchN = 0;
 
     void dab(float x, float y, float pr);
+    void emit(float x, float y, float s, float a, float r);
+    void cpuDab(float x, float y, float s, float a);
     void seg(Pt to);
     void flushDabs();
-    void compose(int lo, int hi, Tex& dst, const Rect& r);
-    void composeTop(const Rect& r);
+    void composeLevel(int lo, int hi, int depth, Tex& dst, const Rect& r);
+    Tex* levelTex(int depth);
     Rect clampR(const FRect& f) const;
-    void layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStroke);
+    void layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStroke, const Tex* clip, bool adjust, bool raw);
     void copyPass(const Tex& src, Tex& dst);
-    std::vector<uint8_t> read(const Tex& t, const Rect& r);
-    void write(Tex& t, const Rect& r, const std::vector<uint8_t>& px);
     void push(UndoE&& e);
     void apply(const UndoE& e, bool undo);
     void insLayer(LayerP L, int i);
     void rmLayer(const LayerP& L);
     LayerP byId(int id);
     void freeAll();
+    void reallocBuffers();
+    void setSel(std::vector<uint8_t>&& m, int mode);
+    bool flood(int sx, int sy, float tol, bool all, std::vector<uint8_t>& mask, Rect& bb);
+    UndoE orderSnapshot();
+    void orderCommit(UndoE&& e);
 };
 
 Tex makeTex(int w, int h, bool mip, const void* rgba = nullptr);

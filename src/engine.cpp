@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <map>
 #include "stb_image.h"
 #include "stb_image_write.h"
 
@@ -20,24 +22,46 @@ static const char* COPY_FS = R"(#version 330 core
 in vec2 vUV; out vec4 o; uniform sampler2D uSrc;
 void main(){ o=texture(uSrc,vUV); })";
 
-static const char* COMMIT_FS = R"(#version 330 core
-in vec2 vUV; out vec4 o; uniform sampler2D uStroke; uniform float uOp;
-void main(){ o=texture(uStroke,vUV)*uOp; })";
-
+// Один слой поверх подложки: мазок (с выделением и закреплённой прозрачностью), коррекция,
+// обтравочная маска, непрозрачность, режим наложения.
 static const char* LAYER_FS = R"(#version 330 core
 in vec2 vUV; out vec4 o;
-uniform sampler2D uBack, uLayer, uStroke;
-uniform int uHasBack, uUseStroke, uErase, uMode;
+uniform sampler2D uBack, uLayer, uStroke, uClip, uSel;
+uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn;
 uniform float uSOp, uLOp;
+uniform vec4 uA1, uA2;   // оттенок, насыщенность, светлота, контраст | чёрная точка, белая точка, гамма, инверсия
 float lum(vec3 c){ return dot(c, vec3(0.3,0.59,0.11)); }
 vec3 clipC(vec3 c){ float l=lum(c); float n=min(min(c.r,c.g),c.b); float x=max(max(c.r,c.g),c.b);
   if(n<0.0) c=l+(c-l)*l/max(l-n,1e-5); if(x>1.0) c=l+(c-l)*(1.0-l)/max(x-l,1e-5); return c; }
 vec3 setLum(vec3 c,float l){ return clipC(c+(l-lum(c))); }
 vec3 softL(vec3 b, vec3 s){ vec3 d=mix(sqrt(b), ((16.0*b-12.0)*b+4.0)*b, step(b,vec3(0.25)));
   return mix(b+(2.0*s-1.0)*(d-b), b-(1.0-2.0*s)*b*(1.0-b), step(s,vec3(0.5))); }
+vec3 rgb2hsv(vec3 c){ vec4 K=vec4(0.0,-1.0/3.0,2.0/3.0,-1.0); vec4 p=mix(vec4(c.bg,K.wz),vec4(c.gb,K.xy),step(c.b,c.g));
+  vec4 q=mix(vec4(p.xyw,c.r),vec4(c.r,p.yzx),step(p.x,c.r)); float d=q.x-min(q.w,q.y); float e=1.0e-10;
+  return vec3(abs(q.z+(q.w-q.y)/(6.0*d+e)), d/(q.x+e), q.x); }
+vec3 hsv2rgb(vec3 c){ vec3 p=abs(fract(c.xxx+vec3(0.0,2.0/3.0,1.0/3.0))*6.0-3.0); return c.z*mix(vec3(1.0),clamp(p-1.0,0.0,1.0),c.y); }
+vec4 adjust(vec4 L){
+  if(L.a<=0.0) return L;
+  vec3 c=L.rgb/L.a;
+  c=clamp((c-uA2.x)/max(uA2.y-uA2.x,1e-3),0.0,1.0);
+  c=pow(c, vec3(1.0/max(uA2.z,0.01)));
+  vec3 h=rgb2hsv(c); h.x=fract(h.x+uA1.x+1.0); h.y=clamp(h.y*(1.0+uA1.y),0.0,1.0); c=hsv2rgb(h);
+  c = uA1.z>0.0 ? mix(c,vec3(1.0),uA1.z) : c*(1.0+uA1.z);
+  c=clamp((c-0.5)*(uA1.w>0.0 ? 1.0/max(1.0-uA1.w,0.02) : 1.0+uA1.w)+0.5,0.0,1.0);
+  if(uA2.w>0.5) c=1.0-c;
+  return vec4(c*L.a, L.a);
+}
 void main(){
   vec4 L=texture(uLayer,vUV);
-  if(uUseStroke==1){ vec4 S=texture(uStroke,vUV)*uSOp; L = (uErase==1) ? L*(1.0-S.a) : S+L*(1.0-S.a); }
+  float sel=texture(uSel,vUV).a;
+  if(uUseStroke==1){
+    vec4 S=texture(uStroke,vUV)*uSOp*sel;
+    vec4 N = (uErase==1) ? L*(1.0-S.a) : S+L*(1.0-S.a);
+    if(uLockA==1) N = N.a>0.0 ? N*(L.a/N.a) : vec4(0.0);
+    L=N;
+  }
+  if(uAdjOn==1) L=mix(L, adjust(L), sel);
+  if(uClipOn==1) L*=texture(uClip,vUV).a;
   L*=uLOp;
   vec4 B = (uHasBack==1) ? texture(uBack,vUV) : vec4(0.0);
   vec3 cb = B.a>0.0 ? B.rgb/B.a : vec3(0.0);
@@ -82,7 +106,7 @@ layout(location=0) in vec2 aP; uniform mat3 uM; uniform vec2 uDoc; uniform float
 void main(){ vD=mix(vec2(-uMargin), uDoc+vec2(uMargin), aP); vec3 s=uM*vec3(vD,1.0); gl_Position=vec4(s.xy,0.0,1.0); })";
 
 static const char* VIEW_FS = R"(#version 330 core
-in vec2 vD; out vec4 o; uniform sampler2D uComp; uniform vec2 uDoc; uniform float uZoom; uniform int uDark;
+in vec2 vD; out vec4 o; uniform sampler2D uComp; uniform vec2 uDoc; uniform float uZoom; uniform int uDark, uGray;
 void main(){
   vec2 q=max(max(-vD, vD-uDoc), vec2(0.0));
   if(q.x>0.0 || q.y>0.0){
@@ -99,7 +123,9 @@ void main(){
   }
   vec2 cell=floor(vD*uZoom/8.0); float k=mod(cell.x+cell.y,2.0);
   vec3 chk=mix(vec3(1.0), vec3(0.89), k);
-  o=vec4(c.rgb+chk*(1.0-c.a), 1.0);
+  vec3 r=c.rgb+chk*(1.0-c.a);
+  if(uGray==1) r=vec3(dot(r, vec3(0.299,0.587,0.114)));
+  o=vec4(r, 1.0);
 })";
 
 // ---------------------------------------------------------------- GL утилиты
@@ -152,16 +178,23 @@ static void bindTex(int unit, GLuint tex) { glActiveTexture(GL_TEXTURE0 + unit);
 static void scissor(const Rect& r) { glEnable(GL_SCISSOR_TEST); glScissor(r.x0, r.y0, r.w(), r.h()); }
 
 size_t UndoE::bytes() const {
-    size_t n = b.size() + a.size() + sizeof(UndoE);
+    size_t n = b.size() + a.size() + sizeof(UndoE) + (ob.size() + oa.size()) * 24;
     for (auto& i : items) n += i.bytes();
     if (L && (t == ADD || t == DEL)) n += size_t(L->t.w) * L->t.h * 4;
+    for (auto& x : texs) n += size_t(x.second.w) * x.second.h * 4;
     return n;
+}
+
+static void premul(std::vector<uint8_t>& p) {
+    for (size_t i = 0; i < p.size(); i += 4) { unsigned a = p[i + 3]; for (int k = 0; k < 3; ++k) p[i + k] = (uint8_t)((p[i + k] * a + 127) / 255); }
+}
+static void unpremul(std::vector<uint8_t>& p) {
+    for (size_t i = 0; i < p.size(); i += 4) { unsigned a = p[i + 3]; if (a && a < 255) for (int k = 0; k < 3; ++k) p[i + k] = (uint8_t)std::min(255u, (p[i + k] * 255 + a / 2) / a); }
 }
 
 // ---------------------------------------------------------------- холст
 bool Canvas::init() {
     progCopy = makeProgram(QUAD_VS, COPY_FS);
-    progCommit = makeProgram(QUAD_VS, COMMIT_FS);
     progLayer = makeProgram(QUAD_VS, LAYER_FS);
     progDab = makeProgram(DAB_VS, DAB_FS);
     progView = makeProgram(VIEW_VS, VIEW_FS);
@@ -188,21 +221,74 @@ bool Canvas::init() {
     glVertexAttribPointer(2, 1, GL_FLOAT, 0, sizeof(Dab), (const void*)(4 * sizeof(float)));
     glVertexAttribDivisor(2, 1);
     glBindVertexArray(0);
+    const uint8_t white[4] = {255, 255, 255, 255};
+    Tex wt = makeTex(1, 1, false, white);
+    glDeleteFramebuffers(1, &wt.fbo);
+    whiteTex = wt.tex;
     GLint mt = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mt);
     maxTex = std::min(mt > 0 ? mt : 4096, 10000);
     return progLayer && progDab && progView;
 }
 
-static void freeHist(std::vector<UndoE>& v) {
-    for (auto& e : v) { if (e.L) { freeTex(e.L->t); freeTex(e.L->thumb); } freeHist(e.items); }
+static void freeLayerTex(Layer& L) { freeTex(L.t); freeTex(L.thumb); }
+
+// Все слои, на которые ссылается запись истории.
+static void entryLayers(const UndoE& e, std::map<Layer*, std::pair<LayerP, int>>& m) {
+    auto add = [&](const LayerP& L) { if (!L) return; auto& x = m[L.get()]; x.first = L; x.second++; };
+    add(e.L);
+    for (auto& p : e.ob) add(p.first);
+    for (auto& p : e.oa) add(p.first);
+    for (auto& i : e.items) entryLayers(i, m);
+}
+
+// Запись истории уходит навсегда: освобождаем текстуры, которые больше нигде не нужны.
+static void releaseEntry(UndoE& e, const std::vector<LayerP>& live) {
+    std::map<Layer*, std::pair<LayerP, int>> m;
+    entryLayers(e, m);
+    std::vector<Layer*> dead;
+    for (auto& [p, x] : m) {
+        bool inLive = std::find(live.begin(), live.end(), x.first) != live.end();
+        if (!inLive && x.first.use_count() == x.second + 1) dead.push_back(p);   // +1 — копия в карте
+    }
+    std::function<void(UndoE&)> texs = [&](UndoE& x) { for (auto& t : x.texs) freeTex(t.second); x.texs.clear(); for (auto& i : x.items) texs(i); };
+    texs(e);
+    m.clear();
+    for (Layer* p : dead) freeLayerTex(*p);
 }
 
 void Canvas::freeAll() {
-    for (auto& L : layers) { freeTex(L->t); freeTex(L->thumb); }
-    freeHist(hist); freeHist(redoS);
+    std::map<Layer*, std::pair<LayerP, int>> m;
+    std::function<void(UndoE&)> texs = [&](UndoE& x) { for (auto& t : x.texs) freeTex(t.second); x.texs.clear(); for (auto& i : x.items) texs(i); };
+    for (auto& e : hist) { entryLayers(e, m); texs(e); }
+    for (auto& e : redoS) { entryLayers(e, m); texs(e); }
+    for (auto& L : layers) m[L.get()].first = L;
+    for (auto& [p, x] : m) freeLayerTex(*p);
     layers.clear();
     hist.clear(); redoS.clear();
-    freeTex(stroke); freeTex(below); freeTex(comp); freeTex(scratch[0]); freeTex(scratch[1]);
+    freeTex(stroke); freeTex(comp); freeTex(nav); freeTex(tlTex); freeTex(selTex);
+    for (auto& t : levels) freeTex(t);
+    levels.clear();
+    sel.clear(); selEdges.clear(); selBox = {};
+}
+
+void Canvas::reallocBuffers() {
+    freeTex(stroke); freeTex(comp); freeTex(nav);
+    for (auto& t : levels) freeTex(t);
+    levels.clear();
+    levels.reserve(64);   // указатели на текстуры уровней не должны «уезжать» при росте
+    stroke = makeTex(w, h, false); comp = makeTex(w, h, false);
+    float s = std::min(220.f / w, 220.f / h);
+    nav = makeTex(std::max(1, (int)std::lround(w * s)), std::max(1, (int)std::lround(h * s)), false);
+    symCx = w * .5f; symCy = h * .5f;
+    fullDirty = thumbsDirty = true;
+}
+
+Tex* Canvas::levelTex(int depth) {
+    size_t need = size_t(depth + 1) * 2;
+    if (need > levels.capacity()) need = levels.capacity() & ~size_t(1);
+    if (size_t(depth) * 2 + 2 > need) depth = int(need / 2) - 1;
+    while (levels.size() < need) levels.push_back(makeTex(w, h, false));
+    return &levels[size_t(depth) * 2];
 }
 
 LayerP Canvas::makeLayer(const std::string& name, bool white) {
@@ -219,15 +305,73 @@ void Canvas::newDoc(int nw, int nh, bool whiteBg) {
     if (drawing) cancelStroke();
     freeAll();
     w = std::clamp(nw, 16, maxTex); h = std::clamp(nh, 16, maxTex);
-    stroke = makeTex(w, h, false); below = makeTex(w, h, false); comp = makeTex(w, h, false);
-    scratch[0] = makeTex(w, h, false); scratch[1] = makeTex(w, h, false);
-    uid = 0; layerN = 1;
+    reallocBuffers();
+    uid = 0; layerN = 1; folderN = 0;
     layers.push_back(makeLayer("Фон", whiteBg));
     layers.push_back(makeLayer("Слой 1"));
     ai = 1; fullDirty = true; modified = false;
+    adjPreview = false; adj = AdjP{};
+    std::lock_guard<std::mutex> lk(tlMx);
+    tl.clear();
+}
+
+// ---------------------------------------------------------------- папки
+int Canvas::parentOf(int i) const {
+    int d = layers[i]->depth;
+    if (d <= 0) return -1;
+    for (int j = i + 1; j < (int)layers.size(); ++j) if (layers[j]->depth < d) return j;
+    return -1;
+}
+int Canvas::blockStart(int i) const {
+    if (!layers[i]->folder) return i;
+    int j = i - 1;
+    while (j >= 0 && layers[j]->depth > layers[i]->depth) --j;
+    return j + 1;
+}
+bool Canvas::hiddenByParent(int i) const {
+    for (int p = parentOf(i); p >= 0; p = parentOf(p)) if (!layers[p]->vis) return true;
+    return false;
+}
+
+bool Canvas::canPaint(std::string* why) {
+    auto say = [&](const char* s) { if (why) *why = s; return false; };
+    if (layers.empty()) return say("Нет слоя");
+    Layer& L = active();
+    if (L.folder) return say("Выбрана папка — выберите слой внутри неё");
+    if (L.locked) return say("Слой закрыт от изменений — снимите замок");
+    if (!L.vis || hiddenByParent(ai)) return say("Слой скрыт — включите его, чтобы рисовать");
+    return true;
+}
+
+UndoE Canvas::orderSnapshot() {
+    UndoE e; e.t = UndoE::ORDER;
+    for (auto& L : layers) e.ob.push_back({L, L->depth});
+    e.aib = ai;
+    return e;
+}
+void Canvas::orderCommit(UndoE&& e) {
+    for (auto& L : layers) e.oa.push_back({L, L->depth});
+    e.aia = ai;
+    push(std::move(e));
+    touched();
 }
 
 // ---------------------------------------------------------------- кисть
+void Canvas::emit(float x, float y, float s, float a, float rot) {
+    float xs[4] = {x}, ys[4] = {y}, rs[4] = {rot};
+    int n = 1;
+    if (symX) { xs[n] = 2 * symCx - x; ys[n] = y; rs[n] = 3.14159265f - rot; ++n; }
+    if (symY) { xs[n] = x; ys[n] = 2 * symCy - y; rs[n] = -rot; ++n; }
+    if (symX && symY) { xs[n] = 2 * symCx - x; ys[n] = 2 * symCy - y; rs[n] = rot + 3.14159265f; ++n; }
+    for (int i = 0; i < n; ++i) {
+        float r = s * .7072f + 2;   // с запасом на поворот квадрата
+        box.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
+        dirty.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
+        if (cpu) { cpuDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
+        else pending.push_back({xs[i], ys[i], s, a, rs[i]});
+    }
+}
+
 void Canvas::dab(float x, float y, float pr) {
     float s = std::max(.5f, sb.size * (sb.ps ? std::max(.04f, pr) : 1.f));
     float a = std::clamp(sb.flow * (sb.po ? pr : 1.f), 0.f, 1.f);
@@ -239,10 +383,133 @@ void Canvas::dab(float x, float y, float pr) {
         float ang = rnd() * 6.2831853f, rad = std::sqrt(rnd()) * sb.scatter * s;
         x += std::cos(ang) * rad; y += std::sin(ang) * rad;
     }
-    pending.push_back({x, y, s, a, rot});
-    float r = s * .7072f + 2;   // с запасом на поворот квадрата
-    box.add(x - r, y - r, x + r, y + r);
-    dirty.add(x - r, y - r, x + r, y + r);
+    emit(x, y, s, a, rot);
+}
+
+// Смешивающая кисть, палец и размытие: работают прямо с пикселями слоя в памяти.
+void Canvas::cpuDab(float x, float y, float s, float a) {
+    float rad = s * .5f;
+    if (rad < .75f) rad = .75f;
+    int x0 = std::max(0, (int)std::floor(x - rad)), x1 = std::min(w, (int)std::ceil(x + rad));
+    int y0 = std::max(0, (int)std::floor(y - rad)), y1 = std::min(h, (int)std::ceil(y + rad));
+    if (x1 <= x0 || y1 <= y0) return;
+    float hard = std::clamp(sb.hard, 0.f, .99f);
+    auto maskAt = [&](int px, int py) {
+        float d = std::hypot(px + .5f - x, py + .5f - y) / rad;
+        if (d >= 1) return 0.f;
+        if (d <= hard) return 1.f;
+        float t = (d - hard) / (1 - hard);
+        return 1 - t * t * (3 - 2 * t);
+    };
+    bool lockA = active().lockA;
+    auto selAt = [&](size_t i) { return sel.empty() ? 1.f : sel[i] / 255.f; };
+    auto put = [&](uint8_t* d, const float n[4]) {
+        float o[4] = {n[0], n[1], n[2], n[3]};
+        if (lockA) {
+            float oa = d[3];
+            if (o[3] > .5f) { float k = oa / o[3]; for (int c = 0; c < 3; ++c) o[c] *= k; o[3] = oa; }
+            else { o[0] = o[1] = o[2] = o[3] = 0; }
+        }
+        for (int c = 0; c < 4; ++c) d[c] = (uint8_t)std::clamp(std::lround(o[c]), 0L, 255L);
+    };
+    if (sb.kind == K_MIX) {
+        int st = std::max(1, (int)(rad / 12));
+        double acc[4] = {0, 0, 0, 0}, ws = 0;
+        for (int py = y0; py < y1; py += st) for (int px = x0; px < x1; px += st) {
+            float m = maskAt(px, py);
+            if (m <= 0) continue;
+            const uint8_t* d = &cbuf[(size_t(py) * w + px) * 4];
+            for (int c = 0; c < 4; ++c) acc[c] += d[c] * m;
+            ws += m;
+        }
+        float avgA = ws > 0 ? (float)(acc[3] / ws / 255) : 0;
+        float tcol[3];
+        float k = std::clamp(sb.mix, 0.f, 1.f) * avgA;
+        for (int c = 0; c < 3; ++c) {
+            float av = avgA > .002f ? (float)(acc[c] / acc[3]) : scol[c];
+            tcol[c] = scol[c] * (1 - k) + av * k;
+        }
+        float p = hasCarried ? std::clamp(sb.persist, 0.f, .97f) : 0.f;
+        for (int c = 0; c < 3; ++c) carried[c] = tcol[c] * (1 - p) + carried[c] * p;
+        hasCarried = true;
+        for (int py = y0; py < y1; ++py) for (int px = x0; px < x1; ++px) {
+            size_t i = size_t(py) * w + px;
+            float m = maskAt(px, py) * a * selAt(i);
+            if (m <= 0) continue;
+            uint8_t* d = &cbuf[i * 4];
+            float n[4];
+            for (int c = 0; c < 3; ++c) n[c] = d[c] * (1 - m) + carried[c] * 255 * m;
+            n[3] = d[3] * (1 - m) + 255 * m;
+            put(d, n);
+        }
+    } else if (sb.kind == K_SMUDGE) {
+        int N = patchN;
+        auto cell = [&](int px, int py) {
+            int u = std::clamp((int)(((px + .5f - x) / rad * .5f + .5f) * N), 0, N - 1);
+            int v = std::clamp((int)(((py + .5f - y) / rad * .5f + .5f) * N), 0, N - 1);
+            return (size_t(v) * N + u) * 4;
+        };
+        if (!hasCarried) {   // первый отпечаток только набирает краску
+            for (int v = 0; v < N; ++v) for (int u = 0; u < N; ++u) {
+                int px = std::clamp((int)std::floor(x + ((u + .5f) / N * 2 - 1) * rad), 0, w - 1);
+                int py = std::clamp((int)std::floor(y + ((v + .5f) / N * 2 - 1) * rad), 0, h - 1);
+                const uint8_t* d = &cbuf[(size_t(py) * w + px) * 4];
+                for (int c = 0; c < 4; ++c) patch[(size_t(v) * N + u) * 4 + c] = d[c];
+            }
+            hasCarried = true;
+            return;
+        }
+        float str = std::clamp(sb.mix, 0.f, 1.f), keep = std::clamp(sb.persist, 0.f, .98f);
+        for (int py = y0; py < y1; ++py) for (int px = x0; px < x1; ++px) {
+            size_t i = size_t(py) * w + px;
+            float m = maskAt(px, py) * a * str * selAt(i);
+            if (m <= 0) continue;
+            uint8_t* d = &cbuf[i * 4];
+            float* P = &patch[cell(px, py)];
+            float D[4] = {(float)d[0], (float)d[1], (float)d[2], (float)d[3]}, n[4];
+            for (int c = 0; c < 4; ++c) n[c] = D[c] * (1 - m) + P[c] * m;
+            for (int c = 0; c < 4; ++c) P[c] = P[c] * keep + D[c] * (1 - keep);
+            put(d, n);
+        }
+    } else if (sb.kind == K_BLUR) {
+        int rb = std::max(1, (int)(rad * (.08f + .25f * std::clamp(sb.mix, 0.f, 1.f))));
+        int bx0 = std::max(0, x0 - rb), bx1 = std::min(w, x1 + rb), by0 = std::max(0, y0 - rb), by1 = std::min(h, y1 + rb);
+        int bw = bx1 - bx0, bh = by1 - by0;
+        std::vector<float> t1(size_t(bw) * bh * 4), t2(t1.size());
+        for (int py = 0; py < bh; ++py) {   // по горизонтали
+            const uint8_t* row = &cbuf[(size_t(py + by0) * w + bx0) * 4];
+            for (int c = 0; c < 4; ++c) {
+                float s = 0; int cnt = 0;
+                for (int k = 0; k <= std::min(rb, bw - 1); ++k) { s += row[k * 4 + c]; ++cnt; }
+                for (int px = 0; px < bw; ++px) {
+                    t1[(size_t(py) * bw + px) * 4 + c] = s / cnt;
+                    int add = px + rb + 1, rem = px - rb;
+                    if (add < bw) { s += row[add * 4 + c]; ++cnt; }
+                    if (rem >= 0) { s -= row[rem * 4 + c]; --cnt; }
+                }
+            }
+        }
+        for (int px = 0; px < bw; ++px) for (int c = 0; c < 4; ++c) {   // по вертикали
+            float s = 0; int cnt = 0;
+            for (int k = 0; k <= std::min(rb, bh - 1); ++k) { s += t1[(size_t(k) * bw + px) * 4 + c]; ++cnt; }
+            for (int py = 0; py < bh; ++py) {
+                t2[(size_t(py) * bw + px) * 4 + c] = s / cnt;
+                int add = py + rb + 1, rem = py - rb;
+                if (add < bh) { s += t1[(size_t(add) * bw + px) * 4 + c]; ++cnt; }
+                if (rem >= 0) { s -= t1[(size_t(rem) * bw + px) * 4 + c]; --cnt; }
+            }
+        }
+        for (int py = y0; py < y1; ++py) for (int px = x0; px < x1; ++px) {
+            size_t i = size_t(py) * w + px;
+            float m = maskAt(px, py) * a * selAt(i);
+            if (m <= 0) continue;
+            uint8_t* d = &cbuf[i * 4];
+            const float* B = &t2[(size_t(py - by0) * bw + (px - bx0)) * 4];
+            float n[4];
+            for (int c = 0; c < 4; ++c) n[c] = d[c] * (1 - m) + B[c] * m;
+            put(d, n);
+        }
+    }
 }
 
 void Canvas::seg(Pt to) {
@@ -265,11 +532,22 @@ void Canvas::seg(Pt to) {
 }
 
 void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex) {
-    if (drawing || layers.empty() || !active().vis) return;
+    if (drawing || !canPaint()) return;
     sb = b; serase = b.erase; stip = tipTex;
+    if (sb.kind != K_NORMAL) { serase = false; stip = TipTex{}; sb.single = false; }
     std::memcpy(scol, col, sizeof scol);
     last = sm = raw = p; acc = 0; box = FRect{}; dir = 0;
     target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+    cpu = sb.kind != K_NORMAL;
+    if (cpu) {
+        cbuf = read(active().t, Rect{0, 0, w, h});
+        corig = cbuf;
+        upd = FRect{};
+        hasCarried = false;
+        for (int c = 0; c < 3; ++c) carried[c] = scol[c];
+        patchN = std::clamp((int)std::ceil(sb.size), 4, 160);
+        patch.assign(size_t(patchN) * patchN * 4, 0.f);
+    }
     drawing = true;
     dab(p.x, p.y, p.p);
 }
@@ -284,7 +562,36 @@ void Canvas::moveStroke(Pt r) {
     seg(sm);
 }
 
+void Canvas::strokeLine(Pt a, Pt b) {
+    if (!drawing) return;
+    if (cpu) {   // смешивающие кисти: возвращаем исходные пиксели и проводим заново
+        if (box.set) { Rect r = clampR(box); for (int y = r.y0; y < r.y1; ++y) std::memcpy(&cbuf[(size_t(y) * w + r.x0) * 4], &corig[(size_t(y) * w + r.x0) * 4], size_t(r.w()) * 4); upd.add(box.x0, box.y0, box.x1, box.y1); }
+        hasCarried = false;
+    } else {
+        pending.clear();
+        target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+    }
+    if (box.set) dirty.add(box.x0, box.y0, box.x1, box.y1);
+    box = FRect{};
+    last = a; acc = 0;
+    dab(a.x, a.y, a.p);
+    seg(b);
+    sm = raw = b;
+}
+
 void Canvas::flushDabs() {
+    if (cpu) {
+        if (!upd.set) return;
+        Rect r = clampR(upd);
+        upd = FRect{};
+        if (r.empty()) return;
+        glBindTexture(GL_TEXTURE_2D, active().t.tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, w);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, r.x0, r.y0, r.w(), r.h(), GL_RGBA, GL_UNSIGNED_BYTE, &cbuf[(size_t(r.y0) * w + r.x0) * 4]);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        return;
+    }
     if (pending.empty()) return;
     target(stroke);
     glDisable(GL_SCISSOR_TEST);
@@ -317,31 +624,40 @@ Rect Canvas::clampR(const FRect& f) const {
     return r;
 }
 
+static std::vector<uint8_t> subRect(const std::vector<uint8_t>& full, int W, const Rect& r) {
+    std::vector<uint8_t> o(size_t(r.w()) * r.h() * 4);
+    for (int y = r.y0; y < r.y1; ++y) std::memcpy(&o[size_t(y - r.y0) * r.w() * 4], &full[(size_t(y) * W + r.x0) * 4], size_t(r.w()) * 4);
+    return o;
+}
+
 void Canvas::endStroke() {
     if (!drawing) return;
     if (sb.stab > 0) seg(raw);
     flushDabs();
     drawing = false;
     Rect r = clampR(box);
-    if (r.empty()) return;
     Layer& L = active();
+    if (cpu) {
+        cpu = false;
+        if (!r.empty()) {
+            UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r;
+            e.b = subRect(corig, w, r); e.a = subRect(cbuf, w, r);
+            push(std::move(e));
+            dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
+            modified = true;
+        }
+        cbuf.clear(); cbuf.shrink_to_fit(); corig.clear(); corig.shrink_to_fit(); patch.clear();
+        return;
+    }
+    if (r.empty()) return;
     UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r;
     e.b = read(L.t, r);
-    target(L.t);
-    scissor(r);
-    glEnable(GL_BLEND);
-    glBlendEquation(GL_FUNC_ADD);
-    if (serase) glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-    else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glUseProgram(progCommit);
-    glUniform1i(glGetUniformLocation(progCommit, "uStroke"), 0);
-    glUniform1f(glGetUniformLocation(progCommit, "uOp"), sb.op);
-    bindTex(0, stroke.tex);
-    glBindVertexArray(vaoQuad);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    Tex& tmp = levelTex(0)[0];
     glDisable(GL_BLEND);
+    scissor(r);
+    layerPass(nullptr, L, tmp, true, nullptr, false, true);
+    copyPass(tmp, L.t);
     glDisable(GL_SCISSOR_TEST);
-    remip(L.t);
     e.a = read(L.t, r);
     push(std::move(e));
     dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
@@ -351,6 +667,11 @@ void Canvas::endStroke() {
 void Canvas::cancelStroke() {
     if (!drawing) return;
     pending.clear(); drawing = false;
+    if (cpu) {
+        cpu = false;
+        write(active().t, Rect{0, 0, w, h}, corig);
+        cbuf.clear(); corig.clear(); patch.clear();
+    }
     if (box.set) dirty.add(box.x0, box.y0, box.x1, box.y1);
 }
 
@@ -364,48 +685,68 @@ void Canvas::copyPass(const Tex& src, Tex& dst) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-void Canvas::layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStroke) {
+void Canvas::layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStroke, const Tex* clip, bool adjust, bool rawPass) {
     target(dst);
-    glUseProgram(progLayer);
-    glUniform1i(glGetUniformLocation(progLayer, "uBack"), 0);
-    glUniform1i(glGetUniformLocation(progLayer, "uLayer"), 1);
-    glUniform1i(glGetUniformLocation(progLayer, "uStroke"), 2);
-    glUniform1i(glGetUniformLocation(progLayer, "uHasBack"), back ? 1 : 0);
-    glUniform1i(glGetUniformLocation(progLayer, "uUseStroke"), withStroke ? 1 : 0);
-    glUniform1i(glGetUniformLocation(progLayer, "uErase"), serase ? 1 : 0);
-    glUniform1i(glGetUniformLocation(progLayer, "uMode"), L.blend);
-    glUniform1f(glGetUniformLocation(progLayer, "uSOp"), sb.op);
-    glUniform1f(glGetUniformLocation(progLayer, "uLOp"), L.vis ? L.op : 0.f);
-    bindTex(0, back ? back->tex : 0);
+    GLuint p = progLayer;
+    glUseProgram(p);
+    auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
+    glUniform1i(U("uBack"), 0);
+    glUniform1i(U("uLayer"), 1);
+    glUniform1i(U("uStroke"), 2);
+    glUniform1i(U("uClip"), 3);
+    glUniform1i(U("uSel"), 4);
+    glUniform1i(U("uHasBack"), back ? 1 : 0);
+    glUniform1i(U("uUseStroke"), withStroke ? 1 : 0);
+    glUniform1i(U("uErase"), serase ? 1 : 0);
+    glUniform1i(U("uLockA"), L.lockA ? 1 : 0);
+    glUniform1i(U("uMode"), rawPass ? 0 : L.blend);
+    glUniform1i(U("uClipOn"), (clip && !rawPass) ? 1 : 0);
+    glUniform1i(U("uAdjOn"), adjust ? 1 : 0);
+    glUniform4f(U("uA1"), adj.hue, adj.sat, adj.light, adj.contrast);
+    glUniform4f(U("uA2"), adj.black, adj.white, adj.gamma, adj.invert ? 1.f : 0.f);
+    glUniform1f(U("uSOp"), sb.op);
+    glUniform1f(U("uLOp"), rawPass ? 1.f : L.op);
+    bindTex(0, back ? back->tex : whiteTex);
     bindTex(1, L.t.tex);
     bindTex(2, stroke.tex);
+    bindTex(3, clip ? clip->tex : whiteTex);
+    bindTex(4, sel.empty() ? whiteTex : selTex.tex);
     glBindVertexArray(vaoQuad);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-void Canvas::compose(int lo, int hi, Tex& dst, const Rect& r) {
-    std::vector<int> list;
-    for (int i = lo; i < hi; ++i) if (layers[i]->vis) list.push_back(i);
+// Слои уровня depth в [lo, hi) — снизу вверх в dst. Папка сначала собирает своё содержимое в свою текстуру.
+void Canvas::composeLevel(int lo, int hi, int depth, Tex& dst, const Rect& r) {
+    std::vector<int> items;
+    for (int i = lo; i < hi; ++i) if (layers[i]->depth == depth) items.push_back(i);
+    struct It { int i, pos, base; };
+    std::vector<It> list;
+    int base = -1;
+    for (int k = 0; k < (int)items.size(); ++k) {
+        int i = items[k];
+        const Layer& L = *layers[i];
+        if (!L.clip) base = i;
+        if (!L.vis) continue;
+        if (L.clip) {
+            if (base < 0 || !layers[base]->vis) continue;
+            list.push_back({i, k, base});
+        } else list.push_back({i, k, -1});
+    }
     scissor(r);
-    if (list.empty()) { target(dst); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT); }
+    if (list.empty()) { target(dst); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT); glDisable(GL_SCISSOR_TEST); return; }
     const Tex* src = nullptr;
     for (size_t k = 0; k < list.size(); ++k) {
-        Tex& out = (k + 1 == list.size()) ? dst : scratch[k & 1];
-        layerPass(src, *layers[list[k]], out, false);
-        src = &out;
-    }
-    glDisable(GL_SCISSOR_TEST);
-}
-
-void Canvas::composeTop(const Rect& r) {
-    std::vector<int> list;
-    for (int i = ai; i < (int)layers.size(); ++i) if (layers[i]->vis) list.push_back(i);
-    scissor(r);
-    if (list.empty()) copyPass(below, comp);
-    const Tex* src = &below;
-    for (size_t k = 0; k < list.size(); ++k) {
-        Tex& out = (k + 1 == list.size()) ? comp : scratch[k & 1];
-        layerPass(src, *layers[list[k]], out, drawing && list[k] == ai);
+        const It& it = list[k];
+        Layer& L = *layers[it.i];
+        if (L.folder) {
+            int childLo = it.pos == 0 ? lo : items[it.pos - 1] + 1;
+            composeLevel(childLo, it.i, depth + 1, L.t, r);
+            scissor(r);
+        }
+        Tex* tmp = levelTex(depth);
+        Tex& out = (k + 1 == list.size()) ? dst : tmp[k & 1];
+        bool act = it.i == ai && !L.folder;
+        layerPass(src, L, out, act && drawing && !cpu, it.base >= 0 ? &layers[it.base]->t : nullptr, act && adjPreview, false);
         src = &out;
     }
     glDisable(GL_SCISSOR_TEST);
@@ -415,18 +756,15 @@ void Canvas::update() {
     if (layers.empty()) return;
     flushDabs();
     glDisable(GL_BLEND);
-    bool changed = false;
-    if (fullDirty) {
-        Rect all{0, 0, w, h};
-        compose(0, ai, below, all);
-        composeTop(all);
-        fullDirty = false; changed = true;
-    } else if (dirty.set) {
-        Rect r = clampR(dirty);
-        if (!r.empty()) { composeTop(r); changed = true; }
-    }
+    Rect r;
+    if (fullDirty) r = Rect{0, 0, w, h};
+    else if (dirty.set) r = clampR(dirty);
+    fullDirty = false;
     dirty = FRect{};
-    if (changed && !drawing) thumbsDirty = true;
+    if (!r.empty()) {
+        composeLevel(0, (int)layers.size(), 0, comp, r);
+        if (!drawing) thumbsDirty = true;
+    }
     if (thumbsDirty && !drawing) {
         thumbsDirty = false;
         glUseProgram(progThumb);
@@ -434,11 +772,34 @@ void Canvas::update() {
         glUniform2f(glGetUniformLocation(progThumb, "uStep"), 1.f / kThumbW, 1.f / kThumbH);
         glBindVertexArray(vaoQuad);
         for (auto& L : layers) { target(L->thumb); bindTex(0, L->t.tex); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
+        glUniform2f(glGetUniformLocation(progThumb, "uStep"), 1.f / nav.w, 1.f / nav.h);
+        target(nav); bindTex(0, comp.tex); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-void Canvas::drawView(const float m[9], int fbw, int fbh, float zoom, bool dark) {
+std::vector<uint8_t> Canvas::smallRGBA(int maxSide, int& ow, int& oh) {
+    update();
+    float s = std::min(1.f, std::min((float)maxSide / w, (float)maxSide / h));
+    ow = std::max(2, (int)std::lround(w * s) & ~1); oh = std::max(2, (int)std::lround(h * s) & ~1);
+    if (tlTex.w != ow || tlTex.h != oh) { freeTex(tlTex); tlTex = makeTex(ow, oh, false); }
+    glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST);
+    glUseProgram(progThumb);
+    glUniform1i(glGetUniformLocation(progThumb, "uSrc"), 0);
+    glUniform2f(glGetUniformLocation(progThumb, "uStep"), 1.f / ow, 1.f / oh);
+    glBindVertexArray(vaoQuad);
+    target(tlTex); bindTex(0, comp.tex); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    auto px = read(tlTex, Rect{0, 0, ow, oh});
+    for (size_t i = 0; i < px.size(); i += 4) {   // premultiplied поверх белого
+        unsigned a = px[i + 3];
+        for (int k = 0; k < 3; ++k) px[i + k] = (uint8_t)std::min(255u, px[i + k] + (255 - a));
+        px[i + 3] = 255;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return px;
+}
+
+void Canvas::drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, fbw, fbh);
     glDisable(GL_SCISSOR_TEST);
@@ -450,6 +811,7 @@ void Canvas::drawView(const float m[9], int fbw, int fbh, float zoom, bool dark)
     glUniform1f(glGetUniformLocation(progView, "uMargin"), 40.f / zoom);
     glUniform1f(glGetUniformLocation(progView, "uZoom"), zoom);
     glUniform1i(glGetUniformLocation(progView, "uDark"), dark ? 1 : 0);
+    glUniform1i(glGetUniformLocation(progView, "uGray"), gray ? 1 : 0);
     glUniform1i(glGetUniformLocation(progView, "uComp"), 0);
     bindTex(0, comp.tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, zoom >= 2.f ? GL_NEAREST : GL_LINEAR);
@@ -468,15 +830,12 @@ bool Canvas::pick(float x, float y, float rgb[3]) {
     return true;
 }
 
-// ---------------------------------------------------------------- заливка
-long Canvas::fill(float fx, float fy, const float rgb[3], float tol, bool all, int grow, float opacity) {
-    int sx = (int)std::floor(fx), sy = (int)std::floor(fy);
-    if (sx < 0 || sy < 0 || sx >= w || sy >= h || drawing) return 0;
-    Layer& L = active();
-    if (!L.vis) return 0;
+// ---------------------------------------------------------------- заливка и волшебная палочка
+bool Canvas::flood(int sx, int sy, float tol, bool all, std::vector<uint8_t>& mask, Rect& bb) {
+    if (sx < 0 || sy < 0 || sx >= w || sy >= h) return false;
     update();
     Rect full{0, 0, w, h};
-    std::vector<uint8_t> src = read(all ? comp : L.t, full);
+    std::vector<uint8_t> src = read(all ? comp : active().t, full);
     const size_t N = size_t(w) * h;
     auto px = [&](size_t i) { return &src[i * 4]; };
     const uint8_t* seed = px(size_t(sy) * w + sx);
@@ -486,7 +845,7 @@ long Canvas::fill(float fx, float fy, const float rgb[3], float tol, bool all, i
         const uint8_t* p = px(i);
         return std::abs(p[0] - s0) <= lim && std::abs(p[1] - s1) <= lim && std::abs(p[2] - s2) <= lim && std::abs(p[3] - s3) <= lim;
     };
-    std::vector<uint8_t> mask(N, 0);
+    mask.assign(N, 0);
     std::vector<std::pair<int, int>> st;
     st.push_back({sx, sy});
     int x0 = sx, x1 = sx, y0 = sy, y1 = sy;
@@ -498,7 +857,7 @@ long Canvas::fill(float fx, float fy, const float rgb[3], float tol, bool all, i
         int l = x, r = x;
         while (l > 0 && !mask[row + l - 1] && same(row + l - 1)) --l;
         while (r < w - 1 && !mask[row + r + 1] && same(row + r + 1)) ++r;
-        for (int i = l; i <= r; ++i) mask[row + i] = 1;
+        for (int i = l; i <= r; ++i) mask[row + i] = 255;
         count += r - l + 1;
         x0 = std::min(x0, l); x1 = std::max(x1, r); y0 = std::min(y0, y); y1 = std::max(y1, y);
         for (int dy : {-1, 1}) {
@@ -513,7 +872,17 @@ long Canvas::fill(float fx, float fy, const float rgb[3], float tol, bool all, i
             }
         }
     }
-    if (!count) return 0;
+    bb = Rect{x0, y0, x1 + 1, y1 + 1};
+    return count > 0;
+}
+
+long Canvas::fill(float fx, float fy, const float rgb[3], float tol, bool all, int grow, float opacity) {
+    int sx = (int)std::floor(fx), sy = (int)std::floor(fy);
+    if (drawing || !canPaint()) return 0;
+    std::vector<uint8_t> mask;
+    Rect bb;
+    if (!flood(sx, sy, tol, all, mask, bb)) return 0;
+    int x0 = bb.x0, y0 = bb.y0, x1 = bb.x1 - 1, y1 = bb.y1 - 1;
     for (int g = 0; g < grow; ++g) {   // расширяем край, чтобы не было светлой каймы у сглаженных линий
         std::vector<uint8_t> m2 = mask;
         int gx0 = std::max(0, x0 - 1), gx1 = std::min(w - 1, x1 + 1), gy0 = std::max(0, y0 - 1), gy1 = std::min(h - 1, y1 + 1);
@@ -521,29 +890,173 @@ long Canvas::fill(float fx, float fy, const float rgb[3], float tol, bool all, i
             if (mask[size_t(y) * w + x]) continue;
             bool nb = (x > 0 && mask[size_t(y) * w + x - 1]) || (x < w - 1 && mask[size_t(y) * w + x + 1]) ||
                       (y > 0 && mask[size_t(y - 1) * w + x]) || (y < h - 1 && mask[size_t(y + 1) * w + x]);
-            if (nb) m2[size_t(y) * w + x] = 1;
+            if (nb) m2[size_t(y) * w + x] = 255;
         }
         mask.swap(m2);
         x0 = gx0; x1 = gx1; y0 = gy0; y1 = gy1;
     }
+    Layer& L = active();
     Rect r{x0, y0, x1 + 1, y1 + 1};
-    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r;
-    e.b = read(L.t, r);
-    std::vector<uint8_t> out = e.b;
+    std::vector<uint8_t> before = read(L.t, r), out = before;
     float a = std::clamp(opacity, 0.f, 1.f);
-    float cp[4] = {rgb[0] * a * 255, rgb[1] * a * 255, rgb[2] * a * 255, a * 255};
+    long count = 0;
     for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
-        if (!mask[size_t(y) * w + x]) continue;
+        size_t i = size_t(y) * w + x;
+        if (!mask[i]) continue;
+        float k = a * (sel.empty() ? 1.f : sel[i] / 255.f);
+        if (k <= 0) continue;
+        ++count;
         uint8_t* d = &out[(size_t(y - y0) * r.w() + (x - x0)) * 4];
-        for (int k = 0; k < 4; ++k) d[k] = (uint8_t)std::lround(cp[k] + d[k] * (1 - a));   // «поверх» с учётом прозрачности
+        float n[4] = {rgb[0] * 255 * k + d[0] * (1 - k), rgb[1] * 255 * k + d[1] * (1 - k), rgb[2] * 255 * k + d[2] * (1 - k), 255 * k + d[3] * (1 - k)};
+        if (L.lockA) { float oa = d[3]; if (n[3] > .5f) { for (int c = 0; c < 3; ++c) n[c] *= oa / n[3]; n[3] = oa; } else n[0] = n[1] = n[2] = n[3] = 0; }
+        for (int c = 0; c < 4; ++c) d[c] = (uint8_t)std::clamp(std::lround(n[c]), 0L, 255L);
     }
+    if (!count) return 0;
     write(L.t, r, out);
-    e.a = std::move(out);
-    push(std::move(e));
-    dirty.add((float)x0, (float)y0, (float)x1 + 1, (float)y1 + 1);
-    thumbsDirty = true;
-    modified = true;
+    pushPixels(L, r, std::move(before), std::move(out));
     return count;
+}
+
+// ---------------------------------------------------------------- выделение
+void Canvas::setSel(std::vector<uint8_t>&& m, int mode) {
+    const size_t N = size_t(w) * h;
+    if (mode != 0 && !sel.empty()) {
+        for (size_t i = 0; i < N; ++i) {
+            if (mode == 1) m[i] = std::max(m[i], sel[i]);
+            else if (mode == 2) m[i] = (uint8_t)(sel[i] * (255 - m[i]) / 255);
+            else m[i] = std::min(m[i], sel[i]);
+        }
+    } else if (mode == 2) m.assign(N, 0);   // вычитать не из чего
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = &m[size_t(y) * w];
+        int a = 0;
+        while (a < w && !row[a]) ++a;
+        if (a == w) continue;
+        int b = w - 1;
+        while (!row[b]) --b;
+        x0 = std::min(x0, a); x1 = std::max(x1, b); y0 = std::min(y0, y); y1 = std::max(y1, y);
+    }
+    if (x1 < 0) { selNone(); return; }
+    sel = std::move(m);
+    selBox = Rect{x0, y0, x1 + 1, y1 + 1};
+    std::vector<uint8_t> rgba(N * 4);
+    for (size_t i = 0; i < N; ++i) { uint8_t v = sel[i]; rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = rgba[i * 4 + 3] = v; }
+    freeTex(selTex);
+    selTex = makeTex(w, h, false, rgba.data());
+    // граница: отрезки между пикселями внутри и снаружи
+    selEdges.clear();
+    auto in = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && sel[size_t(y) * w + x] >= 128; };
+    for (int y = selBox.y0; y <= selBox.y1; ++y) {
+        int run = -1;
+        for (int x = selBox.x0; x <= selBox.x1; ++x) {
+            bool e = x < selBox.x1 && in(x, y - 1) != in(x, y);
+            if (e && run < 0) run = x;
+            if (!e && run >= 0) { selEdges.insert(selEdges.end(), {(float)run, (float)y, (float)x, (float)y}); run = -1; }
+        }
+    }
+    for (int x = selBox.x0; x <= selBox.x1; ++x) {
+        int run = -1;
+        for (int y = selBox.y0; y <= selBox.y1; ++y) {
+            bool e = y < selBox.y1 && in(x - 1, y) != in(x, y);
+            if (e && run < 0) run = y;
+            if (!e && run >= 0) { selEdges.insert(selEdges.end(), {(float)x, (float)run, (float)x, (float)y}); run = -1; }
+        }
+    }
+    fullDirty = true;
+}
+
+void Canvas::selShape(const std::vector<float>& xy, int mode) {
+    size_t n = xy.size() / 2;
+    std::vector<uint8_t> m(size_t(w) * h, 0);
+    if (n >= 3) {
+        float fy0 = 1e9f, fy1 = -1e9f;
+        for (size_t i = 0; i < n; ++i) { fy0 = std::min(fy0, xy[i * 2 + 1]); fy1 = std::max(fy1, xy[i * 2 + 1]); }
+        int y0 = std::max(0, (int)std::floor(fy0)), y1 = std::min(h, (int)std::ceil(fy1));
+        std::vector<float> cov(w), xs;
+        const int SUB = 4;
+        for (int y = y0; y < y1; ++y) {
+            std::fill(cov.begin(), cov.end(), 0.f);
+            bool any = false;
+            for (int s = 0; s < SUB; ++s) {
+                float yy = y + (s + .5f) / SUB;
+                xs.clear();
+                for (size_t i = 0; i < n; ++i) {
+                    float ax = xy[i * 2], ay = xy[i * 2 + 1], bx = xy[((i + 1) % n) * 2], by = xy[((i + 1) % n) * 2 + 1];
+                    if ((ay <= yy && by > yy) || (by <= yy && ay > yy)) xs.push_back(ax + (yy - ay) * (bx - ax) / (by - ay));
+                }
+                std::sort(xs.begin(), xs.end());
+                for (size_t k = 0; k + 1 < xs.size(); k += 2) {
+                    float a = std::clamp(xs[k], 0.f, (float)w), b = std::clamp(xs[k + 1], 0.f, (float)w);
+                    if (b <= a) continue;
+                    any = true;
+                    int ia = (int)a, ib = (int)b;
+                    const float q = 1.f / SUB;
+                    if (ia == ib) { if (ia < w) cov[ia] += (b - a) * q; continue; }
+                    cov[ia] += (ia + 1 - a) * q;
+                    for (int x = ia + 1; x < ib; ++x) cov[x] += q;
+                    if (ib < w) cov[ib] += (b - ib) * q;
+                }
+            }
+            if (any) for (int x = 0; x < w; ++x) m[size_t(y) * w + x] = (uint8_t)std::lround(std::clamp(cov[x], 0.f, 1.f) * 255);
+        }
+    }
+    setSel(std::move(m), mode);
+}
+
+void Canvas::selRect(float x0, float y0, float x1, float y1, int mode, bool ellipse) {
+    if (x1 < x0) std::swap(x0, x1);
+    if (y1 < y0) std::swap(y0, y1);
+    std::vector<float> xy;
+    if (ellipse) {
+        float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
+        for (int i = 0; i < 128; ++i) { float t = i * 6.2831853f / 128; xy.push_back(cx + std::cos(t) * rx); xy.push_back(cy + std::sin(t) * ry); }
+    } else xy = {x0, y0, x1, y0, x1, y1, x0, y1};
+    selShape(xy, mode);
+}
+
+long Canvas::selWand(float x, float y, float tol, bool all, int mode) {
+    std::vector<uint8_t> mask;
+    Rect bb;
+    if (!flood((int)std::floor(x), (int)std::floor(y), tol, all, mask, bb)) return 0;
+    long n = 0;
+    for (uint8_t v : mask) n += v ? 1 : 0;
+    setSel(std::move(mask), mode);
+    return n;
+}
+
+void Canvas::selAll() { setSel(std::vector<uint8_t>(size_t(w) * h, 255), 0); }
+void Canvas::selNone() { sel.clear(); sel.shrink_to_fit(); selEdges.clear(); selBox = {}; freeTex(selTex); fullDirty = true; }
+void Canvas::selInvert() {
+    if (sel.empty()) { selAll(); return; }
+    std::vector<uint8_t> m(sel.size());
+    for (size_t i = 0; i < m.size(); ++i) m[i] = 255 - sel[i];
+    setSel(std::move(m), 0);
+}
+
+std::vector<uint8_t> Canvas::copySel(Rect& r) {
+    Layer& L = active();
+    update();
+    r = sel.empty() ? contentBox(L) : selBox;
+    if (r.empty()) return {};
+    auto px = read(L.t, r);
+    if (!sel.empty())
+        for (int y = r.y0; y < r.y1; ++y) for (int x = r.x0; x < r.x1; ++x) {
+            unsigned s = sel[size_t(y) * w + x];
+            uint8_t* d = &px[(size_t(y - r.y0) * r.w() + (x - r.x0)) * 4];
+            for (int c = 0; c < 4; ++c) d[c] = (uint8_t)((d[c] * s + 127) / 255);
+        }
+    unpremul(px);
+    return px;
+}
+
+Rect Canvas::contentBox(const Layer& L) {
+    auto px = read(L.t, Rect{0, 0, w, h});
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x)
+        if (px[(size_t(y) * w + x) * 4 + 3]) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    if (x1 < 0) return {};
+    return Rect{x0, y0, x1 + 1, y1 + 1};
 }
 
 // ---------------------------------------------------------------- пиксели
@@ -564,34 +1077,28 @@ void Canvas::write(Tex& t, const Rect& r, const std::vector<uint8_t>& px) {
     remip(t);
 }
 
-static void premul(std::vector<uint8_t>& p) {
-    for (size_t i = 0; i < p.size(); i += 4) { unsigned a = p[i + 3]; for (int k = 0; k < 3; ++k) p[i + k] = (uint8_t)((p[i + k] * a + 127) / 255); }
-}
-static void unpremul(std::vector<uint8_t>& p) {
-    for (size_t i = 0; i < p.size(); i += 4) { unsigned a = p[i + 3]; if (a && a < 255) for (int k = 0; k < 3; ++k) p[i + k] = (uint8_t)std::min(255u, (p[i + k] * 255 + a / 2) / a); }
+void Canvas::pushPixels(Layer& L, const Rect& r, std::vector<uint8_t>&& before, std::vector<uint8_t>&& after) {
+    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r;
+    e.b = std::move(before); e.a = std::move(after);
+    push(std::move(e));
+    dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
+    thumbsDirty = true;
+    modified = true;
 }
 
 // ---------------------------------------------------------------- история
 void Canvas::push(UndoE&& e) {
+    ++editCount;
     hist.push_back(std::move(e));
-    for (auto& r : redoS) {   // отменённое добавление слоя больше не вернуть
-        std::vector<UndoE*> st{&r};
-        while (!st.empty()) { UndoE* x = st.back(); st.pop_back();
-            if (x->t == UndoE::ADD && x->L && std::find(layers.begin(), layers.end(), x->L) == layers.end() && x->L.use_count() == 1) { freeTex(x->L->t); freeTex(x->L->thumb); }
-            for (auto& i : x->items) st.push_back(&i); }
-    }
+    for (auto& r : redoS) releaseEntry(r, layers);   // отменённое больше не вернуть
     redoS.clear();
     size_t total = 0;
     for (auto& x : hist) total += x.bytes();
     while (hist.size() > 1 && total > kUndoBudget) {
         total -= hist.front().bytes();
-        std::vector<UndoE> gone; gone.push_back(std::move(hist.front()));
+        UndoE gone = std::move(hist.front());
         hist.erase(hist.begin());
-        // удалённый из истории слой больше не вернётся (если его нет на холсте)
-        std::vector<UndoE*> st{&gone[0]};
-        while (!st.empty()) { UndoE* x = st.back(); st.pop_back();
-            if (x->t == UndoE::DEL && x->L && std::find(layers.begin(), layers.end(), x->L) == layers.end() && x->L.use_count() == 1) { freeTex(x->L->t); freeTex(x->L->thumb); }
-            for (auto& i : x->items) st.push_back(&i); }
+        releaseEntry(gone, layers);
     }
 }
 
@@ -614,6 +1121,20 @@ void Canvas::apply(const UndoE& e, bool u) {
         int a = u ? e.to : e.from, b = u ? e.from : e.to;
         auto L = layers[a]; layers.erase(layers.begin() + a); layers.insert(layers.begin() + b, L); ai = b; break;
     }
+    case UndoE::ORDER: {
+        const auto& v = u ? e.ob : e.oa;
+        layers.clear();
+        for (auto& p : v) { p.first->depth = p.second; layers.push_back(p.first); }
+        ai = std::clamp(u ? e.aib : e.aia, 0, (int)layers.size() - 1);
+        break;
+    }
+    case UndoE::RESIZE: {
+        for (auto& p : e.texs) { auto L = byId(p.first); if (L) std::swap(L->t, p.second); }
+        std::swap(w, e.w0); std::swap(h, e.h0);
+        reallocBuffers();
+        selNone();
+        break;
+    }
     case UndoE::GROUP:
         if (u) for (auto it = e.items.rbegin(); it != e.items.rend(); ++it) apply(*it, true);
         else for (auto& x : e.items) apply(x, false);
@@ -628,46 +1149,133 @@ void Canvas::redo() { if (drawing || redoS.empty()) return; UndoE e = std::move(
 void Canvas::addLayer(LayerP L) {
     if (!L) L = makeLayer("Слой " + std::to_string(++layerN));
     int i = ai + 1;
+    L->depth = layers.empty() ? 0 : (active().folder && active().open ? active().depth + 1 : active().depth);
+    if (!layers.empty() && active().folder && active().open) i = ai;   // в открытую папку — наверх её содержимого
     insLayer(L, i);
     UndoE e; e.t = UndoE::ADD; e.L = L; e.i = i; push(std::move(e));
     touched();
 }
 
+void Canvas::addFolder() {
+    UndoE e = orderSnapshot();
+    int top = ai, lo = blockStart(ai);
+    int d = layers[top]->depth;
+    for (int i = lo; i <= top; ++i) layers[i]->depth++;
+    auto F = makeLayer("Папка " + std::to_string(++folderN));
+    F->folder = true; F->depth = d;
+    layers.insert(layers.begin() + top + 1, F);
+    ai = layers[top]->folder ? top + 1 : top;   // слой остаётся выбранным — можно сразу рисовать
+    orderCommit(std::move(e));
+}
+
+void Canvas::outOfFolder() {
+    int p = parentOf(ai);
+    if (p < 0) return;
+    UndoE e = orderSnapshot();
+    int lo = blockStart(ai), top = ai;
+    std::rotate(layers.begin() + lo, layers.begin() + top + 1, layers.begin() + p + 1);   // блок над папкой
+    int n = top - lo + 1;
+    for (int i = p - n + 1; i <= p; ++i) layers[i]->depth--;
+    ai = p;
+    orderCommit(std::move(e));
+}
+
 void Canvas::duplicateLayer() {
-    Layer& s = active();
-    auto L = makeLayer(s.name + " копия");
-    copyPass(s.t, L->t); remip(L->t);
-    L->op = s.op; L->blend = s.blend; L->vis = s.vis;
-    addLayer(L);
+    UndoE e = orderSnapshot();
+    int lo = blockStart(ai), top = ai;
+    std::vector<LayerP> copies;
+    for (int i = lo; i <= top; ++i) {
+        Layer& s = *layers[i];
+        auto L = makeLayer(s.name + (i == top ? " копия" : ""));
+        copyPass(s.t, L->t); remip(L->t);
+        L->op = s.op; L->blend = s.blend; L->vis = s.vis; L->lockA = s.lockA; L->clip = s.clip; L->locked = s.locked;
+        L->folder = s.folder; L->open = s.open; L->depth = s.depth;
+        copies.push_back(L);
+    }
+    layers.insert(layers.begin() + top + 1, copies.begin(), copies.end());
+    ai = top + (int)copies.size();
+    orderCommit(std::move(e));
 }
 
 void Canvas::deleteLayer() {
-    if (layers.size() < 2) return;
-    auto L = layers[ai]; int i = ai;
-    rmLayer(L);
-    UndoE e; e.t = UndoE::DEL; e.L = L; e.i = i; push(std::move(e));
-    touched();
+    int lo = blockStart(ai), top = ai;
+    int rest = 0;
+    for (int i = 0; i < (int)layers.size(); ++i) if ((i < lo || i > top) && !layers[i]->folder) ++rest;
+    if (rest == 0) return;
+    UndoE e = orderSnapshot();
+    layers.erase(layers.begin() + lo, layers.begin() + top + 1);
+    ai = std::clamp(lo - 1, 0, (int)layers.size() - 1);
+    orderCommit(std::move(e));
 }
 
 void Canvas::moveLayer(int d) {
-    int from = ai, to = ai + d;
-    if (to < 0 || to >= (int)layers.size()) return;
-    UndoE e; e.t = UndoE::MOVE; e.from = from; e.to = to;
-    apply(e, false); push(std::move(e));
-    touched();
+    int top = ai, lo = blockStart(ai), n = (int)layers.size();
+    int dep = layers[top]->depth;
+    UndoE e = orderSnapshot();
+    auto shift = [&](int a, int b, int k) { for (int i = a; i <= b; ++i) layers[i]->depth += k; };
+    if (d > 0) {
+        int nx = top + 1;
+        if (nx >= n) return;
+        if (layers[nx]->depth < dep) {   // над нами наша папка — выходим из неё наверх
+            std::rotate(layers.begin() + lo, layers.begin() + top + 1, layers.begin() + nx + 1);
+            int len = top - lo + 1;
+            shift(nx - len + 1, nx, -1);
+            ai = nx;
+        } else {
+            int sib = nx;
+            while (sib < n && layers[sib]->depth > dep) ++sib;   // верх соседнего блока
+            if (sib >= n) return;
+            if (layers[sib]->folder && layers[sib]->open) shift(lo, top, 1);   // входим в открытую папку снизу
+            else { std::rotate(layers.begin() + lo, layers.begin() + top + 1, layers.begin() + sib + 1); ai = sib; }
+        }
+    } else {
+        int pv = lo - 1;
+        if (pv < 0 || layers[pv]->depth < dep) {   // мы внизу папки — выходим из неё
+            if (dep == 0) return;
+            shift(lo, top, -1);
+        } else {
+            Layer& P = *layers[pv];
+            if (P.folder && P.open) {   // входим в открытую папку сверху
+                std::rotate(layers.begin() + pv, layers.begin() + pv + 1, layers.begin() + top + 1);
+                shift(pv, top - 1, 1);
+                ai = top - 1;
+            } else {
+                int sbs = blockStart(pv);
+                std::rotate(layers.begin() + sbs, layers.begin() + lo, layers.begin() + top + 1);
+                ai = sbs + (top - lo);
+            }
+        }
+    }
+    orderCommit(std::move(e));
 }
 
 void Canvas::mergeDown() {
+    Layer& A = active();
+    if (A.folder) {   // папку — в один слой
+        update();
+        UndoE e = orderSnapshot();
+        int lo = blockStart(ai), top = ai;
+        auto L = makeLayer(A.name);
+        copyPass(A.t, L->t);
+        L->op = A.op; L->blend = A.blend; L->vis = A.vis; L->depth = A.depth;
+        layers.erase(layers.begin() + lo, layers.begin() + top + 1);
+        layers.insert(layers.begin() + lo, L);
+        ai = lo;
+        orderCommit(std::move(e));
+        return;
+    }
     if (ai < 1) return;
     int i = ai;
     auto U = layers[i], D = layers[i - 1];
+    if (D->folder || D->depth != U->depth) return;
     Rect all{0, 0, w, h};
     UndoE px; px.t = UndoE::PX; px.id = D->id; px.r = all; px.b = read(D->t, all);
     glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST);
     bool sd = drawing; drawing = false;
-    layerPass(&D->t, *U, scratch[0], false);
+    Tex& tmp = levelTex(0)[0];
+    layerPass(&D->t, *U, tmp, false, U->clip ? &D->t : nullptr, false, false);
     drawing = sd;
-    copyPass(scratch[0], D->t); remip(D->t);
+    copyPass(tmp, D->t); remip(D->t);
     px.a = read(D->t, all);
     rmLayer(U); ai = i - 1;
     UndoE del; del.t = UndoE::DEL; del.L = U; del.i = i;
@@ -677,13 +1285,109 @@ void Canvas::mergeDown() {
 }
 
 void Canvas::clearLayer() {
+    if (!canPaint()) return;
     Layer& L = active();
-    Rect all{0, 0, w, h};
-    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = all; e.b = read(L.t, all);
-    target(L.t); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT); remip(L.t);
-    e.a.assign(e.b.size(), 0);
+    Rect r = sel.empty() ? Rect{0, 0, w, h} : selBox;
+    auto before = read(L.t, r);
+    std::vector<uint8_t> after;
+    if (sel.empty()) after.assign(before.size(), 0);
+    else {
+        after = before;
+        for (int y = r.y0; y < r.y1; ++y) for (int x = r.x0; x < r.x1; ++x) {
+            unsigned k = 255 - sel[size_t(y) * w + x];
+            uint8_t* d = &after[(size_t(y - r.y0) * r.w() + (x - r.x0)) * 4];
+            for (int c = 0; c < 4; ++c) d[c] = (uint8_t)((d[c] * k + 127) / 255);
+        }
+    }
+    write(L.t, r, after);
+    pushPixels(L, r, std::move(before), std::move(after));
+}
+
+void Canvas::flipLayer(bool horiz) {
+    if (!canPaint()) return;
+    Layer& L = active();
+    Rect r{0, 0, w, h};
+    auto before = read(L.t, r), after = before;
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        int sx = horiz ? w - 1 - x : x, sy = horiz ? y : h - 1 - y;
+        std::memcpy(&after[(size_t(y) * w + x) * 4], &before[(size_t(sy) * w + sx) * 4], 4);
+    }
+    write(L.t, r, after);
+    pushPixels(L, r, std::move(before), std::move(after));
+}
+
+// ---------------------------------------------------------------- размер холста
+void Canvas::resizeCanvas(int nw, int nh, int ox, int oy) {
+    nw = std::clamp(nw, 16, maxTex); nh = std::clamp(nh, 16, maxTex);
+    if (drawing) cancelStroke();
+    UndoE e; e.t = UndoE::RESIZE; e.w0 = w; e.h0 = h;
+    for (size_t li = 0; li < layers.size(); ++li) {
+        auto& L = layers[li];
+        Tex nt = makeTex(nw, nh, false);
+        if (li == 0 && !L->folder) {   // белый фон остаётся белым и на новых полях
+            auto c = read(L->t, Rect{0, 0, 1, 1});
+            if (c[0] == 255 && c[1] == 255 && c[2] == 255 && c[3] == 255) { target(nt); glDisable(GL_SCISSOR_TEST); glClearColor(1, 1, 1, 1); glClear(GL_COLOR_BUFFER_BIT); }
+        }
+        Rect s{std::max(0, -ox), std::max(0, -oy), std::min(w, nw - ox), std::min(h, nh - oy)};
+        if (!s.empty()) {
+            auto px = read(L->t, s);
+            write(nt, Rect{s.x0 + ox, s.y0 + oy, s.x1 + ox, s.y1 + oy}, px);
+        }
+        e.texs.push_back({L->id, L->t});
+        L->t = nt;
+    }
+    w = nw; h = nh;
+    reallocBuffers();
+    selNone();
     push(std::move(e));
     touched();
+}
+
+void Canvas::scaleImage(int nw, int nh) {
+    nw = std::clamp(nw, 16, maxTex); nh = std::clamp(nh, 16, maxTex);
+    if (drawing) cancelStroke();
+    UndoE e; e.t = UndoE::RESIZE; e.w0 = w; e.h0 = h;
+    glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST);
+    for (auto& L : layers) {
+        Tex nt = makeTex(nw, nh, false);
+        glUseProgram(progThumb);
+        glUniform1i(glGetUniformLocation(progThumb, "uSrc"), 0);
+        glUniform2f(glGetUniformLocation(progThumb, "uStep"), 1.f / nw, 1.f / nh);
+        glBindVertexArray(vaoQuad);
+        target(nt); bindTex(0, L->t.tex); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        e.texs.push_back({L->id, L->t});
+        L->t = nt;
+    }
+    w = nw; h = nh;
+    reallocBuffers();
+    selNone();
+    push(std::move(e));
+    touched();
+}
+
+bool Canvas::cropToSel() {
+    if (sel.empty()) return false;
+    Rect b = selBox;
+    resizeCanvas(b.w(), b.h(), -b.x0, -b.y0);
+    return true;
+}
+
+void Canvas::applyAdjust() {
+    adjPreview = false;
+    if (adj.identity() || !canPaint()) { adj = AdjP{}; markAll(); return; }
+    Layer& L = active();
+    Rect r = sel.empty() ? Rect{0, 0, w, h} : selBox;
+    auto before = read(L.t, r);
+    Tex& tmp = levelTex(0)[0];
+    glDisable(GL_BLEND);
+    scissor(r);
+    layerPass(nullptr, L, tmp, false, nullptr, true, true);
+    copyPass(tmp, L.t);
+    glDisable(GL_SCISSOR_TEST);
+    auto after = read(L.t, r);
+    pushPixels(L, r, std::move(before), std::move(after));
+    adj = AdjP{};
+    markAll();
 }
 
 // ---------------------------------------------------------------- файлы
@@ -732,8 +1436,9 @@ static std::u16string utf16(const std::string& s) {
     return o;
 }
 
-static bool writePSD(const std::string& path, int w, int h, const std::vector<std::vector<uint8_t>>& px, const std::vector<LayerP>& layers,
-                     const std::vector<uint8_t>& merged) {
+struct PRec { std::string name; bool vis; float op; int blend; bool clip; int sect; const std::vector<uint8_t>* px; };   // sect: 0 слой, 1/2 папка открыта/закрыта, 3 конец папки
+
+static bool writePSD(const std::string& path, int w, int h, const std::vector<PRec>& recs, const std::vector<uint8_t>& merged) {
     static const char* keys[B_COUNT] = {"norm", "mul ", "scrn", "over", "sLit", "div ", "idiv", "lum "};
     const size_t plane = size_t(w) * h;
     BE o;
@@ -743,20 +1448,21 @@ static bool writePSD(const std::string& path, int w, int h, const std::vector<st
     o.u32(0);   // ресурсы
     size_t lmPos = o.v.size(); o.u32(0);   // длина секции слоёв и масок
     size_t liPos = o.v.size(); o.u32(0);   // длина информации о слоях
-    o.u16((uint16_t)layers.size());
-    for (size_t li = 0; li < layers.size(); ++li) {
-        const Layer& L = *layers[li];
-        o.u32(0); o.u32(0); o.u32(h); o.u32(w);
+    o.u16((uint16_t)recs.size());
+    for (size_t li = 0; li < recs.size(); ++li) {
+        const PRec& L = recs[li];
+        bool px = L.px != nullptr;
+        if (px) { o.u32(0); o.u32(0); o.u32(h); o.u32(w); } else { o.u32(0); o.u32(0); o.u32(0); o.u32(0); }
         o.u16(4);
         const int16_t ids[4] = {-1, 0, 1, 2};
-        for (int16_t id : ids) { o.u16((uint16_t)id); o.u32((uint32_t)(2 + plane)); }
+        for (int16_t id : ids) { o.u16((uint16_t)id); o.u32((uint32_t)(2 + (px ? plane : 0))); }
         o.str("8BIM", 4); o.str(keys[std::clamp(L.blend, 0, B_COUNT - 1)], 4);
-        o.u8((uint8_t)std::lround(L.op * 255)); o.u8(0); o.u8(L.vis ? 0 : 2); o.u8(0);
+        o.u8((uint8_t)std::lround(L.op * 255)); o.u8(L.clip ? 1 : 0); o.u8(L.vis ? 0 : 2); o.u8(0);
         size_t exPos = o.v.size(); o.u32(0);
         o.u32(0); o.u32(0);   // маска, диапазоны наложения
         std::string ascii;
         for (unsigned char ch : L.name) if (ch < 128) ascii += (char)ch;
-        if (ascii.empty()) ascii = "Layer " + std::to_string(li + 1);
+        if (ascii.empty()) ascii = L.sect ? "Group" : "Layer " + std::to_string(li + 1);
         if (ascii.size() > 255) ascii.resize(255);
         o.u8((uint8_t)ascii.size()); o.str(ascii.data(), ascii.size());
         while ((ascii.size() + 1) % 4) { o.u8(0); ascii.push_back(0); }
@@ -764,12 +1470,15 @@ static bool writePSD(const std::string& path, int w, int h, const std::vector<st
         o.str("8BIM", 4); o.str("luni", 4);
         uint32_t ulen = 4 + 2 * (uint32_t)u.size(); uint32_t upad = (4 - ulen % 4) % 4;
         o.u32(ulen + upad); o.u32((uint32_t)u.size()); for (char16_t ch : u) o.u16(ch); for (uint32_t i = 0; i < upad; ++i) o.u8(0);
+        if (L.sect) { o.str("8BIM", 4); o.str("lsct", 4); o.u32(4); o.u32((uint32_t)L.sect); }
         o.at32(exPos, (uint32_t)(o.v.size() - exPos - 4));
     }
-    for (size_t li = 0; li < layers.size(); ++li) {
-        const auto& p = px[li];
+    for (size_t li = 0; li < recs.size(); ++li) {
         const int order[4] = {3, 0, 1, 2};
-        for (int ch : order) { o.u16(0); for (size_t i = 0; i < plane; ++i) o.u8(p[i * 4 + ch]); }
+        for (int ch : order) {
+            o.u16(0);
+            if (const auto* p = recs[li].px) for (size_t i = 0; i < plane; ++i) o.u8((*p)[i * 4 + ch]);
+        }
     }
     if ((o.v.size() - liPos - 4) % 2) o.u8(0);
     o.at32(liPos, (uint32_t)(o.v.size() - liPos - 4));
@@ -785,10 +1494,25 @@ bool Canvas::saveImage(const std::string& path, int fmt, int quality, bool white
     std::vector<uint8_t> out;
     int ok = 0;
     if (fmt == 4) {
-        std::vector<std::vector<uint8_t>> lp;
-        for (auto& L : layers) { auto v = read(L->t, Rect{0, 0, w, h}); unpremul(v); lp.push_back(std::move(v)); }
+        std::vector<std::vector<uint8_t>> lp(layers.size());
+        for (size_t i = 0; i < layers.size(); ++i) if (!layers[i]->folder) { lp[i] = read(layers[i]->t, Rect{0, 0, w, h}); unpremul(lp[i]); }
+        std::vector<PRec> recs;
+        std::function<void(int, int, int)> emitLevel = [&](int lo, int hi, int depth) {
+            std::vector<int> items;
+            for (int i = lo; i < hi; ++i) if (layers[i]->depth == depth) items.push_back(i);
+            for (size_t k = 0; k < items.size(); ++k) {
+                int i = items[k];
+                const Layer& L = *layers[i];
+                if (L.folder) {
+                    recs.push_back({"</Layer group>", true, 1.f, B_NORMAL, false, 3, nullptr});
+                    emitLevel(k == 0 ? lo : items[k - 1] + 1, i, depth + 1);
+                    recs.push_back({L.name, L.vis, L.op, L.blend, false, L.open ? 1 : 2, nullptr});
+                } else recs.push_back({L.name, L.vis, L.op, L.blend, L.clip, 0, &lp[i]});
+            }
+        };
+        emitLevel(0, (int)layers.size(), 0);
         if (whiteBg) flatten(px);
-        return writePSD(path, w, h, lp, layers, px);
+        return writePSD(path, w, h, recs, px);
     }
     if (fmt == 1 || whiteBg) flatten(px);   // у JPEG и BMP нет прозрачности
     switch (fmt) {
@@ -804,24 +1528,55 @@ bool Canvas::savePNG(const std::string& path) { return saveImage(path, 0, 92, fa
 
 template <class T> static void putv(std::vector<uint8_t>& o, T v) { o.insert(o.end(), (uint8_t*)&v, (uint8_t*)&v + sizeof v); }
 
-bool Canvas::saveProject(const std::string& path) {
-    std::vector<uint8_t> o;
-    const char magic[8] = {'M', 'O', 'L', 'B', 'E', 'R', 'T', '1'};
-    o.insert(o.end(), magic, magic + 8);
-    putv<int32_t>(o, w); putv<int32_t>(o, h); putv<int32_t>(o, (int32_t)layers.size()); putv<int32_t>(o, ai);
-    stbi_write_png_compression_level = 4;
+std::shared_ptr<ProjectSnap> Canvas::snapshot(bool withTimelapse) {
+    auto s = std::make_shared<ProjectSnap>();
+    s->w = w; s->h = h; s->ai = ai;
     for (auto& L : layers) {
-        putv<int32_t>(o, (int32_t)L->name.size());
-        o.insert(o.end(), L->name.begin(), L->name.end());
-        putv<uint8_t>(o, L->vis); putv<float>(o, L->op); putv<int32_t>(o, L->blend);
-        auto px = read(L->t, Rect{0, 0, w, h});
-        unpremul(px);
+        ProjectSnap::L r;
+        r.name = L->name; r.vis = L->vis; r.op = L->op; r.blend = L->blend;
+        r.flags = (uint8_t)((L->lockA ? 1 : 0) | (L->clip ? 2 : 0) | (L->locked ? 4 : 0) | (L->folder ? 8 : 0) | (L->open ? 16 : 0));
+        r.depth = (uint8_t)std::clamp(L->depth, 0, 255);
+        if (!L->folder) r.px = read(L->t, Rect{0, 0, w, h});
+        s->layers.push_back(std::move(r));
+    }
+    if (withTimelapse) { std::lock_guard<std::mutex> lk(tlMx); s->tl = tl; }
+    return s;
+}
+
+// Формат .molbert: «MOLBERT2», размер, слои (свойства + PNG), затем необязательные блоки (таймлапс).
+bool Canvas::writeProject(const ProjectSnap& s, const std::string& path) {
+    std::vector<uint8_t> o;
+    const char magic[8] = {'M', 'O', 'L', 'B', 'E', 'R', 'T', '2'};
+    o.insert(o.end(), magic, magic + 8);
+    putv<int32_t>(o, s.w); putv<int32_t>(o, s.h); putv<int32_t>(o, (int32_t)s.layers.size()); putv<int32_t>(o, s.ai);
+    for (auto& L : s.layers) {
+        putv<int32_t>(o, (int32_t)L.name.size());
+        o.insert(o.end(), L.name.begin(), L.name.end());
+        putv<uint8_t>(o, L.vis); putv<float>(o, L.op); putv<int32_t>(o, L.blend);
+        putv<uint8_t>(o, L.flags); putv<uint8_t>(o, L.depth);
         std::vector<uint8_t> png;
-        stbi_write_png_to_func(toVec, &png, w, h, 4, px.data(), w * 4);
+        if (!L.px.empty()) {
+            std::vector<uint8_t> px = L.px;
+            unpremul(px);
+            stbi_write_png_to_func(toVec, &png, s.w, s.h, 4, px.data(), s.w * 4);
+        }
         putv<uint32_t>(o, (uint32_t)png.size());
         o.insert(o.end(), png.begin(), png.end());
     }
-    if (!SDL_SaveFile(path.c_str(), o.data(), o.size())) return false;
+    if (!s.tl.empty()) {
+        o.insert(o.end(), {'T', 'L', 'P', 'S'});
+        putv<uint32_t>(o, (uint32_t)s.tl.size());
+        for (auto& f : s.tl) { putv<uint32_t>(o, (uint32_t)f.size()); o.insert(o.end(), f.begin(), f.end()); }
+    }
+    std::string tmp = path + ".tmp";   // сначала во временный файл: при сбое старый файл цел
+    if (!SDL_SaveFile(tmp.c_str(), o.data(), o.size())) return false;
+    if (!SDL_RenamePath(tmp.c_str(), path.c_str())) { SDL_RemovePath(path.c_str()); if (!SDL_RenamePath(tmp.c_str(), path.c_str())) return false; }
+    return true;
+}
+
+bool Canvas::saveProject(const std::string& path) {
+    stbi_write_png_compression_level = 4;
+    if (!writeProject(*snapshot(true), path)) return false;
     modified = false;
     return true;
 }
@@ -834,24 +1589,30 @@ bool Canvas::loadProject(const std::string& path) {
     bool ok = true;
     auto get = [&](void* dst, size_t sz) { if (p + sz > n) { ok = false; return; } std::memcpy(dst, data + p, sz); p += sz; };
     char magic[8]; get(magic, 8);
-    if (!ok || std::memcmp(magic, "MOLBERT1", 8) != 0) { SDL_free(data); return false; }
+    int ver = 0;
+    if (ok && std::memcmp(magic, "MOLBERT1", 8) == 0) ver = 1;
+    if (ok && std::memcmp(magic, "MOLBERT2", 8) == 0) ver = 2;
+    if (!ver) { SDL_free(data); return false; }
     int32_t W, H, N, A; get(&W, 4); get(&H, 4); get(&N, 4); get(&A, 4);
     if (!ok || W < 1 || H < 1 || W > maxTex || H > maxTex || N < 1 || N > 1000) { SDL_free(data); return false; }
     newDoc(W, H);
-    for (auto& L : layers) { freeTex(L->t); freeTex(L->thumb); }
+    for (auto& L : layers) freeLayerTex(*L);
     layers.clear();
     for (int i = 0; i < N && ok; ++i) {
         int32_t nl; get(&nl, 4);
         if (!ok || nl < 0 || nl > 4096 || p + nl > n) { ok = false; break; }
         std::string name((char*)data + p, nl); p += nl;
-        uint8_t vis; float op; int32_t bl; uint32_t ps;
-        get(&vis, 1); get(&op, 4); get(&bl, 4); get(&ps, 4);
+        uint8_t vis, flags = 16, depth = 0; float op; int32_t bl; uint32_t ps;
+        get(&vis, 1); get(&op, 4); get(&bl, 4);
+        if (ver >= 2) { get(&flags, 1); get(&depth, 1); }
+        get(&ps, 4);
         if (!ok || p + ps > n) { ok = false; break; }
-        int iw, ih, ic;
-        uint8_t* img = stbi_load_from_memory(data + p, (int)ps, &iw, &ih, &ic, 4);
+        int iw = 0, ih = 0, ic;
+        uint8_t* img = ps ? stbi_load_from_memory(data + p, (int)ps, &iw, &ih, &ic, 4) : nullptr;
         p += ps;
         auto L = std::make_shared<Layer>();
         L->id = ++uid; L->name = name; L->vis = vis; L->op = std::clamp(op, 0.f, 1.f); L->blend = std::clamp<int>(bl, 0, B_COUNT - 1);
+        L->lockA = flags & 1; L->clip = flags & 2; L->locked = flags & 4; L->folder = flags & 8; L->open = flags & 16; L->depth = depth;
         if (img && iw == W && ih == H) {
             std::vector<uint8_t> px(img, img + size_t(W) * H * 4);
             premul(px);
@@ -859,70 +1620,56 @@ bool Canvas::loadProject(const std::string& path) {
         } else L->t = makeTex(W, H, false);
         L->thumb = makeTex(kThumbW, kThumbH, false);
         if (img) stbi_image_free(img);
+        if (L->folder) ++folderN;
         layers.push_back(L);
+    }
+    while (ok && p + 8 <= n) {   // необязательные блоки
+        char tag[4]; get(tag, 4);
+        if (std::memcmp(tag, "TLPS", 4) == 0) {
+            uint32_t cnt; get(&cnt, 4);
+            std::vector<std::vector<uint8_t>> frames;
+            for (uint32_t k = 0; k < cnt && ok; ++k) {
+                uint32_t sz; get(&sz, 4);
+                if (!ok || p + sz > n) { ok = false; break; }
+                frames.emplace_back(data + p, data + p + sz); p += sz;
+            }
+            std::lock_guard<std::mutex> lk(tlMx);
+            tl = std::move(frames);
+        } else break;
     }
     SDL_free(data);
     if (layers.empty()) { newDoc(W, H); return false; }
+    for (auto& L : layers) if (L->depth > 15) L->depth = 15;
     layerN = (int)layers.size();
     ai = std::clamp<int>(A, 0, (int)layers.size() - 1);
     hist.clear(); redoS.clear();
     fullDirty = true; modified = false;
-    return ok;
-}
-
-static uint8_t* loadImg(const std::string& path, int& iw, int& ih) {
-    size_t n = 0;
-    void* d = SDL_LoadFile(path.c_str(), &n);
-    if (!d) return nullptr;
-    int c;
-    uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &iw, &ih, &c, 4);
-    SDL_free(d);
-    return img;
-}
-
-bool Canvas::importImage(const std::string& path) {
-    int iw, ih;
-    uint8_t* img = loadImg(path, iw, ih);
-    if (!img) return false;
-    std::vector<uint8_t> src(img, img + size_t(iw) * ih * 4);
-    stbi_image_free(img);
-    premul(src);
-    float s = std::min({1.f, (float)w / iw, (float)h / ih});
-    int tw = std::max(1, (int)std::lround(iw * s)), th = std::max(1, (int)std::lround(ih * s));
-    int ox = (w - tw) / 2, oy = (h - th) / 2;
-    std::vector<uint8_t> dst(size_t(tw) * th * 4);
-    for (int y = 0; y < th; ++y) for (int x = 0; x < tw; ++x) {   // билинейное уменьшение
-        float fx = (x + .5f) / s - .5f, fy = (y + .5f) / s - .5f;
-        int x0 = std::clamp((int)std::floor(fx), 0, iw - 1), y0 = std::clamp((int)std::floor(fy), 0, ih - 1);
-        int x1 = std::min(x0 + 1, iw - 1), y1 = std::min(y0 + 1, ih - 1);
-        float ax = std::clamp(fx - x0, 0.f, 1.f), ay = std::clamp(fy - y0, 0.f, 1.f);
-        for (int k = 0; k < 4; ++k) {
-            float a = src[(size_t(y0) * iw + x0) * 4 + k] * (1 - ax) + src[(size_t(y0) * iw + x1) * 4 + k] * ax;
-            float b = src[(size_t(y1) * iw + x0) * 4 + k] * (1 - ax) + src[(size_t(y1) * iw + x1) * 4 + k] * ax;
-            dst[(size_t(y) * tw + x) * 4 + k] = (uint8_t)std::lround(a * (1 - ay) + b * ay);
-        }
-    }
-    const char* slash = std::max(std::strrchr(path.c_str(), '/'), std::strrchr(path.c_str(), '\\'));
-    std::string name = slash ? slash + 1 : path;
-    auto dot = name.rfind('.'); if (dot != std::string::npos) name.resize(dot);
-    auto L = makeLayer(name.empty() ? "Картинка" : name);
-    write(L->t, Rect{ox, oy, ox + tw, oy + th}, dst);
-    addLayer(L);
     return true;
 }
 
 bool Canvas::openImageAsDoc(const std::string& path) {
-    int iw, ih;
-    uint8_t* img = loadImg(path, iw, ih);
+    size_t n = 0;
+    void* d = SDL_LoadFile(path.c_str(), &n);
+    if (!d) return false;
+    int iw, ih, c;
+    uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &iw, &ih, &c, 4);
+    SDL_free(d);
     if (!img) return false;
+    if (iw > maxTex || ih > maxTex || iw < 1 || ih < 1) { stbi_image_free(img); return false; }
+    std::vector<uint8_t> px(img, img + size_t(iw) * ih * 4);
     stbi_image_free(img);
-    if (iw > maxTex || ih > maxTex) return false;
+    premul(px);
     newDoc(iw, ih);
-    for (auto& L : layers) { freeTex(L->t); freeTex(L->thumb); }
+    for (auto& L : layers) freeLayerTex(*L);
     layers.clear(); uid = 0;
     layers.push_back(makeLayer("Фон", true));
-    ai = 0;
-    bool ok = importImage(path);
-    hist.clear(); redoS.clear(); modified = false;
-    return ok;
+    const char* slash = std::max(std::strrchr(path.c_str(), '/'), std::strrchr(path.c_str(), '\\'));
+    std::string name = slash ? slash + 1 : path;
+    auto dot = name.rfind('.'); if (dot != std::string::npos) name.resize(dot);
+    auto L = makeLayer(name.empty() ? "Картинка" : name);
+    write(L->t, Rect{0, 0, iw, ih}, px);
+    layers.push_back(L);
+    ai = 1;
+    hist.clear(); redoS.clear(); modified = false; fullDirty = true;
+    return true;
 }
