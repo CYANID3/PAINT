@@ -71,6 +71,10 @@ void loadSettings() {
             app.recent.clear();
             for (auto& s : split(v, ';')) { std::array<float, 3> c{}; if (std::sscanf(s.c_str(), "%f %f %f", &c[0], &c[1], &c[2]) == 3) app.recent.push_back(c); }
         } else if (k == "curve") f(app.curve);
+        else if (k == "fillTol") { f(app.fillTol); app.fillTol = std::clamp(app.fillTol, 0.f, 1.f); }
+        else if (k == "fillOp") { f(app.fillOp); app.fillOp = std::clamp(app.fillOp, .01f, 1.f); }
+        else if (k == "fillAll") app.fillAll = v == "1";
+        else if (k == "fillGrow") app.fillGrow = std::clamp(std::atoi(v.c_str()), 0, 4);
         else if (k == "palette") {
             app.palette.clear();
             for (auto& s : split(v, ';')) { std::array<float, 3> c{}; if (std::sscanf(s.c_str(), "%f %f %f", &c[0], &c[1], &c[2]) == 3) app.palette.push_back(c); }
@@ -130,6 +134,8 @@ void saveSettings() {
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
     o += "brushVer=2\n";
+    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\n", app.fillTol, app.fillOp, app.fillAll, app.fillGrow);
+    o += buf;
     std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;
     o += "mouseRight=" + app.mouseRight + "\nmouseMiddle=" + app.mouseMiddle + "\npenBtn1=" + app.penBtn1 + "\npenBtn2=" + app.penBtn2 + "\n";

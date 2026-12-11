@@ -468,6 +468,84 @@ bool Canvas::pick(float x, float y, float rgb[3]) {
     return true;
 }
 
+// ---------------------------------------------------------------- заливка
+long Canvas::fill(float fx, float fy, const float rgb[3], float tol, bool all, int grow, float opacity) {
+    int sx = (int)std::floor(fx), sy = (int)std::floor(fy);
+    if (sx < 0 || sy < 0 || sx >= w || sy >= h || drawing) return 0;
+    Layer& L = active();
+    if (!L.vis) return 0;
+    update();
+    Rect full{0, 0, w, h};
+    std::vector<uint8_t> src = read(all ? comp : L.t, full);
+    const size_t N = size_t(w) * h;
+    auto px = [&](size_t i) { return &src[i * 4]; };
+    const uint8_t* seed = px(size_t(sy) * w + sx);
+    uint8_t s0 = seed[0], s1 = seed[1], s2 = seed[2], s3 = seed[3];
+    int lim = (int)std::lround(std::clamp(tol, 0.f, 1.f) * 255);
+    auto same = [&](size_t i) {
+        const uint8_t* p = px(i);
+        return std::abs(p[0] - s0) <= lim && std::abs(p[1] - s1) <= lim && std::abs(p[2] - s2) <= lim && std::abs(p[3] - s3) <= lim;
+    };
+    std::vector<uint8_t> mask(N, 0);
+    std::vector<std::pair<int, int>> st;
+    st.push_back({sx, sy});
+    int x0 = sx, x1 = sx, y0 = sy, y1 = sy;
+    long count = 0;
+    while (!st.empty()) {   // построчная заливка
+        auto [x, y] = st.back(); st.pop_back();
+        size_t row = size_t(y) * w;
+        if (mask[row + x] || !same(row + x)) continue;
+        int l = x, r = x;
+        while (l > 0 && !mask[row + l - 1] && same(row + l - 1)) --l;
+        while (r < w - 1 && !mask[row + r + 1] && same(row + r + 1)) ++r;
+        for (int i = l; i <= r; ++i) mask[row + i] = 1;
+        count += r - l + 1;
+        x0 = std::min(x0, l); x1 = std::max(x1, r); y0 = std::min(y0, y); y1 = std::max(y1, y);
+        for (int dy : {-1, 1}) {
+            int ny = y + dy;
+            if (ny < 0 || ny >= h) continue;
+            size_t nrow = size_t(ny) * w;
+            bool in = false;
+            for (int i = l; i <= r; ++i) {
+                bool ok = !mask[nrow + i] && same(nrow + i);
+                if (ok && !in) st.push_back({i, ny});
+                in = ok;
+            }
+        }
+    }
+    if (!count) return 0;
+    for (int g = 0; g < grow; ++g) {   // расширяем край, чтобы не было светлой каймы у сглаженных линий
+        std::vector<uint8_t> m2 = mask;
+        int gx0 = std::max(0, x0 - 1), gx1 = std::min(w - 1, x1 + 1), gy0 = std::max(0, y0 - 1), gy1 = std::min(h - 1, y1 + 1);
+        for (int y = gy0; y <= gy1; ++y) for (int x = gx0; x <= gx1; ++x) {
+            if (mask[size_t(y) * w + x]) continue;
+            bool nb = (x > 0 && mask[size_t(y) * w + x - 1]) || (x < w - 1 && mask[size_t(y) * w + x + 1]) ||
+                      (y > 0 && mask[size_t(y - 1) * w + x]) || (y < h - 1 && mask[size_t(y + 1) * w + x]);
+            if (nb) m2[size_t(y) * w + x] = 1;
+        }
+        mask.swap(m2);
+        x0 = gx0; x1 = gx1; y0 = gy0; y1 = gy1;
+    }
+    Rect r{x0, y0, x1 + 1, y1 + 1};
+    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r;
+    e.b = read(L.t, r);
+    std::vector<uint8_t> out = e.b;
+    float a = std::clamp(opacity, 0.f, 1.f);
+    float cp[4] = {rgb[0] * a * 255, rgb[1] * a * 255, rgb[2] * a * 255, a * 255};
+    for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
+        if (!mask[size_t(y) * w + x]) continue;
+        uint8_t* d = &out[(size_t(y - y0) * r.w() + (x - x0)) * 4];
+        for (int k = 0; k < 4; ++k) d[k] = (uint8_t)std::lround(cp[k] + d[k] * (1 - a));   // «поверх» с учётом прозрачности
+    }
+    write(L.t, r, out);
+    e.a = std::move(out);
+    push(std::move(e));
+    dirty.add((float)x0, (float)y0, (float)x1 + 1, (float)y1 + 1);
+    thumbsDirty = true;
+    modified = true;
+    return count;
+}
+
 // ---------------------------------------------------------------- пиксели
 std::vector<uint8_t> Canvas::read(const Tex& t, const Rect& r) {
     std::vector<uint8_t> px(size_t(r.w()) * r.h() * 4);

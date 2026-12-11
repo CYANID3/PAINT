@@ -21,6 +21,7 @@ static const std::vector<Action> ACTS = {
     {"brush", "Кисть", "B", false, false, "Кисть"},
     {"eraser", "Ластик / обратно к кисти", "E", false, false, "Ластик"},
     {"pick", "Пипетка", "I"},
+    {"fill", "Заливка", "G", false, false, "Заливка"},
     {"hand", "Рука", "H"},
     {"holdHand", "Рука, пока зажата", "Space", true},
     {"holdPick", "Пипетка, пока зажата", "Alt", true},
@@ -479,6 +480,7 @@ void runAction(const std::string& id) {
     if (id == "brush") { if (app.brushes[app.cur].erase) selectBrush(app.prev); else app.tool = "draw"; }
     else if (id == "eraser") toggleEraser();
     else if (id == "pick") app.tool = "pick";
+    else if (id == "fill") app.tool = "fill";
     else if (id == "hand") app.tool = "hand";
     else if (id == "undo") cv.undo();
     else if (id == "redo" || id == "redo2") cv.redo();
@@ -615,6 +617,13 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         return;
     }
     if (t == "pick") { app.mode = M_PICK; pickAt(x, y); return; }
+    if (t == "fill") {
+        float px, py; screenToDoc(x, y, px, py);
+        if (!app.cv.active().vis) { showToast("Слой скрыт — включите его, чтобы заливать"); return; }
+        long n = app.cv.fill(px, py, app.color, app.fillTol, app.fillAll, app.fillGrow, app.fillOp);
+        if (n > 0) addRecent(); else showToast("Щёлкните внутри холста");
+        return;
+    }
     Brush br = app.brushes[app.cur];
     if (eraser) {
         bool found = false;
@@ -928,6 +937,21 @@ int main(int argc, char** argv) {
                 if (ui == "file") app.showFile = true;
                 if (ui == "confirm") app.confirmAction = "quit";
                 if (ui == "zen") app.zen = true;
+                if (ui == "fill") {   // замкнутая рамка ручкой и заливка внутри
+                    app.cv.selectLayer(1);
+                    selectBrush(0); Brush b = app.brushes[0]; b.size = 12;
+                    float ink[3] = {.1f, .1f, .12f};
+                    app.cv.beginStroke(b, {300, 1100, 1}, ink, TipTex{});
+                    float pts[][2] = {{900, 1100}, {900, 1500}, {300, 1500}, {300, 1100}};
+                    for (auto& q : pts) for (int i = 1; i <= 40; ++i) { (void)i; }
+                    float lx = 300, ly = 1100;
+                    for (auto& q : pts) { for (int i = 1; i <= 40; ++i) app.cv.moveStroke({lx + (q[0] - lx) * i / 40, ly + (q[1] - ly) * i / 40, 1}); lx = q[0]; ly = q[1]; }
+                    app.cv.endStroke();
+                    float blue[3] = {.2f, .5f, .95f};
+                    long n = app.cv.fill(450, 1450, blue, app.fillTol, true, 1, 1);
+                    SDL_Log("fill px=%ld", n);
+                    app.tool = "fill";
+                }
                 if (ui == "radialAll") {   // все действия сразу — проверить значки
                     app.radialItems = {"fit", "flip", "rot0", "zoomIn", "zoomOut", "lUp", "open", "save", "import", "bigger", "opMore", "zen"};
                     openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 0;

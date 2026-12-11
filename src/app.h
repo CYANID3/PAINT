@@ -53,6 +53,9 @@ struct App {
     std::vector<std::array<float, 3>> recent;
     std::vector<std::array<float, 3>> palette;   // свои цвета пользователя
     float curve = 1.f;
+    float fillTol = .12f, fillOp = 1.f;
+    bool fillAll = true;
+    int fillGrow = 1;
     bool dark = false, vsync = true, zen = false, showPanel = true;
     int newW = 2400, newH = 1600;
 

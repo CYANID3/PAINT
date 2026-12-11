@@ -59,7 +59,7 @@ void setupStyle(float scale) {
 // ---------------------------------------------------------------- иконки (сетка 24×24, как в SVG)
 enum Icon { I_BRUSH, I_ERASER, I_PICK, I_HAND, I_UNDO, I_REDO, I_FILE, I_KEYS, I_PLUS, I_COPY, I_MERGE, I_UP, I_DOWN, I_TRASH,
             I_EYE, I_EYEOFF, I_SUN, I_RADIAL, I_PALETTE, I_EXPORT, I_SWAP, I_FIT, I_FLIP, I_ROTATE, I_ZOOMIN, I_ZOOMOUT, I_ZOOM,
-            I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_SETTINGS, I_NONE };
+            I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_SETTINGS, I_BUCKET, I_NONE };
 
 static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
     float k = size / 24.f, t = std::max(1.f, 1.8f * k);
@@ -219,6 +219,14 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         L(21, 4, 14, 4); L(10, 4, 3, 4); L(21, 12, 12, 12); L(8, 12, 3, 12); L(21, 20, 16, 20); L(12, 20, 3, 20);
         L(14, 2, 14, 6); L(8, 10, 8, 14); L(16, 18, 16, 22);
         break;
+    case I_BUCKET:   // ведро с каплей (по мотивам Lucide paint-bucket)
+        poly({{19, 11}, {11, 3}, {2.6f, 11.4f}, {2.6f, 14.2f}, {7.8f, 19.4f}, {10.6f, 19.4f}}, true);
+        L(5, 2, 10, 7); L(2.6f, 13, 17, 13);
+        arc(20, 20, 2, 0, PI);
+        dl->PathBezierCubicCurveTo(p(18, 18.4f), p(19.7f, 17.6f), p(20, 16));
+        dl->PathBezierCubicCurveTo(p(20.3f, 17.6f), p(22, 18.4f), p(22, 20));
+        dl->PathStroke(col, ImDrawFlags_Closed, t);
+        break;
     case I_NONE: break;
     }
 }
@@ -244,6 +252,7 @@ static Icon itemIcon(const std::string& id) {
     if (id == "zen") return I_EYEOFF;
     if (id == "eraser") return I_ERASER;
     if (id == "pick") return I_PICK;
+    if (id == "fill") return I_BUCKET;
     if (id == "hand") return I_HAND;
     if (id == "undo") return I_UNDO;
     if (id == "redo" || id == "redo2") return I_REDO;
@@ -441,6 +450,7 @@ static void toolbar() {
     if (iconButton("draw", I_BRUSH, t == "draw" && !er, withKey("Кисть", "brush"))) runAction("brush");
     if (iconButton("erase", I_ERASER, t == "draw" && er, withKey("Ластик", "eraser"))) runAction("eraser");
     if (iconButton("pick", I_PICK, t == "pick", withKey("Пипетка", "pick") + "\nили зажать Alt")) runAction("pick");
+    if (iconButton("fill", I_BUCKET, t == "fill", withKey("Заливка", "fill"))) runAction("fill");
     if (iconButton("hand", I_HAND, t == "hand", withKey("Рука — двигать холст", "hand") + "\nили зажать пробел")) runAction("hand");
     if (iconButton("wheel", I_PALETTE, app.wheel.open, withKey("Цветовой круг", "holdColor") + " (зажать)")) openWheel(app.winW * .5f, app.winH * .5f, true);
     auto sep = [] { ImGui::Dummy(ImVec2(0, 3 * S)); ImVec2 a = ImGui::GetCursorScreenPos();
@@ -593,7 +603,21 @@ static void brushPreview(const Brush& b) {
     ImGui::Dummy(ImVec2(w, h));
 }
 
+static void fillOptions() {
+    ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
+    ImGui::TextWrapped("Заливка: щёлкните внутри области. Цвет — текущий.");
+    ImGui::PopStyleColor();
+    if (slider("Допуск", &app.fillTol, 0, 1, "%.0f%%", app.fillTol * 100, "Насколько похожие по цвету пиксели захватывать.\n0% — только точно такой же цвет, больше — шире.")) saveSettings();
+    if (slider("Непрозрачность", &app.fillOp, .01f, 1, "%.0f%%", app.fillOp * 100, "Прозрачность заливки")) saveSettings();
+    float g = (float)app.fillGrow;
+    if (slider("Расширить край", &g, 0, 4, app.fillGrow ? "%.0f px" : "нет", g, "Заливка заходит под линию на столько пикселей.\nУбирает светлую кайму у сглаженных краёв.")) { app.fillGrow = (int)std::lround(g); saveSettings(); }
+    if (toggle("Границы по всем слоям", &app.fillAll, "Включено — граница берётся по всему видимому рисунку (удобно заливать под линиями на другом слое).\nВыключено — только по текущему слою.")) saveSettings();
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::TextDisabled("Настройки кисти — когда выбрана кисть (B).");
+}
+
 static void brushSection() {
+    if (curTool() == "fill") { fillOptions(); return; }
     for (int i = 0; i < (int)app.brushes.size(); ++i) {
         const char* nm = app.brushes[i].name.c_str();
         if (i) flowNext(ImGui::CalcTextSize(nm).x + 20 * S);
@@ -848,7 +872,10 @@ static void panel() {
             ImVec2 a(pos.x, ay);
             dl->AddRectFilled(a, ImVec2(a.x + fw, a.y + hh), withA(P.ac, .08f), 8 * S);
             dl->AddRect(a, ImVec2(a.x + fw, a.y + hh), withA(P.ac, .7f), 8 * S, 0, 1.5f * S);
-        } else sectionHeader(dl, ImVec2(pos.x, ay), fw, hh, sec->title, collapsed || dragging, hov && !dragging, false);
+        } else {
+            const char* title = (std::string(sec->id) == "brush" && curTool() == "fill") ? "Заливка" : sec->title;
+            sectionHeader(dl, ImVec2(pos.x, ay), fw, hh, title, collapsed || dragging, hov && !dragging, false);
+        }
         if (!collapsed && !dragging) { ImGui::Dummy(ImVec2(0, 1 * S)); sec->fn(); }
         if (!dragging) {
             ImGui::Dummy(ImVec2(0, 4 * S));
@@ -1695,8 +1722,7 @@ bool wheelPointer(int ev, float x, float y) {
         else if (w.drag == 2) svAt();
         return w.drag != 0;
     }
-    if (w.drag) addRecent();
-    w.drag = 0;
+    w.drag = 0;   // в «недавние» цвет попадёт, когда им порисуют
     if (!w.sticky && app.hold != "holdColor") w.open = false;
     return true;
 }
@@ -1789,6 +1815,16 @@ static void overlays() {
         fg->AddCircle(ImVec2(x, y), 9 * S, IM_COL32(255, 255, 255, 230), 32, 3);
         fg->AddCircle(ImVec2(x, y), 9 * S, IM_COL32(0, 0, 0, 200), 32, 1.2f);
         fg->AddCircleFilled(ImVec2(x, y), 6 * S, ImGui::ColorConvertFloat4ToU32(ImVec4(app.color[0], app.color[1], app.color[2], 1)));
+    } else if (tool == "fill") {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+        fg->AddLine(ImVec2(x - 6, y), ImVec2(x + 6, y), IM_COL32(255, 255, 255, 220), 3);
+        fg->AddLine(ImVec2(x, y - 6), ImVec2(x, y + 6), IM_COL32(255, 255, 255, 220), 3);
+        fg->AddLine(ImVec2(x - 5, y), ImVec2(x + 5, y), IM_COL32(0, 0, 0, 200), 1);
+        fg->AddLine(ImVec2(x, y - 5), ImVec2(x, y + 5), IM_COL32(0, 0, 0, 200), 1);
+        ImVec2 ic(x + 16 * S, y + 14 * S);
+        fg->AddCircleFilled(ic, 12 * S, withA(P.pn, .92f), 20);
+        fg->AddCircle(ic, 12 * S, P.edge, 20, 1.f);
+        drawIcon(fg, ic, 15 * S, I_BUCKET, P.ink);
     } else if (tool == "hand") ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     else if (tool == "zoom") ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
     else if (tool == "rot") ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);

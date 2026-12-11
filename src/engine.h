@@ -107,6 +107,9 @@ struct Canvas {
     void update();  // композит, если что-то изменилось
     void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark);
     bool pick(float x, float y, float rgb[3]);
+    // Заливка: tol 0..1 — допуск по цвету, all — смотреть на все видимые слои, grow — расширить край на N px.
+    // Возвращает число залитых пикселей.
+    long fill(float x, float y, const float rgb[3], float tol, bool all, int grow, float opacity);
     GLuint thumb(const Layer& L) const { return L.thumb.tex; }
 
     // файлы
