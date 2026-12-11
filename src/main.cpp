@@ -785,7 +785,8 @@ int main(int argc, char** argv) {
     double lastSave = now();
     while (!app.wantQuit) {
         SDL_Event e;
-        bool idle = busy <= 0 && app.mode == M_NONE && now() > app.toastUntil && now() > app.hudUntil;
+        bool idle = busy <= 0 && app.mode == M_NONE && !app.uiAnimating && now() > app.toastUntil && now() > app.hudUntil;
+        app.uiAnimating = false;   // интерфейс снова выставит, если анимация продолжается
         bool got = idle ? SDL_WaitEventTimeout(&e, 500) : SDL_PollEvent(&e);
         while (got) {
             busy = 3;

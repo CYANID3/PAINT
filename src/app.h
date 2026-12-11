@@ -99,7 +99,8 @@ struct App {
     int exportFmt = 0, jpgQ = 92;
     bool exportBg = false;
     std::string mouseRight = "radial", mouseMiddle = "hand", penBtn1 = "radial", penBtn2 = "hand";   // залить прозрачное белым (для PNG/TGA/PSD)
-    float titleH = 0;   // высота своей строки заголовка (в точках окна)
+    float titleH = 0;
+    bool uiAnimating = false;   // интерфейс что-то двигает — рисовать кадры без пауз   // высота своей строки заголовка (в точках окна)
 };
 
 extern App app;

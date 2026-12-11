@@ -787,6 +787,7 @@ static void layerSection() {
 static std::map<std::string, float> g_headerY, g_secAnim;
 static std::string g_dragSec;
 static float g_dragGrab = 0;
+static bool g_wasDragging = false;
 
 static void sectionHeader(ImDrawList* dl, ImVec2 pos, float fw, float hh, const char* title, bool collapsed, bool hov, bool ghost) {
     if (ghost) {
@@ -814,7 +815,9 @@ static void panel() {
     static const Sec secs[] = {{"layers", "Слои", layerSection}, {"color", "Цвет", colorSection}, {"brush", "Кисть", brushSection}, {"pen", "Перо", penSection}};
     auto& order = app.panelOrder;
     bool dragging = !g_dragSec.empty();
-    float hh = 32 * S, kk = 1 - std::exp(-ImGui::GetIO().DeltaTime * 20.f);
+    bool justStarted = dragging && !g_wasDragging;   // первый кадр: сразу на места, без «съезда» из развёрнутого вида
+    g_wasDragging = dragging;
+    float hh = 32 * S, kk = 1 - std::exp(-std::min(ImGui::GetIO().DeltaTime, .05f) * 22.f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float fw = ImGui::GetContentRegionAvail().x;
     float firstY = 0, lastY = 0;
@@ -829,7 +832,9 @@ static void panel() {
         if (k == 0) firstY = pos.y;
         lastY = pos.y;
         float& ay = g_secAnim[sec->id];
-        if (!dragging || ay == 0) ay = pos.y; else ay += (pos.y - ay) * kk;   // плавный сдвиг к новому месту
+        if (!dragging || justStarted || ay == 0) ay = pos.y;
+        else { ay += (pos.y - ay) * kk; if (std::fabs(pos.y - ay) < .5f) ay = pos.y; }   // плавный сдвиг к новому месту
+        if (ay != pos.y) app.uiAnimating = true;
         ImGui::InvisibleButton("hdr", ImVec2(fw, hh));
         bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
         if (act && !dragging && std::fabs(ImGui::GetMouseDragDelta(0, 4 * S).y) > 0) { g_dragSec = sec->id; g_dragGrab = ImGui::GetIO().MouseClickedPos[0].y - pos.y; }
@@ -856,6 +861,7 @@ static void panel() {
         ImGui::PopID();
     }
     if (!g_dragSec.empty()) {
+        app.uiAnimating = true;   // заголовок под курсором — рисуем каждый кадр
         if (ImGui::IsMouseDown(0)) {
             float gy = std::clamp(ImGui::GetIO().MousePos.y - g_dragGrab, firstY - 6 * S, lastY + 6 * S);
             const Sec* ds = nullptr;
