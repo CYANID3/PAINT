@@ -207,9 +207,9 @@ static void SDLCALL dlgCallback(void* ud, const char* const* list, int) {
 }
 
 void openFileDialog(int kind) {
-    static const SDL_DialogFileFilter fOpen[] = {{"Рисунки", "shtrih;png;jpg;jpeg;bmp;tga;gif;psd"}, {"Все файлы", "*"}};
+    static const SDL_DialogFileFilter fOpen[] = {{"Рисунки", "strk;png;jpg;jpeg;bmp;tga;gif;psd"}, {"Все файлы", "*"}};
     static const SDL_DialogFileFilter fImg[] = {{"Картинки", "png;jpg;jpeg;bmp;tga;gif;psd"}};
-    static const SDL_DialogFileFilter fProj[] = {{"Проект Штрих", "shtrih"}};
+    static const SDL_DialogFileFilter fProj[] = {{"Проект Штрих (.strk)", "strk"}};
     static const SDL_DialogFileFilter fPng[] = {{"PNG", "png"}};
     void* ud = (void*)(intptr_t)kind;
     switch (kind) {
@@ -226,9 +226,13 @@ static bool hasExt(std::string p, const char* ext) {
     return p.size() >= e.size() && p.compare(p.size() - e.size(), e.size(), e) == 0;
 }
 
+// Проект: .strk (старые .shtrih тоже открываются)
+static bool isProject(const std::string& p) { return hasExt(p, ".strk") || hasExt(p, ".shtrih"); }
+
 static void openPath(const std::string& p) {
-    bool ok = hasExt(p, ".shtrih") ? app.cv.loadProject(p) : app.cv.openImageAsDoc(p);
-    if (ok) { app.docPath = hasExt(p, ".shtrih") ? p : ""; fitView(); showToast("Открыто"); }
+    bool proj = isProject(p);
+    bool ok = proj ? app.cv.loadProject(p) : app.cv.openImageAsDoc(p);
+    if (ok) { app.docPath = hasExt(p, ".strk") ? p : ""; fitView(); showToast("Открыто"); }
     else showToast("Не удалось открыть файл");
 }
 
@@ -241,7 +245,7 @@ static void processDialogs() {
         case 0: openPath(p); break;
         case 1: if (app.cv.importImage(p)) showToast("Картинка добавлена слоем"); else showToast("Не удалось открыть картинку"); break;
         case 2:
-            if (!hasExt(p, ".shtrih")) p += ".shtrih";
+            if (!hasExt(p, ".strk")) p += ".strk";
             if (app.cv.saveProject(p)) { app.docPath = p; showToast("Сохранено"); if (app.quitAfterSave) app.wantQuit = true; }
             else showToast("Не удалось сохранить");
             app.quitAfterSave = false;
@@ -632,7 +636,7 @@ int main(int argc, char** argv) {
             case SDL_EVENT_PEN_UP: pointerUp(); break;
             case SDL_EVENT_DROP_FILE: {
                 std::string p = e.drop.data ? e.drop.data : "";
-                if (hasExt(p, ".shtrih")) openPath(p);
+                if (isProject(p)) openPath(p);
                 else if (!p.empty()) showToast(app.cv.importImage(p) ? "Картинка добавлена слоем" : "Не удалось открыть картинку");
                 break;
             }
@@ -694,8 +698,8 @@ int main(int argc, char** argv) {
                 stbi_write_png(selftest, fbw, fbh, 4, px.data(), fbw * 4);
                 stbi_flip_vertically_on_write(0);
                 app.cv.savePNG(std::string(selftest) + ".export.png");
-                app.cv.saveProject(std::string(selftest) + ".shtrih");
-                bool ok = app.cv.loadProject(std::string(selftest) + ".shtrih");
+                app.cv.saveProject(std::string(selftest) + ".strk");
+                bool ok = app.cv.loadProject(std::string(selftest) + ".strk");
                 SDL_Log("selftest: layers=%d hist=%d reload=%d", (int)app.cv.layers.size(), (int)app.cv.hist.size(), ok);
                 app.wantQuit = true;
             }
