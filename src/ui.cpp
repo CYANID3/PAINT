@@ -52,7 +52,8 @@ void setupStyle(float scale) {
 
 // ---------------------------------------------------------------- иконки (сетка 24×24, как в SVG)
 enum Icon { I_BRUSH, I_ERASER, I_PICK, I_HAND, I_UNDO, I_REDO, I_FILE, I_KEYS, I_PLUS, I_COPY, I_MERGE, I_UP, I_DOWN, I_TRASH,
-            I_EYE, I_EYEOFF, I_SUN, I_RADIAL, I_PALETTE, I_EXPORT, I_SWAP, I_NONE };
+            I_EYE, I_EYEOFF, I_SUN, I_RADIAL, I_PALETTE, I_EXPORT, I_SWAP, I_FIT, I_FLIP, I_ROTATE, I_ZOOMIN, I_ZOOMOUT, I_ZOOM,
+            I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_NONE };
 
 static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
     float k = size / 24.f, t = std::max(1.f, 1.8f * k);
@@ -150,12 +151,70 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         dl->AddCircle(p(12, 12), 4 * k, col, 20, t);
         for (int i = 0; i < 8; ++i) { float a = i * PI / 4; L(12 + std::cos(a) * 7, 12 + std::sin(a) * 7, 12 + std::cos(a) * 9.5f, 12 + std::sin(a) * 9.5f); }
         break;
+    case I_FIT:
+        poly({{4, 9}, {4, 4}, {9, 4}}, false); poly({{15, 4}, {20, 4}, {20, 9}}, false);
+        poly({{20, 15}, {20, 20}, {15, 20}}, false); poly({{9, 20}, {4, 20}, {4, 15}}, false);
+        break;
+    case I_FLIP:
+        for (float y = 3; y < 21; y += 4) L(12, y, 12, y + 2);
+        poly({{9, 6}, {3, 18}, {9, 18}}, true); poly({{15, 6}, {21, 18}, {15, 18}}, true);
+        break;
+    case I_ROTATE:
+        dl->PathArcTo(p(12, 13), 7 * k, -PI * .5f, PI, 20); dl->PathStroke(col, 0, t);
+        poly({{9, 3}, {12, 6}, {9, 9}}, false);
+        break;
+    case I_ZOOMIN: case I_ZOOMOUT: case I_ZOOM:
+        dl->AddCircle(p(10.5f, 10.5f), 6.5f * k, col, 20, t);
+        L(15.3f, 15.3f, 20, 20);
+        if (id != I_ZOOM) L(7.5f, 10.5f, 13.5f, 10.5f);
+        if (id == I_ZOOMIN) L(10.5f, 7.5f, 10.5f, 13.5f);
+        break;
+    case I_LAYERS:
+        poly({{12, 4}, {21, 9}, {12, 14}, {3, 9}}, true); poly({{3, 14}, {12, 19}, {21, 14}}, false);
+        break;
+    case I_SAVE:
+        dl->AddRect(p(4, 4), p(20, 20), col, 2 * k, 0, t);
+        dl->AddRect(p(8, 4), p(16, 9), col, 0, 0, t);
+        dl->AddRect(p(7, 13), p(17, 20), col, 0, 0, t);
+        break;
+    case I_FOLDER: poly({{3, 6}, {9, 6}, {11, 9}, {21, 9}, {21, 19}, {3, 19}}, true); break;
+    case I_IMAGE:
+        dl->AddRect(p(3, 5), p(21, 19), col, 2 * k, 0, t);
+        dl->AddCircle(p(8.5f, 10), 1.8f * k, col, 12, t);
+        poly({{3, 17}, {9, 12}, {13, 15}, {16, 13}, {21, 17}}, false);
+        break;
+    case I_SIZE: dl->AddCircle(p(6.5f, 12), 2.5f * k, col, 12, t); dl->AddCircle(p(15.5f, 12), 5.5f * k, col, 20, t); break;
+    case I_OPACITY:
+        dl->AddCircle(p(12, 12), 8 * k, col, 24, t);
+        dl->PathArcTo(p(12, 12), 8 * k, -PI / 2, PI / 2, 16); dl->PathFillConvex(col);
+        break;
+    case I_NEW:
+        dl->AddRect(p(5, 3), p(19, 21), col, 2.5f * k, 0, t);
+        L(12, 8, 12, 16); L(8, 12, 16, 12);
+        break;
     case I_NONE: break;
     }
 }
 
 static Icon itemIcon(const std::string& id) {
-    if (id == "brush" || id.rfind("brush:", 0) == 0 || (id.size() == 2 && id[0] == 'p')) return I_BRUSH;
+    auto brushIcon = [](const Brush* b) { return b && b->erase ? I_ERASER : I_BRUSH; };
+    if (id.rfind("brush:", 0) == 0) { for (auto& b : app.brushes) if (b.name == id.substr(6)) return brushIcon(&b); return I_BRUSH; }
+    if (id.size() == 2 && id[0] == 'p') { int i = id[1] - '1'; return brushIcon(i < (int)app.brushes.size() ? &app.brushes[i] : nullptr); }
+    if (id == "brush") return I_BRUSH;
+    if (id == "fit") return I_FIT;
+    if (id == "flip") return I_FLIP;
+    if (id == "rotL" || id == "rotR" || id == "rot0") return I_ROTATE;
+    if (id == "zoomIn") return I_ZOOMIN;
+    if (id == "zoomOut") return I_ZOOMOUT;
+    if (id == "zoom100") return I_ZOOM;
+    if (id == "lUp" || id == "lDown") return I_LAYERS;
+    if (id == "open") return I_FOLDER;
+    if (id == "save" || id == "saveAs") return I_SAVE;
+    if (id == "new") return I_NEW;
+    if (id == "import") return I_IMAGE;
+    if (id == "smaller" || id == "bigger") return I_SIZE;
+    if (id == "opLess" || id == "opMore") return I_OPACITY;
+    if (id == "zen") return I_EYEOFF;
     if (id == "eraser") return I_ERASER;
     if (id == "pick") return I_PICK;
     if (id == "hand") return I_HAND;
@@ -169,8 +228,7 @@ static Icon itemIcon(const std::string& id) {
     if (id == "keys") return I_KEYS;
     if (id == "radialSetup") return I_RADIAL;
     if (id == "export") return I_EXPORT;
-    if (id == "open" || id == "save" || id == "saveAs" || id == "new" || id == "import") return I_FILE;
-    return I_NONE;
+    return I_RADIAL;
 }
 
 static std::string withKey(const char* label, const char* id) {
@@ -807,15 +865,12 @@ static void fileWindow(bool start) {
             if (i % 2) ImGui::SameLine();
             if (ImGui::Button(pr[i].n, ImVec2(100 * S, 0))) { app.newW = pr[i].w; app.newH = pr[i].h; }
         }
-        if (ImGui::Button("Создать холст", ImVec2(208 * S, 34 * S))) {
-            app.cv.newDoc(app.newW, app.newH); app.docPath.clear(); fitView(); *open = false; saveSettings();
-            showToast("Новый холст " + std::to_string(app.newW) + " × " + std::to_string(app.newH));
-        }
+        if (ImGui::Button("Создать холст", ImVec2(208 * S, 34 * S))) guardAction("new");
         if (!start && app.cv.modified) ImGui::TextDisabled("Текущий рисунок не сохранён.");
 
         ImGui::TableNextColumn();
         ImGui::TextDisabled("Открыть");
-        if (ImGui::Button("Открыть файл…", ImVec2(-1, 34 * S))) { openFileDialog(0); *open = false; }
+        if (ImGui::Button("Открыть файл…", ImVec2(-1, 34 * S))) { *open = false; guardAction("open"); }
         tip("Проект .molbert или картинка (PNG, JPEG, PSD…)");
         if (!app.recentFiles.empty()) {
             ImGui::TextDisabled("Недавние");
@@ -826,7 +881,7 @@ static void fileWindow(bool start) {
                 tip(f.c_str());
                 ImGui::PopID();
             }
-            if (!toOpen.empty()) { openPath(toOpen); *open = false; }
+            if (!toOpen.empty()) { *open = false; guardAction("openPath:" + toOpen); }
         } else ImGui::TextDisabled("Недавних файлов пока нет.");
         ImGui::EndTable();
     }
@@ -843,6 +898,51 @@ static void fileWindow(bool start) {
         ImGui::TextDisabled("Проект .molbert хранит слои. Картинку можно просто перетащить в окно.");
     } else ImGui::TextDisabled("Позже это окно открывается кнопкой «Файл» слева или Ctrl+N.");
     ImGui::End();
+}
+
+// Окно «сохранить изменения?» — в стиле программы, вместо системного.
+static void confirmWindow() {
+    if (app.confirmAction.empty()) return;
+    if (!ImGui::IsPopupOpen("##confirm")) ImGui::OpenPopup("##confirm");
+    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH * .5f), ImGuiCond_Always, ImVec2(.5f, .5f));
+    ImGui::SetNextWindowSize(ImVec2(420 * S, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20 * S, 18 * S));
+    if (ImGui::BeginPopupModal("##confirm", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+        const std::string& a = app.confirmAction;
+        const char* q = a == "quit" ? "Сохранить рисунок перед выходом?" : a == "new" ? "Сохранить рисунок перед созданием нового?" : "Сохранить рисунок перед открытием другого?";
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float r = 16 * S;
+        dl->AddCircleFilled(ImVec2(p.x + r, p.y + r), r, withA(P.ac, .15f), 24);
+        dl->AddLine(ImVec2(p.x + r, p.y + r - 7 * S), ImVec2(p.x + r, p.y + r + 2 * S), P.ac, 2.4f * S);
+        dl->AddCircleFilled(ImVec2(p.x + r, p.y + r + 7 * S), 1.6f * S, P.ac);
+        ImGui::Dummy(ImVec2(2 * r, 2 * r));
+        ImGui::SameLine(0, 14 * S);
+        ImGui::BeginGroup();
+        ImGui::TextUnformatted(q);
+        std::string name = "без названия";
+        if (!app.docPath.empty()) { auto s = app.docPath.find_last_of("/\\"); name = s == std::string::npos ? app.docPath : app.docPath.substr(s + 1); }
+        ImGui::TextDisabled("«%s» — изменения не сохранены.", name.c_str());
+        ImGui::EndGroup();
+        ImGui::Dummy(ImVec2(0, 10 * S));
+        float bw = (ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().ItemSpacing.x) / 3;
+        int choice = -1;
+        if (ImGui::Button("Отмена", ImVec2(bw, 34 * S))) choice = 2;
+        ImGui::SameLine();
+        if (ImGui::Button("Не сохранять", ImVec2(bw, 34 * S))) choice = 1;
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, V(P.ac));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, V(withA(P.ac, .88f)));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, V(withA(P.ac, .75f)));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+        if (ImGui::Button("Сохранить", ImVec2(bw, 34 * S))) choice = 0;
+        ImGui::PopStyleColor(4);
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) choice = 2;
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) choice = 0;
+        if (choice >= 0) { ImGui::CloseCurrentPopup(); confirmChoice(choice); }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
 }
 
 static void exportWindow() {
@@ -916,7 +1016,7 @@ static void radialSetupWindow() {
 
 // ---------------------------------------------------------------- радиальное меню
 static float rIn() { return 38 * S; }
-static float rOut() { return 136 * S; }
+static float rOut() { int n = (int)app.radialItems.size(); return (136.f + std::max(0, n - 8) * 14.f) * S; }
 
 int radialHit(float x, float y) {
     int n = (int)app.radialItems.size();
@@ -1134,5 +1234,6 @@ void drawUI() {
     exportWindow();
     keysWindow();
     radialSetupWindow();
+    confirmWindow();
     overlays();
 }

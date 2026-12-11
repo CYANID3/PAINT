@@ -32,31 +32,31 @@ static const std::vector<Action> ACTS = {
     {"undo", "Отменить", "Ctrl+Z", false, true},
     {"redo", "Вернуть", "Ctrl+Shift+Z", false, true},
     {"redo2", "Вернуть (ещё)", "Ctrl+Y", false, true, "Вернуть"},
-    {"smaller", "Кисть меньше", "[", false, true},
-    {"bigger", "Кисть больше", "]", false, true},
-    {"opLess", "Кисть прозрачнее", "Shift+[", false, true},
-    {"opMore", "Кисть плотнее", "Shift+]", false, true},
+    {"smaller", "Кисть меньше", "[", false, true, "Меньше"},
+    {"bigger", "Кисть больше", "]", false, true, "Больше"},
+    {"opLess", "Кисть прозрачнее", "Shift+[", false, true, "Прозрачнее"},
+    {"opMore", "Кисть плотнее", "Shift+]", false, true, "Плотнее"},
     {"swap", "Предыдущий цвет", "X", false, false, "Прошлый цвет"},
     {"zoomIn", "Приблизить", "=", false, true},
     {"zoomOut", "Отдалить", "-", false, true},
     {"fit", "Вписать холст", "0", false, false, "Вписать"},
-    {"zoom100", "Масштаб 100%", "Ctrl+1"},
-    {"rotL", "Повернуть влево", ",", false, true},
-    {"rotR", "Повернуть вправо", ".", false, true},
-    {"rot0", "Сбросить поворот", "/", false, false, "Без поворота"},
+    {"zoom100", "Масштаб 100%", "Ctrl+1", false, false, "100%"},
+    {"rotL", "Повернуть влево", ",", false, true, "Влево"},
+    {"rotR", "Повернуть вправо", ".", false, true, "Вправо"},
+    {"rot0", "Сбросить поворот", "/", false, false, "Поворот 0°"},
     {"flip", "Отразить вид", "M", false, false, "Отразить"},
-    {"lNew", "Новый слой", "Shift+N"},
+    {"lNew", "Новый слой", "Shift+N", false, false, "Новый слой"},
     {"lClear", "Очистить слой", "Delete", false, false, "Очистить"},
     {"lMerge", "Объединить с нижним", "Ctrl+E", false, false, "Объединить"},
-    {"lUp", "Выбрать слой выше", "Shift+Up"},
-    {"lDown", "Выбрать слой ниже", "Shift+Down"},
+    {"lUp", "Выбрать слой выше", "Shift+Up", false, false, "Слой выше"},
+    {"lDown", "Выбрать слой ниже", "Shift+Down", false, false, "Слой ниже"},
     {"zen", "Скрыть интерфейс", "Tab", false, false, "Без панелей"},
-    {"new", "Новый холст", "Ctrl+N"},
+    {"new", "Новый холст", "Ctrl+N", false, false, "Новый"},
     {"open", "Открыть", "Ctrl+O"},
     {"save", "Сохранить", "Ctrl+S"},
-    {"saveAs", "Сохранить как", "Ctrl+Shift+S"},
+    {"saveAs", "Сохранить как", "Ctrl+Shift+S", false, false, "Сохранить как"},
     {"export", "Экспорт", "Ctrl+Shift+E"},
-    {"import", "Импорт картинки слоем", "Ctrl+Shift+I", false, false, "Картинка слоем"},
+    {"import", "Импорт картинки слоем", "Ctrl+Shift+I", false, false, "Картинка"},
     {"keys", "Горячие клавиши", "F1", false, false, "Клавиши"},
     {"radialSetup", "Настроить радиальное меню", "F2", false, false, "Меню ПКМ"},
     {"p1", "Кисть №1", "1"}, {"p2", "Кисть №2", "2"}, {"p3", "Кисть №3", "3"},
@@ -239,9 +239,8 @@ static std::mutex dlgMx;
 static std::vector<DlgResult> dlgQueue;
 
 static void SDLCALL dlgCallback(void* ud, const char* const* list, int) {
-    if (!list || !list[0]) return;
-    std::lock_guard<std::mutex> lk(dlgMx);
-    dlgQueue.push_back({(int)(intptr_t)ud, list[0]});
+    std::lock_guard<std::mutex> lk(dlgMx);   // пустой путь = окно закрыли без выбора
+    dlgQueue.push_back({(int)(intptr_t)ud, (list && list[0]) ? list[0] : ""});
 }
 
 const char* kExportExt[5] = {"png", "jpg", "bmp", "tga", "psd"};
@@ -304,14 +303,17 @@ static void processDialogs() {
     { std::lock_guard<std::mutex> lk(dlgMx); q.swap(dlgQueue); }
     for (auto& r : q) {
         std::string p = r.path;
+        if (p.empty()) { if (r.kind == 2) app.afterSave.clear(); continue; }
         switch (r.kind) {
         case 0: openPath(p); break;
         case 1: if (app.cv.importImage(p)) showToast("Картинка добавлена слоем"); else showToast("Не удалось открыть картинку"); break;
         case 2:
             if (!hasExt(p, ".molbert")) p += ".molbert";
-            if (app.cv.saveProject(p)) { app.docPath = p; addRecentFile(p); showToast("Сохранено"); if (app.quitAfterSave) app.wantQuit = true; }
-            else showToast("Не удалось сохранить");
-            app.quitAfterSave = false;
+            if (app.cv.saveProject(p)) {
+                app.docPath = p; addRecentFile(p); showToast("Сохранено");
+                if (!app.afterSave.empty()) runPending(app.afterSave);
+            } else showToast("Не удалось сохранить");
+            app.afterSave.clear();
             break;
         case 3: {
             std::string ext = std::string(".") + kExportExt[app.exportFmt];
@@ -539,7 +541,7 @@ static void onKey(const SDL_KeyboardEvent& e) {
         syncHold();
         return;
     }
-    if (ImGui::GetIO().WantTextInput) return;
+    if (ImGui::GetIO().WantTextInput || !app.confirmAction.empty()) return;
     if (keyName(e.scancode).empty()) { syncHold(); return; }
     std::string k = combo(e.scancode, e.mod);
     const Action* a = findAction(k);
@@ -647,21 +649,32 @@ static void pointerUp() {
     syncHold();
 }
 
-static void requestQuit() {
-    if (!app.cv.modified) { app.wantQuit = true; return; }
-    const SDL_MessageBoxButtonData btns[] = {
-        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Сохранить"},
-        {0, 1, "Не сохранять"},
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 2, "Отмена"}};
-    SDL_MessageBoxData d{SDL_MESSAGEBOX_WARNING, app.win, "Molbert", "Сохранить изменения перед выходом?", 3, btns, nullptr};
-    int r = 2;
-    SDL_ShowMessageBox(&d, &r);
-    if (r == 1) app.wantQuit = true;
-    else if (r == 0) {
-        if (app.docPath.empty()) { app.quitAfterSave = true; openFileDialog(2); }
-        else if (app.cv.saveProject(app.docPath)) app.wantQuit = true;
-    }
+void runPending(const std::string& a) {
+    if (a == "quit") app.wantQuit = true;
+    else if (a == "new") {
+        app.cv.newDoc(app.newW, app.newH); app.docPath.clear(); fitView();
+        app.showFile = app.showStart = false; saveSettings();
+        showToast("Новый холст " + std::to_string(app.newW) + " × " + std::to_string(app.newH));
+    } else if (a == "open") openFileDialog(0);
+    else if (a.rfind("openPath:", 0) == 0) openPath(a.substr(9));
 }
+
+void guardAction(const std::string& a) {
+    if (app.cv.modified) app.confirmAction = a;   // своё окно «сохранить?» (рисует ui.cpp)
+    else runPending(a);
+}
+
+void confirmChoice(int c) {
+    std::string a = app.confirmAction;
+    app.confirmAction.clear();
+    if (c == 2 || a.empty()) return;
+    if (c == 1) { runPending(a); return; }
+    if (app.docPath.empty()) { app.afterSave = a; openFileDialog(2); return; }
+    if (app.cv.saveProject(app.docPath)) { addRecentFile(app.docPath); runPending(a); }
+    else showToast("Не удалось сохранить");
+}
+
+static void requestQuit() { guardAction("quit"); }
 
 // ---------------------------------------------------------------- окно без рамки: перетаскивание и края
 static SDL_HitTestResult SDLCALL hitTest(SDL_Window* w, const SDL_Point* p, void*) {
@@ -820,7 +833,7 @@ int main(int argc, char** argv) {
                 break;
             case SDL_EVENT_DROP_FILE: {
                 std::string p = e.drop.data ? e.drop.data : "";
-                if (isProject(p)) openPath(p);
+                if (isProject(p)) guardAction("openPath:" + p);
                 else if (!p.empty()) showToast(app.cv.importImage(p) ? "Картинка добавлена слоем" : "Не удалось открыть картинку");
                 break;
             }
@@ -889,6 +902,11 @@ int main(int argc, char** argv) {
                 if (ui == "keys") app.showKeys = true;
                 if (ui == "radialSetup") app.showRadialSetup = true;
                 if (ui == "file") app.showFile = true;
+                if (ui == "confirm") app.confirmAction = "quit";
+                if (ui == "radialAll") {   // все действия сразу — проверить значки
+                    app.radialItems = {"fit", "flip", "rot0", "zoomIn", "zoomOut", "lUp", "open", "save", "import", "bigger", "opMore", "zen"};
+                    openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 0;
+                }
             }
             if (frame == 8) {
                 std::vector<uint8_t> px(size_t(fbw) * fbh * 4);

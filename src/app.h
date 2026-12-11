@@ -79,6 +79,7 @@ struct App {
     float hudX = 0, hudY = 0;
     double hudUntil = 0;
     bool quitAfterSave = false, wantQuit = false;
+    std::string confirmAction, afterSave;   // действие, ждущее ответа «сохранить?»
 
     std::map<std::string, TipTex> tips;
     std::string prefDir;
@@ -117,6 +118,9 @@ TipTex tipTexture(const std::string& name);
 void loadTipFromImage(const std::string& path, int mode);   // 0 форма текущей кисти, 1 новая кисть, 2 новый штамп
 void openFileDialog(int kind);   // 0 открыть, 1 импорт слоя, 2 сохранить проект, 3 экспорт png, 4 форма кисти, 5 новая кисть, 6 новый штамп
 void openPath(const std::string& p);
+void guardAction(const std::string& a);   // quit / new / open / openPath:<путь> — спросит про сохранение
+void runPending(const std::string& a);
+void confirmChoice(int c);                // 0 сохранить, 1 не сохранять, 2 отмена
 extern const char* kExportExt[5];
 extern const char* kExportName[5];
 void addRecentFile(const std::string& p);
