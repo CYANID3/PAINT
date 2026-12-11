@@ -1015,8 +1015,13 @@ static void radialSetupWindow() {
 }
 
 // ---------------------------------------------------------------- радиальное меню
-static float rIn() { return 38 * S; }
-static float rOut() { int n = (int)app.radialItems.size(); return (136.f + std::max(0, n - 8) * 14.f) * S; }
+// Круглые кнопки со значками по кругу; название пункта под курсором — в центре.
+static float rBtn() { return 25 * S; }
+static float rRing() {
+    int n = std::max(1, (int)app.radialItems.size());
+    return std::max(92.f * S, n * (rBtn() * 2 + 14 * S) / (2 * PI));
+}
+static float rIn() { return 30 * S; }
 
 int radialHit(float x, float y) {
     int n = (int)app.radialItems.size();
@@ -1034,36 +1039,65 @@ static void drawRadial() {
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     int n = (int)app.radialItems.size();
     ImVec2 c(app.radial.cx, app.radial.cy);
-    float ri = rIn(), ro = rOut(), step = 2 * PI / n;
-    dl->AddCircleFilled(ImVec2(c.x, c.y + 4 * S), ro + 4 * S, IM_COL32(0, 0, 0, 40), 64);
-    dl->AddCircleFilled(c, ro, P.pn, 64);
+    float R = rRing(), rb = rBtn(), step = 2 * PI / n;
+    // мягкое кольцо-подложка
+    float band = rb + 10 * S;
+    dl->PathArcTo(c, R + band, 0, 2 * PI, 96);
+    dl->PathArcTo(c, R - band, 2 * PI, 0, 96);
+    dl->PathFillConcave(withA(P.pn, .82f));
+    dl->AddCircle(c, R + band, withA(P.edge, .9f), 96, 1.f);
+    dl->AddCircle(c, R - band, withA(P.edge, .6f), 96, 1.f);
+    int hv = app.radial.hover;
     for (int i = 0; i < n; ++i) {
-        float a0 = -PI / 2 + (i - .5f) * step, a1 = a0 + step;
-        bool h = i == app.radial.hover;
-        if (h) {
-            dl->PathArcTo(c, ro - 3 * S, a0 + .02f, a1 - .02f, 24);
-            dl->PathArcTo(c, ri + 3 * S, a1 - .04f, a0 + .04f, 12);
-            dl->PathFillConcave(P.ink);
-        }
-        float am = a0 + step / 2, rm = (ri + ro) / 2;
-        ImVec2 m(c.x + std::cos(am) * rm, c.y + std::sin(am) * rm);
-        std::string lab = itemLabel(app.radialItems[i]);
-        Icon ic = itemIcon(app.radialItems[i]);
-        ImU32 col = h ? P.pn : P.ink;
-        float fs = ImGui::GetFontSize() * .9f;
-        float wrap = lab.find(' ') == std::string::npos ? 1e9f : std::min((ro - ri) * .95f, rm * step * .9f);   // одно слово не рвём
-        ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, wrap, lab.c_str());
-        float iy = ic != I_NONE ? 10 * S : 0;
-        if (ic != I_NONE) drawIcon(dl, ImVec2(m.x, m.y - ts.y / 2 - 2 * S), 18 * S, ic, col);
-        dl->AddText(ImGui::GetFont(), fs, ImVec2(m.x - ts.x / 2, m.y - ts.y / 2 + iy), col, lab.c_str(), nullptr, wrap);
-        ImVec2 d0(c.x + std::cos(a0) * ri, c.y + std::sin(a0) * ri), d1(c.x + std::cos(a0) * ro, c.y + std::sin(a0) * ro);
-        dl->AddLine(d0, d1, P.ln, 1);
+        float a = -PI / 2 + i * step;
+        ImVec2 m(c.x + std::cos(a) * R, c.y + std::sin(a) * R);
+        bool h = i == hv;
+        float r = h ? rb * 1.1f : rb;
+        dl->AddCircleFilled(ImVec2(m.x, m.y + 2 * S), r, IM_COL32(0, 0, 0, h ? 45 : 22), 32);
+        dl->AddCircleFilled(m, r, h ? P.ac : P.pn, 32);
+        dl->AddCircle(m, r, h ? P.ac : P.edge, 32, 1.f);
+        drawIcon(dl, m, (h ? 24.f : 22.f) * S, itemIcon(app.radialItems[i]), h ? IM_COL32_WHITE : P.ink);
     }
-    dl->AddCircle(c, ro, P.edge, 64, 1.2f);
-    dl->AddCircleFilled(c, ri, P.hv, 32);
-    dl->AddCircle(c, ri, P.edge, 32, 1.f);
-    dl->AddCircleFilled(c, ri * .45f, ImGui::ColorConvertFloat4ToU32(ImVec4(app.color[0], app.color[1], app.color[2], 1)), 24);
-    dl->AddCircle(c, ri * .45f, P.edge, 24, 1.f);
+    // центр: название пункта и указатель направления
+    float cr = 40 * S;
+    dl->AddCircleFilled(ImVec2(c.x, c.y + 2 * S), cr, IM_COL32(0, 0, 0, 30), 48);
+    dl->AddCircleFilled(c, cr, P.pn, 48);
+    dl->AddCircle(c, cr, P.edge, 48, 1.f);
+    if (hv >= 0) {
+        float a = -PI / 2 + hv * step;
+        dl->PathArcTo(c, cr - 1.5f * S, a - .35f, a + .35f, 12);
+        dl->PathStroke(P.ac, 0, 3 * S);
+    }
+    std::string lab = hv >= 0 ? itemLabel(app.radialItems[hv]) : "Отпустите\nнад пунктом";
+    float fs = ImGui::GetFontSize() * (hv >= 0 ? .92f : .8f), wrap = cr * 1.7f;
+    ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, wrap, lab.c_str());
+    // выравниваем по центру каждую строку
+    float y = c.y - ts.y / 2;
+    size_t st = 0;
+    while (st <= lab.size()) {
+        size_t e = lab.find('\n', st);
+        std::string line = lab.substr(st, e == std::string::npos ? std::string::npos : e - st);
+        // перенос длинной строки по словам
+        std::vector<std::string> parts;
+        std::string acc, wordBuf;
+        auto flush = [&] { if (!acc.empty()) { parts.push_back(acc); acc.clear(); } };
+        for (size_t k = 0; k <= line.size(); ++k) {
+            if (k == line.size() || line[k] == ' ') {
+                std::string test = acc.empty() ? wordBuf : acc + " " + wordBuf;
+                if (!acc.empty() && ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, 0, test.c_str()).x > wrap) { flush(); acc = wordBuf; }
+                else acc = test;
+                wordBuf.clear();
+            } else wordBuf += line[k];
+        }
+        flush();
+        for (auto& pl : parts) {
+            ImVec2 ps = ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, 0, pl.c_str());
+            dl->AddText(ImGui::GetFont(), fs, ImVec2(c.x - ps.x / 2, y), hv >= 0 ? P.ink : P.mut, pl.c_str());
+            y += ps.y;
+        }
+        if (e == std::string::npos) break;
+        st = e + 1;
+    }
 }
 
 // ---------------------------------------------------------------- цветовой круг
