@@ -59,7 +59,7 @@ static const std::vector<Action> ACTS = {
     {"copy", "Копировать", "Ctrl+C", false, false, "Копировать"},
     {"cut", "Вырезать", "Ctrl+X", false, false, "Вырезать"},
     {"transform", "Трансформировать: двигать, размер, поворот", "Ctrl+T", false, false, "Трансформ."},
-    {"symmetry", "Симметрия (зеркальное рисование)", "Shift+M", false, false, "Симметрия"},
+    {"symmetry", "Зеркальное рисование (симметрия)", "Shift+M", false, false, "Зеркало"},
     {"grid", "Сетка", "Ctrl+'", false, false, "Сетка"},
     {"persp", "Перспективная сетка", "P", false, false, "Перспектива"},
     {"gray", "Просмотр в оттенках серого", "Y", false, false, "Ч/б"},
@@ -90,9 +90,6 @@ static const std::vector<Action> ACTS = {
     {"settings", "Настройки", "Ctrl+,", false, false, "Настройки"},
     {"keys", "Горячие клавиши", "F1", false, false, "Клавиши"},
     {"radialSetup", "Настроить радиальное меню", "F2", false, false, "Меню ПКМ"},
-    {"p1", "Кисть №1", "1"}, {"p2", "Кисть №2", "2"}, {"p3", "Кисть №3", "3"},
-    {"p4", "Кисть №4", "4"}, {"p5", "Кисть №5", "5"}, {"p6", "Кисть №6", "6"},
-    {"p7", "Кисть №7", "7"}, {"p8", "Кисть №8", "8"}, {"p9", "Кисть №9", "9"},
 };
 const std::vector<Action>& actions() { return ACTS; }
 
@@ -292,7 +289,13 @@ static bool placeBegin(const uint8_t* img, int w, int h, const std::string& name
 
 static uint8_t* decodeImage(const void* d, size_t n, int& w, int& h) {
     int c;
-    return stbi_load_from_memory((const uint8_t*)d, (int)n, &w, &h, &c, 4);
+    uint8_t* img = stbi_load_from_memory((const uint8_t*)d, (int)n, &w, &h, &c, 4);
+    if (!img) return nullptr;
+    // Картинки из буфера Windows (32-битный DIB) часто приходят с нулевой прозрачностью — тогда считаем их непрозрачными.
+    bool anyA = false;
+    for (size_t i = 3; i < size_t(w) * h * 4; i += 4) if (img[i]) { anyA = true; break; }
+    if (!anyA) for (size_t i = 3; i < size_t(w) * h * 4; i += 4) img[i] = 255;
+    return img;
 }
 
 bool placeFromFile(const std::string& path) {
@@ -517,6 +520,7 @@ void refLoad(const std::string& path) {
     if (!d) { showToast("Не удалось открыть картинку"); return; }
     int w, h;
     uint8_t* img = decodeImage(d, n, w, h);
+    if (img && (w > 8192 || h > 8192)) { stbi_image_free(img); img = nullptr; }
     SDL_free(d);
     if (!img) { showToast("Формат картинки не поддерживается"); return; }
     refSet(img, w, h, path);
@@ -1015,8 +1019,7 @@ static void bump(bool size, float f) {
 
 std::vector<std::string> radialChoices() {
     std::vector<std::string> v;
-    for (auto& a : ACTS) if (!a.hold && std::string(a.id).size() > 2 && a.id[0] != 'p') v.push_back(a.id);
-    for (auto& a : ACTS) if (a.id[0] == 'p' && std::string(a.id).size() == 2) v.push_back(a.id);
+    for (auto& a : ACTS) if (!a.hold) v.push_back(a.id);
     for (auto& b : app.brushes) v.push_back("brush:" + b.name);
     return v;
 }
@@ -1101,27 +1104,40 @@ void runAction(const std::string& id) {
     else if (id == "colorWheel") { if (app.wheel.open) app.wheel.open = false; else openWheel(app.hx, app.hy, true); }
     else if (id == "radialSetup") { app.showSettings = true; app.settingsTab = 3; }
     else if (id == "import") openFileDialog(1);
-    else if (id == "paste") placeFromClipboard();
+    else if (id == "paste") { if (refHit(app.hx, app.hy)) refFromClipboard(); else placeFromClipboard(); }
     else if (id == "keys") { app.showSettings = true; app.settingsTab = 2; }
     else if (id == "settings") app.showSettings = !app.showSettings;
     else if (id.size() == 2 && id[0] == 'p') selectBrush(id[1] - '1');
 }
+
+static int captureBrush() { return app.capture.rfind("brush#", 0) == 0 ? std::atoi(app.capture.c_str() + 6) : -1; }
 
 std::vector<std::string> bindConflicts(const std::string& id) {
     std::vector<std::string> r;
     std::string k = app.binds[id];
     if (k.empty()) return r;
     for (auto& a : ACTS) if (id != a.id && app.binds[a.id] == k) r.push_back(a.label);
+    for (auto& b : app.brushes) if (b.key == k) r.push_back("кисть «" + b.name + "»");
     return r;
 }
 
 static void commitBind(const std::string& k) {
+    int bi = captureBrush();
+    std::string who = bi >= 0 && bi < (int)app.brushes.size() ? "кисть «" + app.brushes[bi].name + "»" : "«" + itemLabel(app.capture) + "»";
     for (auto& a : ACTS)
         if (a.id != app.capture && app.binds[a.id] == k) {
             app.binds[a.id] = "";
             g_explicitBinds.push_back(a.id);
-            showToast(k + " теперь — «" + itemLabel(app.capture) + "». У «" + a.label + "» клавиши больше нет");
+            showToast(k + " теперь — " + who + ". У «" + a.label + "» клавиши больше нет");
         }
+    for (int i = 0; i < (int)app.brushes.size(); ++i)
+        if (i != bi && app.brushes[i].key == k) { app.brushes[i].key.clear(); showToast(k + " теперь — " + who + ". У кисти «" + app.brushes[i].name + "» клавиши больше нет"); }
+    if (bi >= 0) {
+        if (bi < (int)app.brushes.size()) app.brushes[bi].key = k;
+        app.capture.clear(); app.capturePend.clear();
+        saveSettings();
+        return;
+    }
     app.binds[app.capture] = k;
     g_explicitBinds.push_back(app.capture);
     app.capture.clear(); app.capturePend.clear();
@@ -1134,7 +1150,12 @@ static void onKey(const SDL_KeyboardEvent& e) {
         for (auto& x : ACTS) if (app.capture == x.id) a = &x;
         if (!e.down) { if (!app.capturePend.empty()) commitBind(app.capturePend); return; }
         if (e.scancode == SDL_SCANCODE_ESCAPE) { app.capture.clear(); app.capturePend.clear(); return; }
-        if (e.scancode == SDL_SCANCODE_BACKSPACE) { app.binds[app.capture] = ""; app.capture.clear(); saveSettings(); return; }
+        if (e.scancode == SDL_SCANCODE_BACKSPACE) {
+            int bi = captureBrush();
+            if (bi >= 0) { if (bi < (int)app.brushes.size()) app.brushes[bi].key.clear(); }
+            else app.binds[app.capture] = "";
+            app.capture.clear(); saveSettings(); return;
+        }
         std::string k = combo(e.scancode, e.mod);
         if (keyName(e.scancode).empty()) { if (a && a->hold && k.size() >= app.capturePend.size()) app.capturePend = k; return; }
         commitBind(k);
@@ -1163,7 +1184,12 @@ static void onKey(const SDL_KeyboardEvent& e) {
     if (keyName(e.scancode).empty()) { syncHold(); return; }
     std::string k = combo(e.scancode, e.mod);
     const Action* a = findAction(k);
-    if (!a) return;
+    if (!a) {   // своя клавиша кисти
+        if (e.repeat || app.cv.drawing) return;
+        for (int i = 0; i < (int)app.brushes.size(); ++i)
+            if (app.brushes[i].key == k) { if (app.place.active) placeCommit(); selectBrush(i); showHud(app.hx, app.hy - 30, app.brushes[i].name); return; }
+        return;
+    }
     if (a->hold) { if (!e.repeat) { app.keyHoldScancode = k; syncHold(); } return; }
     if (e.repeat && !a->rep) return;
     if (app.cv.drawing && a->id != std::string("smaller") && a->id != std::string("bigger")) return;
@@ -1511,6 +1537,7 @@ int main(int argc, char** argv) {
     app.showStart = app.showStartup;
     if (argc > 1) openPath(argv[1]);
     if (getenv("MOLBERT_SELFTEST")) app.showStart = false;
+    if (const char* rp = getenv("MOLBERT_REF")) refLoad(rp);   // для проверки окна-референса
     fitView();
 
     bool vs = app.vsync, dark = app.dark;
@@ -1585,6 +1612,7 @@ int main(int argc, char** argv) {
             case SDL_EVENT_DROP_FILE: {
                 std::string p = e.drop.data ? e.drop.data : "";
                 if (isProject(p)) guardAction("openPath:" + p);
+                else if (!p.empty() && (refHit(e.drop.x, e.drop.y) || refHit(app.hx, app.hy))) refLoad(p);
                 else if (!p.empty() && !placeFromFile(p)) showToast("Не удалось открыть картинку");
                 break;
             }
@@ -1789,6 +1817,26 @@ int main(int argc, char** argv) {
                     Canvas::writeProject(*app.cv.snapshot(true), app.prefDir + "recovered.molbert");
                     app.recoveryPath = app.prefDir + "recovered.molbert"; app.recoveryDoc = "C:/Рисунки/кот.molbert";
                     app.showStart = true;
+                }
+                if (ui == "blend") {   // два пятна и смешивание по границе, как вручную
+                    Canvas& cv = app.cv;
+                    cv.selectLayer(1); cv.clearLayer();
+                    cv.layers[2]->vis = false; cv.touched();
+                    Brush b = app.brushes[0]; b.size = 420; b.stab = 0; b.hard = .9f;
+                    float red[3] = {.9f, .15f, .15f}, blue[3] = {.15f, .3f, .95f};
+                    cv.beginStroke(b, {800, 800, 1}, red, TipTex{}); cv.moveStroke({820, 810, 1}); cv.endStroke();
+                    cv.beginStroke(b, {1150, 820, 1}, blue, TipTex{}); cv.moveStroke({1170, 800, 1}); cv.endStroke();
+                    cv.beginStroke(b, {1500, 800, 1}, red, TipTex{}); cv.moveStroke({1520, 810, 1}); cv.endStroke();
+                    int mi = brushIdx("Смешивание"), si = brushIdx("Палец");
+                    auto zig = [&](int bi, float cx) {
+                        selectBrush(bi); Brush mb = app.brushes[bi]; mb.stab = 0;
+                        cv.beginStroke(mb, {cx - 110, 640, .8f}, app.color, TipTex{});
+                        for (int i = 1; i <= 600; ++i) { float t = i / 600.f; cv.moveStroke({cx - 110 + 220 * (0.5f + 0.5f * std::sin(t * 6.28f * 6)), 640 + t * 320, .8f}); }
+                        cv.endStroke();
+                    };
+                    zig(mi, 975);
+                    zig(si, 1325);
+                    selectBrush(mi);
                 }
                 if (ui == "brushes") {
                     size_t n0 = app.brushes.size();

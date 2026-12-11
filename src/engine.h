@@ -51,8 +51,9 @@ struct Brush {
     bool keep = false;   // штамп: цвета картинки вместо цвета кисти
     bool single = false; // один отпечаток за нажатие
     int kind = K_NORMAL; // смешивающая кисть, палец, размытие
-    float mix = .5f;     // смешивание с краской на холсте / сила пальца и размытия
+    float mix = .5f;     // смешивание: доля своей краски; палец и размытие: сила
     float persist = .6f; // как долго кисть «помнит» подхваченный цвет
+    std::string key;     // своя клавиша кисти
 };
 
 struct TipTex { GLuint mask = 0, color = 0; };
@@ -222,9 +223,10 @@ private:
     std::vector<Dab> pending;
     // смешивающие кисти считаются на процессоре
     bool cpu = false;
-    std::vector<uint8_t> cbuf, corig;
+    std::vector<uint8_t> corig;
+    std::vector<float> fbuf;
     FRect upd;
-    float carried[3] = {0, 0, 0};
+    float carried[4] = {0, 0, 0, 0};
     bool hasCarried = false;
     std::vector<float> patch;
     int patchN = 0;

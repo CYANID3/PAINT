@@ -224,6 +224,7 @@ int radialHit(float x, float y);                    // номер пункта �
 int placeHit(float x, float y);                     // 0 мимо, 1 внутри, 2..5 угол, 6 поворот
 int vpHit(float x, float y);                        // точка схода под курсором или -1
 bool symHit(float x, float y);                      // ручка оси симметрии
+bool refHit(float x, float y);                      // курсор над окном-референсом
 bool wheelPointer(int ev, float x, float y);        // ev: 0 нажатие, 1 движение, 2 отпускание; true = событие съедено
 bool titleBarHit(float x, float y, int* kind);      // для перетаскивания окна
 
