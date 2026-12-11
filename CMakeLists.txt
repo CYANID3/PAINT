@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Sketch C CXX)
+project(Molbert C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,18 +18,18 @@ FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git G
 FetchContent_Declare(stb   GIT_REPOSITORY https://github.com/nothings/stb.git GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799)
 FetchContent_MakeAvailable(SDL3 imgui stb)
 
-add_executable(sketch WIN32
+add_executable(molbert WIN32
   src/main.cpp src/ui.cpp src/engine.cpp src/gl.cpp src/settings.cpp src/stb_impl.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
 if(WIN32)
-  target_sources(sketch PRIVATE res/sketch.rc)
+  target_sources(molbert PRIVATE res/molbert.rc)
 endif()
-target_include_directories(sketch PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR})
-target_link_libraries(sketch PRIVATE SDL3::SDL3-static)
-set_target_properties(sketch PROPERTIES OUTPUT_NAME "Sketch")
+target_include_directories(molbert PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR})
+target_link_libraries(molbert PRIVATE SDL3::SDL3-static)
+set_target_properties(molbert PROPERTIES OUTPUT_NAME "Molbert")
 if(MSVC)
-  target_compile_options(sketch PRIVATE /utf-8 /W3)
-  target_compile_definitions(sketch PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+  target_compile_options(molbert PRIVATE /utf-8 /W3)
+  target_compile_definitions(molbert PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()

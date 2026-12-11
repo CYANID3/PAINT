@@ -1,4 +1,4 @@
-// Sketch — быстрая минималистичная рисовалка.
+// Molbert — быстрая минималистичная рисовалка.
 #include "app.h"
 #include <SDL3/SDL_main.h>
 #include <algorithm>
@@ -207,9 +207,9 @@ static void SDLCALL dlgCallback(void* ud, const char* const* list, int) {
 }
 
 void openFileDialog(int kind) {
-    static const SDL_DialogFileFilter fOpen[] = {{"Рисунки", "sketch;png;jpg;jpeg;bmp;tga;gif;psd"}, {"Все файлы", "*"}};
+    static const SDL_DialogFileFilter fOpen[] = {{"Рисунки", "molbert;png;jpg;jpeg;bmp;tga;gif;psd"}, {"Все файлы", "*"}};
     static const SDL_DialogFileFilter fImg[] = {{"Картинки", "png;jpg;jpeg;bmp;tga;gif;psd"}};
-    static const SDL_DialogFileFilter fProj[] = {{"Проект Sketch", "sketch"}};
+    static const SDL_DialogFileFilter fProj[] = {{"Проект Molbert", "molbert"}};
     static const SDL_DialogFileFilter fPng[] = {{"PNG", "png"}};
     void* ud = (void*)(intptr_t)kind;
     switch (kind) {
@@ -226,13 +226,12 @@ static bool hasExt(std::string p, const char* ext) {
     return p.size() >= e.size() && p.compare(p.size() - e.size(), e.size(), e) == 0;
 }
 
-// Проект: .sketch (старые .strk и .shtrih тоже открываются)
-static bool isProject(const std::string& p) { return hasExt(p, ".sketch") || hasExt(p, ".strk") || hasExt(p, ".shtrih"); }
+static bool isProject(const std::string& p) { return hasExt(p, ".molbert"); }
 
 static void openPath(const std::string& p) {
     bool proj = isProject(p);
     bool ok = proj ? app.cv.loadProject(p) : app.cv.openImageAsDoc(p);
-    if (ok) { app.docPath = hasExt(p, ".sketch") ? p : ""; fitView(); showToast("Открыто"); }
+    if (ok) { app.docPath = proj ? p : ""; fitView(); showToast("Открыто"); }
     else showToast("Не удалось открыть файл");
 }
 
@@ -245,7 +244,7 @@ static void processDialogs() {
         case 0: openPath(p); break;
         case 1: if (app.cv.importImage(p)) showToast("Картинка добавлена слоем"); else showToast("Не удалось открыть картинку"); break;
         case 2:
-            if (!hasExt(p, ".sketch")) p += ".sketch";
+            if (!hasExt(p, ".molbert")) p += ".molbert";
             if (app.cv.saveProject(p)) { app.docPath = p; showToast("Сохранено"); if (app.quitAfterSave) app.wantQuit = true; }
             else showToast("Не удалось сохранить");
             app.quitAfterSave = false;
@@ -271,7 +270,7 @@ void updateTitle() {
         auto s = app.docPath.find_last_of("/\\");
         name = s == std::string::npos ? app.docPath : app.docPath.substr(s + 1);
     }
-    std::string t = (app.cv.modified ? "• " : "") + name + " — Sketch";
+    std::string t = (app.cv.modified ? "• " : "") + name + " — Molbert";
     if (t != last) { SDL_SetWindowTitle(app.win, t.c_str()); last = t; }
 }
 
@@ -507,7 +506,7 @@ static void requestQuit() {
         {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Сохранить"},
         {0, 1, "Не сохранять"},
         {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 2, "Отмена"}};
-    SDL_MessageBoxData d{SDL_MESSAGEBOX_WARNING, app.win, "Sketch", "Сохранить изменения перед выходом?", 3, btns, nullptr};
+    SDL_MessageBoxData d{SDL_MESSAGEBOX_WARNING, app.win, "Molbert", "Сохранить изменения перед выходом?", 3, btns, nullptr};
     int r = 2;
     SDL_ShowMessageBox(&d, &r);
     if (r == 1) app.wantQuit = true;
@@ -518,21 +517,6 @@ static void requestQuit() {
 }
 
 // ---------------------------------------------------------------- запуск
-// Программа раньше называлась «Штрих»: один раз переносим настройки и формы кистей из старой папки.
-static void migrateOldSettings() {
-    if (app.prefDir.empty()) return;
-    SDL_PathInfo info;
-    if (SDL_GetPathInfo((app.prefDir + "settings.ini").c_str(), &info)) return;
-    char* old = SDL_GetPrefPath("Shtrih", "Shtrih");
-    if (!old) return;
-    std::string od = old;
-    SDL_free(old);
-    int n = 0;
-    char** files = SDL_GlobDirectory(od.c_str(), nullptr, 0, &n);
-    for (int i = 0; files && i < n; ++i) SDL_CopyFile((od + files[i]).c_str(), (app.prefDir + files[i]).c_str());
-    SDL_free(files);
-    SDL_RemovePath(od.c_str());   // удалится, только если папка пуста
-}
 
 static ImFont* loadFont(const std::vector<const char*>& paths, float size) {
     for (auto p : paths) {
@@ -545,13 +529,12 @@ static ImFont* loadFont(const std::vector<const char*>& paths, float size) {
 }
 
 int main(int argc, char** argv) {
-    SDL_SetHint(SDL_HINT_APP_NAME, "Sketch");
+    SDL_SetHint(SDL_HINT_APP_NAME, "Molbert");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        SDL_Log("SDL_Init: %s", SDL_GetError()); SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Sketch", SDL_GetError(), nullptr); return 1; }
-    char* pref = SDL_GetPrefPath("Sketch", "Sketch");
+        SDL_Log("SDL_Init: %s", SDL_GetError()); SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Molbert", SDL_GetError(), nullptr); return 1; }
+    char* pref = SDL_GetPrefPath("Molbert", "Molbert");
     app.prefDir = pref ? pref : "";
     SDL_free(pref);
-    migrateOldSettings();
     loadSettings();
 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -561,18 +544,18 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
     int ww = 1400, wh = 900;
-    if (const char* sz = getenv("SKETCH_SIZE")) std::sscanf(sz, "%dx%d", &ww, &wh);
-    app.win = SDL_CreateWindow("Sketch", ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
-    if (!app.win) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Sketch", SDL_GetError(), nullptr); return 1; }
+    if (const char* sz = getenv("MOLBERT_SIZE")) std::sscanf(sz, "%dx%d", &ww, &wh);
+    app.win = SDL_CreateWindow("Molbert", ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    if (!app.win) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Molbert", SDL_GetError(), nullptr); return 1; }
     SDL_GLContext gl = SDL_GL_CreateContext(app.win);
     if (!gl) SDL_Log("GL context: %s", SDL_GetError());
     if (!gl || !shLoadGL()) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Sketch", "Нужна видеокарта с OpenGL 3.3. Обновите драйвер видеокарты.", app.win);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Molbert", "Нужна видеокарта с OpenGL 3.3. Обновите драйвер видеокарты.", app.win);
         return 1;
     }
     SDL_GL_MakeCurrent(app.win, gl);
     SDL_GL_SetSwapInterval(app.vsync ? 1 : 0);
-    if (!getenv("SKETCH_WINDOWED")) SDL_MaximizeWindow(app.win);
+    if (!getenv("MOLBERT_WINDOWED")) SDL_MaximizeWindow(app.win);
     SDL_ShowWindow(app.win);
 
     IMGUI_CHECKVERSION();
@@ -598,7 +581,7 @@ int main(int argc, char** argv) {
 
     bool vs = app.vsync, dark = app.dark;
     int busy = 4;
-    const char* selftest = getenv("SKETCH_SELFTEST");   // путь к PNG-снимку: проверка без участия человека
+    const char* selftest = getenv("MOLBERT_SELFTEST");   // путь к PNG-снимку: проверка без участия человека
     int frame = 0;
     double lastSave = now();
     while (!app.wantQuit) {
@@ -715,8 +698,8 @@ int main(int argc, char** argv) {
                 stbi_write_png(selftest, fbw, fbh, 4, px.data(), fbw * 4);
                 stbi_flip_vertically_on_write(0);
                 app.cv.savePNG(std::string(selftest) + ".export.png");
-                app.cv.saveProject(std::string(selftest) + ".sketch");
-                bool ok = app.cv.loadProject(std::string(selftest) + ".sketch");
+                app.cv.saveProject(std::string(selftest) + ".molbert");
+                bool ok = app.cv.loadProject(std::string(selftest) + ".molbert");
                 SDL_Log("selftest: layers=%d hist=%d reload=%d", (int)app.cv.layers.size(), (int)app.cv.hist.size(), ok);
                 app.wantQuit = true;
             }

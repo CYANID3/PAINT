@@ -562,7 +562,7 @@ static void fileWindow() {
         if (ImGui::Button(withKey("Экспорт PNG", "export").c_str(), ImVec2(bw, 0))) { openFileDialog(3); app.showFile = false; }
         if (ImGui::Button(withKey("Картинку слоем", "import").c_str(), ImVec2(bw, 0))) { openFileDialog(1); app.showFile = false; }
         ImGui::Dummy(ImVec2(0, 4 * S));
-        ImGui::TextDisabled("Проект .sketch хранит слои. Картинку можно просто перетащить в окно.");
+        ImGui::TextDisabled("Проект .molbert хранит слои. Картинку можно просто перетащить в окно.");
     }
     ImGui::End();
     ImGui::PopStyleVar();

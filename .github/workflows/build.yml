@@ -28,10 +28,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item build/Release/Sketch.exe dist/
+          Copy-Item build/Release/Molbert.exe dist/
           Copy-Item README.md dist/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Sketch-windows
+          name: Molbert-windows
           path: dist/
