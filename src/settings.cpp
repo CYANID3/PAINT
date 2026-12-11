@@ -6,9 +6,10 @@
 
 std::vector<Brush> defaultBrushes() {
     std::vector<Brush> b(5);
-    b[0].name = "Ручка";    b[0].size = 5;   b[0].op = 1;   b[0].flow = 1;   b[0].hard = .95f; b[0].sp = .06f; b[0].stab = 4; b[0].ps = true;  b[0].po = false;
-    b[1].name = "Кисть";    b[1].size = 26;  b[1].op = .9f; b[1].flow = .35f; b[1].hard = .6f; b[1].sp = .08f; b[1].stab = 2; b[1].ps = true;  b[1].po = true;
-    b[2].name = "Маркер";   b[2].size = 14;  b[2].op = .65f; b[2].flow = 1;  b[2].hard = .85f; b[2].sp = .05f; b[2].stab = 3; b[2].ps = true;  b[2].po = false;
+    // Ручка — чёткая и непрозрачная; кисть — мягкая, набирается нажимом; маркер — ровный полупрозрачный.
+    b[0].name = "Ручка";    b[0].size = 4;   b[0].op = 1;   b[0].flow = 1;   b[0].hard = .92f; b[0].sp = .05f; b[0].stab = 5; b[0].ps = true;  b[0].po = false;
+    b[1].name = "Кисть";    b[1].size = 30;  b[1].op = 1;   b[1].flow = .12f; b[1].hard = .35f; b[1].sp = .12f; b[1].stab = 2; b[1].ps = true;  b[1].po = true;
+    b[2].name = "Маркер";   b[2].size = 16;  b[2].op = .55f; b[2].flow = 1;  b[2].hard = .8f;  b[2].sp = .05f; b[2].stab = 3; b[2].ps = false; b[2].po = false;
     b[3].name = "Аэрограф"; b[3].size = 140; b[3].op = .5f; b[3].flow = .05f; b[3].hard = 0;   b[3].sp = .06f; b[3].stab = 0; b[3].ps = false; b[3].po = true;
     b[4].name = "Ластик";   b[4].size = 40;  b[4].op = 1;   b[4].flow = 1;   b[4].hard = .8f;  b[4].sp = .06f; b[4].stab = 0; b[4].ps = true;  b[4].po = false; b[4].erase = true;
     return b;
@@ -39,6 +40,7 @@ void loadSettings() {
     std::string all(data, n);
     SDL_free(data);
     std::vector<Brush> br;
+    int brushVer = 1;
     std::istringstream in(all);
     std::string line;
     while (std::getline(in, line)) {
@@ -62,12 +64,17 @@ void loadSettings() {
             if (b.size < 1) b.size = 1; if (b.sp < .01f) b.sp = .01f;
             br.push_back(b);
         } else if (k == "cur") app.cur = std::atoi(v.c_str());
+        else if (k == "brushVer") brushVer = std::atoi(v.c_str());
         else if (k == "prev") app.prev = std::atoi(v.c_str());
         else if (k == "color") std::sscanf(v.c_str(), "%f %f %f", &app.color[0], &app.color[1], &app.color[2]);
         else if (k == "recent") {
             app.recent.clear();
             for (auto& s : split(v, ';')) { std::array<float, 3> c{}; if (std::sscanf(s.c_str(), "%f %f %f", &c[0], &c[1], &c[2]) == 3) app.recent.push_back(c); }
         } else if (k == "curve") f(app.curve);
+        else if (k == "palette") {
+            app.palette.clear();
+            for (auto& s : split(v, ';')) { std::array<float, 3> c{}; if (std::sscanf(s.c_str(), "%f %f %f", &c[0], &c[1], &c[2]) == 3) app.palette.push_back(c); }
+        }
         else if (k == "dark") app.dark = v == "1";
         else if (k == "vsync") app.vsync = v == "1";
         else if (k == "newW") app.newW = std::atoi(v.c_str());
@@ -91,6 +98,13 @@ void loadSettings() {
         } else if (k.rfind("collapsed.", 0) == 0) app.panelCollapsed[k.substr(10)] = v == "1";
     }
     if (!br.empty()) app.brushes = br;
+    if (brushVer < 2) {   // старые стандартные пресеты (если их не меняли) — на новые
+        auto def = defaultBrushes();
+        for (auto& b : app.brushes) for (int i = 0; i < 3; ++i)
+            if (b.name == def[i].name && b.tip.empty() && ((i == 0 && b.hard > .94f) || (i == 1 && b.flow > .34f && b.flow < .36f) || (i == 2 && b.op > .64f && b.op < .66f))) {
+                std::string n = b.name; b = def[i]; b.name = n;
+            }
+    }
     if (app.radialItems.size() < 2) app.radialItems = defaultRadial();
     if (app.cur < 0 || app.cur >= (int)app.brushes.size()) app.cur = 0;
     if (app.prev < 0 || app.prev >= (int)app.brushes.size() || app.brushes[app.prev].erase) app.prev = 0;
@@ -108,10 +122,14 @@ void saveSettings() {
     std::snprintf(buf, sizeof buf, "cur=%d\nprev=%d\ncolor=%g %g %g\ncurve=%g\ndark=%d\nvsync=%d\nnewW=%d\nnewH=%d\n", app.cur, app.prev,
                   app.color[0], app.color[1], app.color[2], app.curve, app.dark, app.vsync, app.newW, app.newH);
     o += buf;
+    o += "palette=";
+    for (auto& c : app.palette) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
+    o += "\n";
     o += "recent=";
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
+    o += "brushVer=2\n";
     std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;
     o += "mouseRight=" + app.mouseRight + "\nmouseMiddle=" + app.mouseMiddle + "\npenBtn1=" + app.penBtn1 + "\npenBtn2=" + app.penBtn2 + "\n";

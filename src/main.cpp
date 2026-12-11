@@ -25,7 +25,7 @@ static const std::vector<Action> ACTS = {
     {"holdHand", "Рука, пока зажата", "Space", true},
     {"holdPick", "Пипетка, пока зажата", "Alt", true},
     {"holdColor", "Цветовой круг, пока зажат", "C", true},
-    {"colorWheel", "Цветовой круг", "", false, false, "Палитра"},
+    {"colorWheel", "Цветовой круг (открыть/закрыть)", "Shift+C", false, false, "Палитра"},
     {"holdZoom", "Зум: зажать и вести вверх-вниз", "Shift", true},
     {"holdSize", "Размер кисти: зажать и вести влево-вправо", "Ctrl+Shift", true},
     {"holdRot", "Поворот: зажать и вести влево-вправо", "Shift+Alt", true},
@@ -51,7 +51,7 @@ static const std::vector<Action> ACTS = {
     {"lMerge", "Объединить с нижним", "Ctrl+E", false, false, "Объединить"},
     {"lUp", "Выбрать слой выше", "Shift+Up", false, false, "Слой выше"},
     {"lDown", "Выбрать слой ниже", "Shift+Down", false, false, "Слой ниже"},
-    {"zen", "Скрыть интерфейс", "Tab", false, false, "Без панелей"},
+    {"zen", "Только холст и инструменты", "Tab", false, false, "Только холст"},
     {"new", "Новый холст", "Ctrl+N", false, false, "Новый"},
     {"open", "Открыть", "Ctrl+O"},
     {"save", "Сохранить", "Ctrl+S"},
@@ -109,8 +109,8 @@ void flipView() {
 }
 void fitView() {
     float sc = SDL_GetWindowDisplayScale(app.win) * app.uiScale;
-    bool wide = app.winW > 760 * sc && !app.zen;
-    float l = wide ? 70 * sc : 0, r = wide ? app.winW - 306 * sc : (float)app.winW;
+    bool wide = app.winW > 760 * sc;
+    float l = wide ? 70 * sc : 0, r = (wide && !app.zen) ? app.winW - 306 * sc : (float)app.winW;
     float top = app.titleH, hh = app.winH - top;
     app.v.r = 0; app.v.f = false;
     app.v.z = std::min({(r - l - 40 * sc) / app.cv.w, (hh - 80 * sc) / (float)app.cv.h, 4.f});
@@ -506,7 +506,7 @@ void runAction(const std::string& id) {
     else if (id == "save") saveProject(false);
     else if (id == "saveAs") saveProject(true);
     else if (id == "export") app.showExport = true;
-    else if (id == "colorWheel") openWheel(app.hx, app.hy, true);
+    else if (id == "colorWheel") { if (app.wheel.open) app.wheel.open = false; else openWheel(app.hx, app.hy, true); }
     else if (id == "radialSetup") { app.showSettings = true; app.settingsTab = 3; }
     else if (id == "import") openFileDialog(1);
     else if (id == "keys") { app.showSettings = true; app.settingsTab = 2; }
@@ -532,6 +532,10 @@ static void onKey(const SDL_KeyboardEvent& e) {
         std::string k = combo(e.scancode, e.mod);
         if (keyName(e.scancode).empty()) { if (a && a->hold && k.size() >= app.capturePend.size()) app.capturePend = k; return; }
         commitBind(k);
+        return;
+    }
+    if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.zen && !app.radial.open && !app.wheel.open && !ImGui::GetIO().WantCaptureKeyboard) {
+        app.zen = false;
         return;
     }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && (app.radial.open || app.wheel.open)) {
@@ -773,6 +777,7 @@ int main(int argc, char** argv) {
 
     bool vs = app.vsync, dark = app.dark;
     float uis = app.uiScale;
+    bool zen = app.zen;
     float acc[3] = {app.accent[0], app.accent[1], app.accent[2]};
     int busy = 4;
     const char* selftest = getenv("MOLBERT_SELFTEST");   // путь к PNG-снимку: проверка без участия человека
@@ -850,10 +855,16 @@ int main(int argc, char** argv) {
         }
         processDialogs();
         if (app.wantQuit) break;
+        if (zen != app.zen) {   // только холст: полный экран без заголовка и панелей
+            zen = app.zen;
+            SDL_SetWindowFullscreen(app.win, zen);
+            app.titleH = zen ? 0 : 36 * scale * app.uiScale;
+            if (zen) showToast("Только холст. Выход — " + (app.binds["zen"].empty() ? std::string("Esc") : app.binds["zen"]) + " или Esc");
+        }
         if (vs != app.vsync) { vs = app.vsync; SDL_GL_SetSwapInterval(vs ? 1 : 0); }
         if (dark != app.dark || uis != app.uiScale || std::memcmp(acc, app.accent, sizeof acc) != 0) {
             dark = app.dark; uis = app.uiScale; std::memcpy(acc, app.accent, sizeof acc);
-            setupStyle(scale * app.uiScale); app.titleH = 36 * scale * app.uiScale;
+            setupStyle(scale * app.uiScale); app.titleH = app.zen ? 0 : 36 * scale * app.uiScale;
         }
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -915,6 +926,7 @@ int main(int argc, char** argv) {
                 if (ui == "penmouse") { app.showSettings = true; app.settingsTab = 1; }
                 if (ui == "file") app.showFile = true;
                 if (ui == "confirm") app.confirmAction = "quit";
+                if (ui == "zen") app.zen = true;
                 if (ui == "radialAll") {   // все действия сразу — проверить значки
                     app.radialItems = {"fit", "flip", "rot0", "zoomIn", "zoomOut", "lUp", "open", "save", "import", "bigger", "opMore", "zen"};
                     openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 0;
