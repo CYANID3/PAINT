@@ -20,12 +20,25 @@ struct Action {
     const char* shortLabel = nullptr;   // подпись в радиальном меню
 };
 
-enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL };
+enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE };
 
 struct Radial {
     bool open = false;
     float cx = 0, cy = 0;
     int hover = -1;
+};
+
+// Вставленная картинка, которую ещё двигают и масштабируют перед тем, как она станет слоем.
+struct Place {
+    bool active = false;
+    std::vector<uint8_t> rgba;   // обычный (не premultiplied) RGBA
+    int w = 0, h = 0;
+    GLuint tex = 0;
+    float cx = 0, cy = 0, sc = 1;   // центр в координатах холста и масштаб
+    bool flip = false;
+    std::string name;
+    int drag = 0;                   // 0 нет, 1 перенос, 2..5 угол
+    float mx0 = 0, my0 = 0, cx0 = 0, cy0 = 0, sc0 = 1, d0 = 1;
 };
 
 struct ColorWheel {
@@ -89,6 +102,7 @@ struct App {
     std::string prefDir;
 
     Radial radial;
+    Place place;
     ColorWheel wheel;
     std::vector<std::string> radialItems;
     std::vector<std::string> recentFiles;
@@ -137,6 +151,13 @@ std::vector<std::string> radialChoices();
 std::string itemLabel(const std::string& id);
 void runItem(const std::string& id);
 void openWheel(float x, float y, bool sticky);
+void toScreen(float px, float py, float& sx, float& sy);
+void toDoc(float sx, float sy, float& px, float& py);
+bool placeFromFile(const std::string& path);
+bool placeFromClipboard();
+void placeCommit();
+void placeCancel();
+void placeFitCanvas();
 void saveProject(bool as);
 void updateTitle();
 const char* comboHuman(const std::string& c);
@@ -149,6 +170,7 @@ std::vector<std::string> defaultRadial();
 
 // ui.cpp: геометрия меню (общая для рисования и попаданий)
 int radialHit(float x, float y);                    // номер пункта или -1
+int placeHit(float x, float y);                     // 0 мимо, 1 внутри, 2..5 угол
 bool wheelPointer(int ev, float x, float y);        // ev: 0 нажатие, 1 движение, 2 отпускание; true = событие съедено
 bool titleBarHit(float x, float y, int* kind);      // для перетаскивания окна
 

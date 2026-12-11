@@ -58,6 +58,7 @@ static const std::vector<Action> ACTS = {
     {"save", "Сохранить", "Ctrl+S"},
     {"saveAs", "Сохранить как", "Ctrl+Shift+S", false, false, "Сохранить как"},
     {"export", "Экспорт", "Ctrl+Shift+E"},
+    {"paste", "Вставить картинку из буфера", "Ctrl+V", false, false, "Вставить"},
     {"import", "Импорт картинки слоем", "Ctrl+Shift+I", false, false, "Картинка"},
     {"settings", "Настройки", "Ctrl+,", false, false, "Настройки"},
     {"keys", "Горячие клавиши", "F1", false, false, "Клавиши"},
@@ -86,6 +87,9 @@ static void screenToDoc(float sx, float sy, float& px, float& py) {
     px = (c * dx + s * dy) / zx;
     py = (-s * dx + c * dy) / z;
 }
+void toScreen(float px, float py, float& sx, float& sy) { docToScreen(px, py, sx, sy); }
+void toDoc(float sx, float sy, float& px, float& py) { screenToDoc(sx, sy, px, py); }
+
 static void pinAt(float px, float py, float sx, float sy) {
     app.v.x = 0; app.v.y = 0;
     float ax, ay; docToScreen(px, py, ax, ay);
@@ -236,6 +240,120 @@ void loadTipFromImage(const std::string& path, int mode) {
     showToast(mode == 1 ? "Новая кисть из картинки" : "Новый штамп: один клик — один отпечаток");
 }
 
+// ---------------------------------------------------------------- вставка картинки с размещением
+static bool placeBegin(uint8_t* img, int w, int h, const std::string& name) {
+    if (!img || w < 1 || h < 1) return false;
+    placeCancel();
+    Place& p = app.place;
+    p.rgba.assign(img, img + size_t(w) * h * 4);
+    p.w = w; p.h = h; p.name = name; p.flip = false; p.drag = 0;
+    Tex t = makeTex(w, h, false, p.rgba.data());
+    glDeleteFramebuffers(1, &t.fbo);
+    p.tex = t.tex;
+    float cw = (float)app.cv.w, ch = (float)app.cv.h;
+    p.sc = std::min(1.f, .8f * std::min(cw / w, ch / h));   // большая картинка — уменьшаем, чтобы влезла
+    float sx = app.winW * .5f, sy = app.titleH + (app.winH - app.titleH) * .5f, dx, dy;   // центр — там, куда смотрим
+    screenToDoc(sx, sy, dx, dy);
+    p.cx = std::clamp(dx, 0.f, cw); p.cy = std::clamp(dy, 0.f, ch);
+    p.active = true;
+    app.tool = "draw";
+    showToast("Тяните за середину или углы. Enter — применить, Esc — отмена");
+    return true;
+}
+
+bool placeFromFile(const std::string& path) {
+    size_t n = 0;
+    void* d = SDL_LoadFile(path.c_str(), &n);
+    if (!d) return false;
+    int w, h, c;
+    uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4);
+    SDL_free(d);
+    bool ok = placeBegin(img, w, h, fileStem(path));
+    if (img) stbi_image_free(img);
+    return ok;
+}
+
+bool placeFromClipboard() {
+    for (const char* mt : {"image/png", "image/bmp", "image/jpeg"}) {
+        if (!SDL_HasClipboardData(mt)) continue;
+        size_t n = 0;
+        void* d = SDL_GetClipboardData(mt, &n);
+        if (!d) continue;
+        int w, h, c;
+        uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4);
+        SDL_free(d);
+        if (!img) continue;
+        bool ok = placeBegin(img, w, h, "Вставка");
+        stbi_image_free(img);
+        if (ok) return true;
+    }
+    if (SDL_HasClipboardText()) {   // в буфере путь к файлу картинки
+        char* t = SDL_GetClipboardText();
+        std::string s = t ? t : "";
+        SDL_free(t);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+        if (s.size() > 1 && s.front() == '"' && s.back() == '"') s = s.substr(1, s.size() - 2);
+        if (!s.empty() && placeFromFile(s)) return true;
+    }
+    showToast("В буфере обмена нет картинки");
+    return false;
+}
+
+void placeCancel() {
+    Place& p = app.place;
+    if (p.tex) glDeleteTextures(1, &p.tex);
+    p.tex = 0; p.active = false; p.rgba.clear(); p.drag = 0;
+    if (app.mode == M_PLACE) app.mode = M_NONE;
+}
+
+void placeFitCanvas() {
+    Place& p = app.place;
+    if (!p.active) return;
+    p.sc = std::min((float)app.cv.w / p.w, (float)app.cv.h / p.h);
+    p.cx = app.cv.w * .5f; p.cy = app.cv.h * .5f;
+}
+
+// Растеризуем с усреднением (при уменьшении) и билинейно (при увеличении) в новый слой.
+void placeCommit() {
+    Place& p = app.place;
+    if (!p.active) return;
+    Canvas& cv = app.cv;
+    float hw = p.w * p.sc / 2, hh = p.h * p.sc / 2;
+    int x0 = std::max(0, (int)std::floor(p.cx - hw)), y0 = std::max(0, (int)std::floor(p.cy - hh));
+    int x1 = std::min(cv.w, (int)std::ceil(p.cx + hw)), y1 = std::min(cv.h, (int)std::ceil(p.cy + hh));
+    if (x1 <= x0 || y1 <= y0) { showToast("Картинка за пределами холста"); placeCancel(); return; }
+    std::vector<float> src(size_t(p.w) * p.h * 4);   // premultiplied
+    for (size_t i = 0; i < size_t(p.w) * p.h; ++i) {
+        float a = p.rgba[i * 4 + 3] / 255.f;
+        for (int k = 0; k < 3; ++k) src[i * 4 + k] = p.rgba[i * 4 + k] * a;
+        src[i * 4 + 3] = p.rgba[i * 4 + 3];
+    }
+    auto at = [&](int x, int y, int k) { x = std::clamp(x, 0, p.w - 1); y = std::clamp(y, 0, p.h - 1); return src[(size_t(y) * p.w + x) * 4 + k]; };
+    int sub = std::clamp((int)std::ceil(1.f / p.sc), 1, 8);
+    Rect r{x0, y0, x1, y1};
+    std::vector<uint8_t> out(size_t(r.w()) * r.h() * 4, 0);
+    for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+        float acc[4] = {0, 0, 0, 0};
+        for (int j = 0; j < sub; ++j) for (int i = 0; i < sub; ++i) {
+            float dx = x + (i + .5f) / sub, dy = y + (j + .5f) / sub;
+            float u = (dx - (p.cx - hw)) / p.sc - .5f, v = (dy - (p.cy - hh)) / p.sc - .5f;
+            if (u < -.5f || v < -.5f || u > p.w - .5f || v > p.h - .5f) continue;
+            if (p.flip) u = p.w - 1 - u;
+            int ux = (int)std::floor(u), vy = (int)std::floor(v);
+            float fx = u - ux, fy = v - vy;
+            for (int k = 0; k < 4; ++k)
+                acc[k] += (at(ux, vy, k) * (1 - fx) + at(ux + 1, vy, k) * fx) * (1 - fy) + (at(ux, vy + 1, k) * (1 - fx) + at(ux + 1, vy + 1, k) * fx) * fy;
+        }
+        uint8_t* o = &out[(size_t(y - y0) * r.w() + (x - x0)) * 4];
+        for (int k = 0; k < 4; ++k) o[k] = (uint8_t)std::clamp(std::lround(acc[k] / (sub * sub)), 0L, 255L);
+    }
+    auto L = cv.makeLayer(p.name.empty() ? "Картинка" : p.name);
+    cv.putPixels(*L, r, out);
+    cv.addLayer(L);
+    placeCancel();
+    showToast("Картинка добавлена новым слоем");
+}
+
 // ---------------------------------------------------------------- файлы
 struct DlgResult { int kind; std::string path; };
 static std::mutex dlgMx;
@@ -309,7 +427,7 @@ static void processDialogs() {
         if (p.empty()) { if (r.kind == 2) app.afterSave.clear(); continue; }
         switch (r.kind) {
         case 0: openPath(p); break;
-        case 1: if (app.cv.importImage(p)) showToast("Картинка добавлена слоем"); else showToast("Не удалось открыть картинку"); break;
+        case 1: if (!placeFromFile(p)) showToast("Не удалось открыть картинку"); break;
         case 2:
             if (!hasExt(p, ".molbert")) p += ".molbert";
             if (app.cv.saveProject(p)) {
@@ -511,6 +629,7 @@ void runAction(const std::string& id) {
     else if (id == "colorWheel") { if (app.wheel.open) app.wheel.open = false; else openWheel(app.hx, app.hy, true); }
     else if (id == "radialSetup") { app.showSettings = true; app.settingsTab = 3; }
     else if (id == "import") openFileDialog(1);
+    else if (id == "paste") placeFromClipboard();
     else if (id == "keys") { app.showSettings = true; app.settingsTab = 2; }
     else if (id == "settings") app.showSettings = !app.showSettings;
     else if (id.size() == 2 && id[0] == 'p') selectBrush(id[1] - '1');
@@ -535,6 +654,10 @@ static void onKey(const SDL_KeyboardEvent& e) {
         if (keyName(e.scancode).empty()) { if (a && a->hold && k.size() >= app.capturePend.size()) app.capturePend = k; return; }
         commitBind(k);
         return;
+    }
+    if (e.down && app.place.active && !ImGui::GetIO().WantTextInput) {
+        if (e.scancode == SDL_SCANCODE_ESCAPE) { placeCancel(); return; }
+        if (e.scancode == SDL_SCANCODE_RETURN || e.scancode == SDL_SCANCODE_KP_ENTER) { placeCommit(); return; }
     }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.zen && !app.radial.open && !app.wheel.open && !ImGui::GetIO().WantCaptureKeyboard) {
         app.zen = false;
@@ -603,6 +726,16 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         if (b == BL) return;
     }
     if (app.mode != M_NONE) return;
+    if (app.place.active && b == BL) {   // размещение вставленной картинки
+        Place& p = app.place;
+        int hit = placeHit(x, y);
+        if (hit == 0) { placeCommit(); return; }
+        p.drag = hit; p.mx0 = x; p.my0 = y; p.cx0 = p.cx; p.cy0 = p.cy; p.sc0 = p.sc;
+        float csx, csy; docToScreen(p.cx, p.cy, csx, csy);
+        p.d0 = std::max(1.f, std::hypot(x - csx, y - csy));
+        app.mode = M_PLACE;
+        return;
+    }
     syncHold();
     std::string t = curTool();
     app.hx = x; app.hy = y;
@@ -652,11 +785,23 @@ static void pointerMove(float x, float y, float p) {
     case M_ADJ: adjMove(x, y); break;
     case M_RADIAL: app.radial.hover = radialHit(x, y); break;
     case M_WHEEL: wheelPointer(1, x, y); break;
+    case M_PLACE: {
+        Place& p = app.place;
+        if (p.drag == 1) {
+            float ax, ay, bx, by; screenToDoc(p.mx0, p.my0, ax, ay); screenToDoc(x, y, bx, by);
+            p.cx = p.cx0 + bx - ax; p.cy = p.cy0 + by - ay;
+        } else if (p.drag >= 2) {
+            float csx, csy; docToScreen(p.cx, p.cy, csx, csy);
+            p.sc = std::clamp(p.sc0 * std::hypot(x - csx, y - csy) / p.d0, .01f, 50.f);
+        }
+        break;
+    }
     case M_DRAW: { float px, py; screenToDoc(x, y, px, py); app.cv.moveStroke({px, py, p}); break; }
     }
 }
 
 static void pointerUp() {
+    if (app.mode == M_PLACE) { app.place.drag = 0; app.mode = M_NONE; return; }
     if (app.mode == M_RADIAL) { closeRadial(true); syncHold(); return; }
     if (app.mode == M_WHEEL) { wheelPointer(2, 0, 0); app.mode = M_NONE; return; }
     if (app.mode == M_DRAW) { app.cv.endStroke(); if (!app.brushes[app.cur].erase) addRecent(); }
@@ -856,7 +1001,7 @@ int main(int argc, char** argv) {
             case SDL_EVENT_DROP_FILE: {
                 std::string p = e.drop.data ? e.drop.data : "";
                 if (isProject(p)) guardAction("openPath:" + p);
-                else if (!p.empty()) showToast(app.cv.importImage(p) ? "Картинка добавлена слоем" : "Не удалось открыть картинку");
+                else if (!p.empty() && !placeFromFile(p)) showToast("Не удалось открыть картинку");
                 break;
             }
             default: break;
@@ -937,6 +1082,11 @@ int main(int argc, char** argv) {
                 if (ui == "file") app.showFile = true;
                 if (ui == "confirm") app.confirmAction = "quit";
                 if (ui == "zen") app.zen = true;
+                if (ui == "place" || ui == "placeCommit") {
+                    placeFromFile("/tmp/star.png");
+                    app.place.sc = 1.5f; app.place.cx = 1500; app.place.cy = 700;
+                    if (ui == "placeCommit") placeCommit();
+                }
                 if (ui == "fill") {   // замкнутая рамка ручкой и заливка внутри
                     app.cv.selectLayer(1);
                     selectBrush(0); Brush b = app.brushes[0]; b.size = 12;

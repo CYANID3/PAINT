@@ -219,12 +219,13 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         L(21, 4, 14, 4); L(10, 4, 3, 4); L(21, 12, 12, 12); L(8, 12, 3, 12); L(21, 20, 16, 20); L(12, 20, 3, 20);
         L(14, 2, 14, 6); L(8, 10, 8, 14); L(16, 18, 16, 22);
         break;
-    case I_BUCKET:   // ведро с каплей (по мотивам Lucide paint-bucket)
-        poly({{19, 11}, {11, 3}, {2.6f, 11.4f}, {2.6f, 14.2f}, {7.8f, 19.4f}, {10.6f, 19.4f}}, true);
-        L(5, 2, 10, 7); L(2.6f, 13, 17, 13);
-        arc(20, 20, 2, 0, PI);
-        dl->PathBezierCubicCurveTo(p(18, 18.4f), p(19.7f, 17.6f), p(20, 16));
-        dl->PathBezierCubicCurveTo(p(20.3f, 17.6f), p(22, 18.4f), p(22, 20));
+    case I_BUCKET:   // ведро-ромб с уровнем краски и капля
+        poly({{3.5f, 10.5f}, {10.5f, 3.5f}, {17.5f, 10.5f}, {10.5f, 17.5f}}, true);
+        L(3.5f, 10.5f, 17.5f, 10.5f);
+        L(8.5f, 5.5f, 5.5f, 2.5f);
+        arc(20, 19.2f, 2.2f, 0, PI);
+        dl->PathBezierCubicCurveTo(p(17.8f, 17.6f), p(19.4f, 16.4f), p(20, 14.2f));
+        dl->PathBezierCubicCurveTo(p(20.6f, 16.4f), p(22.2f, 17.6f), p(22.2f, 19.2f));
         dl->PathStroke(col, ImDrawFlags_Closed, t);
         break;
     case I_NONE: break;
@@ -1776,6 +1777,84 @@ static void drawWheel() {
     }
 }
 
+// ---------------------------------------------------------------- вставленная картинка: рамка, углы, кнопки
+static void placeCorners(ImVec2 c[4]) {
+    Place& p = app.place;
+    float hw = p.w * p.sc / 2, hh = p.h * p.sc / 2;
+    float xs[4] = {p.cx - hw, p.cx + hw, p.cx + hw, p.cx - hw}, ys[4] = {p.cy - hh, p.cy - hh, p.cy + hh, p.cy + hh};
+    for (int i = 0; i < 4; ++i) toScreen(xs[i], ys[i], c[i].x, c[i].y);
+}
+
+int placeHit(float x, float y) {
+    if (!app.place.active) return 0;
+    ImVec2 c[4]; placeCorners(c);
+    for (int i = 0; i < 4; ++i) if (std::hypot(x - c[i].x, y - c[i].y) < 11 * S) return 2 + i;
+    // внутри четырёхугольника (вид может быть повёрнут)
+    bool in = true;
+    for (int i = 0; i < 4; ++i) {
+        ImVec2 a = c[i], b = c[(i + 1) % 4];
+        float cr = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+        if (i == 0) in = cr >= 0; else if ((cr >= 0) != in) return 0;
+    }
+    return 1;
+}
+
+static void drawPlace() {
+    Place& p = app.place;
+    if (!p.active) return;
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();   // под панелями, но над холстом
+    ImVec2 c[4]; placeCorners(c);
+    ImVec2 uv[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    if (p.flip) { std::swap(uv[0], uv[1]); std::swap(uv[2], uv[3]); }
+    bg->AddImageQuad((ImTextureID)(intptr_t)p.tex, c[0], c[1], c[2], c[3], uv[0], uv[1], uv[2], uv[3]);
+    for (int i = 0; i < 4; ++i) {   // пунктирная рамка
+        ImVec2 a = c[i], b = c[(i + 1) % 4];
+        float len = std::hypot(b.x - a.x, b.y - a.y), step = 6 * S;
+        for (float t = 0; t < len; t += step * 2) {
+            float t2 = std::min(len, t + step);
+            ImVec2 q0(a.x + (b.x - a.x) * t / len, a.y + (b.y - a.y) * t / len), q1(a.x + (b.x - a.x) * t2 / len, a.y + (b.y - a.y) * t2 / len);
+            bg->AddLine(q0, q1, IM_COL32_WHITE, 2.5f * S);
+            bg->AddLine(q0, q1, P.ac, 1.5f * S);
+        }
+    }
+    int hot = app.mode == M_PLACE ? p.drag : placeHit(app.hx, app.hy);
+    for (int i = 0; i < 4; ++i) {
+        float r = (hot == 2 + i ? 7.f : 5.5f) * S;
+        bg->AddCircleFilled(c[i], r + 1.5f * S, P.ac, 16);
+        bg->AddCircleFilled(c[i], r, IM_COL32_WHITE, 16);
+    }
+    if (hot >= 2) ImGui::SetMouseCursor((hot == 2 || hot == 4) ? ImGuiMouseCursor_ResizeNWSE : ImGuiMouseCursor_ResizeNESW);
+    else if (hot == 1) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    else ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
+
+    // панель действий внизу
+    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH - 56 * S), ImGuiCond_Always, ImVec2(.5f, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * S, 8 * S));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * S, 6 * S));
+    ImGui::Begin("##placebar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
+                                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    char info[64]; std::snprintf(info, sizeof info, "%d × %d  ·  %d%%", (int)std::lround(p.w * p.sc), (int)std::lround(p.h * p.sc), (int)std::lround(p.sc * 100));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("  %s  ", info);
+    ImGui::SameLine();
+    float bh = 34 * S;
+    if (iconTextButton("pfit", I_FIT, "Вписать", ImVec2(110 * S, bh))) placeFitCanvas();
+    tip("Растянуть по размеру холста");
+    ImGui::SameLine();
+    if (iconTextButton("p100", I_ZOOM, "100%", ImVec2(90 * S, bh))) p.sc = 1;
+    tip("Исходный размер картинки");
+    ImGui::SameLine();
+    if (iconTextButton("pflip", I_FLIP, "Отразить", ImVec2(120 * S, bh))) p.flip = !p.flip;
+    ImGui::SameLine();
+    if (iconTextButton("pcancel", I_NONE, "Отмена", ImVec2(90 * S, bh))) placeCancel();
+    tip("Esc");
+    ImGui::SameLine();
+    if (iconTextButton("pok", I_NONE, "Применить", ImVec2(120 * S, bh), true)) placeCommit();
+    tip("Enter или щелчок мимо картинки");
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+}
+
 // ---------------------------------------------------------------- подсказки поверх всего
 static void overlays() {
     ImDrawList* fg = ImGui::GetForegroundDrawList();
@@ -1786,11 +1865,13 @@ static void overlays() {
         fg->AddRectFilled(a, b, withA(P.ink, alpha * .95f), 9 * S);
         fg->AddText(ImVec2(c.x - ts.x / 2, c.y - ts.y / 2), withA(P.pn, alpha), s.c_str());
     };
+    drawPlace();
     drawRadial();
     drawWheel();
     if (t < app.toastUntil) pill(ImVec2(app.winW * .5f, app.titleH + 30 * S), app.toast, (float)std::min(1.0, (app.toastUntil - t) * 4));
     if (t < app.hudUntil || app.adj.on) pill(ImVec2(app.hudX, app.hudY - 30 * S), app.adj.on ? adjText(app.adj.t) : app.hud, app.adj.on ? 1.f : (float)std::min(1.0, (app.hudUntil - t) * 4));
 
+    if (app.place.active) return;   // при размещении картинки — обычный курсор
     if (app.radial.open || (app.wheel.open && (app.mode == M_WHEEL || std::hypot(app.hx - app.wheel.cx, app.hy - app.wheel.cy) < wSw() + 22 * S))) return;
     std::string tool = curTool();
     bool ui = ImGui::GetIO().WantCaptureMouse && app.mode == M_NONE && !app.adj.on;

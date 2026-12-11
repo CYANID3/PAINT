@@ -88,6 +88,7 @@ struct Canvas {
     // слои
     Layer& active() { return *layers[ai]; }
     LayerP makeLayer(const std::string& name, bool white = false);
+    void putPixels(Layer& L, const Rect& r, const std::vector<uint8_t>& premulRGBA) { write(L.t, r, premulRGBA); thumbsDirty = true; }
     void addLayer(LayerP L = nullptr);
     void duplicateLayer();
     void deleteLayer();
