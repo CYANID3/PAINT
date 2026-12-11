@@ -1790,6 +1790,12 @@ int main(int argc, char** argv) {
                     app.recoveryPath = app.prefDir + "recovered.molbert"; app.recoveryDoc = "C:/Рисунки/кот.molbert";
                     app.showStart = true;
                 }
+                if (ui == "brushes") {
+                    size_t n0 = app.brushes.size();
+                    bool ok = saveBrushes(std::string(selftest) + ".molbrush");
+                    loadBrushes(std::string(selftest) + ".molbrush");
+                    SDL_Log("brushes: saved=%d before=%d after=%d last=%s tip=%d", ok, (int)n0, (int)app.brushes.size(), app.brushes.back().name.c_str(), !app.brushes.back().tip.empty());
+                }
                 if (ui == "radialAll") {   // все действия сразу — проверить значки
                     app.radialItems = {"fit", "flip", "rot0", "zoomIn", "zoomOut", "lUp", "open", "save", "import", "bigger", "opMore", "zen"};
                     openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 0;
