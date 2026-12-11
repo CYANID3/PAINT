@@ -17,45 +17,48 @@
 App app;
 
 static const std::vector<Action> ACTS = {
-    {"brush", "Кисть", "B"},
-    {"eraser", "Ластик / обратно к кисти", "E"},
+    {"brush", "Кисть", "B", false, false, "Кисть"},
+    {"eraser", "Ластик / обратно к кисти", "E", false, false, "Ластик"},
     {"pick", "Пипетка", "I"},
     {"hand", "Рука", "H"},
     {"holdHand", "Рука, пока зажата", "Space", true},
     {"holdPick", "Пипетка, пока зажата", "Alt", true},
+    {"holdColor", "Цветовой круг, пока зажат", "C", true},
+    {"colorWheel", "Цветовой круг", "", false, false, "Палитра"},
     {"holdZoom", "Зум: зажать и вести вверх-вниз", "Shift", true},
     {"holdSize", "Размер кисти: зажать и вести влево-вправо", "Ctrl+Shift", true},
     {"holdRot", "Поворот: зажать и вести влево-вправо", "Shift+Alt", true},
     {"holdOp", "Непрозрачность: зажать и вести влево-вправо", "Ctrl+Alt", true},
     {"undo", "Отменить", "Ctrl+Z", false, true},
     {"redo", "Вернуть", "Ctrl+Shift+Z", false, true},
-    {"redo2", "Вернуть (ещё)", "Ctrl+Y", false, true},
+    {"redo2", "Вернуть (ещё)", "Ctrl+Y", false, true, "Вернуть"},
     {"smaller", "Кисть меньше", "[", false, true},
     {"bigger", "Кисть больше", "]", false, true},
     {"opLess", "Кисть прозрачнее", "Shift+[", false, true},
     {"opMore", "Кисть плотнее", "Shift+]", false, true},
-    {"swap", "Предыдущий цвет", "X"},
+    {"swap", "Предыдущий цвет", "X", false, false, "Прошлый цвет"},
     {"zoomIn", "Приблизить", "=", false, true},
     {"zoomOut", "Отдалить", "-", false, true},
-    {"fit", "Вписать холст", "0"},
+    {"fit", "Вписать холст", "0", false, false, "Вписать"},
     {"zoom100", "Масштаб 100%", "Ctrl+1"},
     {"rotL", "Повернуть влево", ",", false, true},
     {"rotR", "Повернуть вправо", ".", false, true},
-    {"rot0", "Сбросить поворот", "/"},
-    {"flip", "Отразить вид", "M"},
+    {"rot0", "Сбросить поворот", "/", false, false, "Без поворота"},
+    {"flip", "Отразить вид", "M", false, false, "Отразить"},
     {"lNew", "Новый слой", "Shift+N"},
-    {"lClear", "Очистить слой", "Delete"},
-    {"lMerge", "Объединить с нижним", "Ctrl+E"},
+    {"lClear", "Очистить слой", "Delete", false, false, "Очистить"},
+    {"lMerge", "Объединить с нижним", "Ctrl+E", false, false, "Объединить"},
     {"lUp", "Выбрать слой выше", "Shift+Up"},
     {"lDown", "Выбрать слой ниже", "Shift+Down"},
-    {"zen", "Скрыть интерфейс", "Tab"},
+    {"zen", "Скрыть интерфейс", "Tab", false, false, "Без панелей"},
     {"new", "Новый холст", "Ctrl+N"},
     {"open", "Открыть", "Ctrl+O"},
     {"save", "Сохранить", "Ctrl+S"},
     {"saveAs", "Сохранить как", "Ctrl+Shift+S"},
-    {"export", "Экспорт PNG", "Ctrl+Shift+E"},
-    {"import", "Импорт картинки слоем", "Ctrl+Shift+I"},
-    {"keys", "Горячие клавиши", "F1"},
+    {"export", "Экспорт", "Ctrl+Shift+E"},
+    {"import", "Импорт картинки слоем", "Ctrl+Shift+I", false, false, "Картинка слоем"},
+    {"keys", "Горячие клавиши", "F1", false, false, "Клавиши"},
+    {"radialSetup", "Настроить радиальное меню", "F2", false, false, "Меню ПКМ"},
     {"p1", "Кисть №1", "1"}, {"p2", "Кисть №2", "2"}, {"p3", "Кисть №3", "3"},
     {"p4", "Кисть №4", "4"}, {"p5", "Кисть №5", "5"}, {"p6", "Кисть №6", "6"},
     {"p7", "Кисть №7", "7"}, {"p8", "Кисть №8", "8"}, {"p9", "Кисть №9", "9"},
@@ -106,10 +109,11 @@ void fitView() {
     float sc = SDL_GetWindowDisplayScale(app.win);
     bool wide = app.winW > 760 * sc && !app.zen;
     float l = wide ? 70 * sc : 0, r = wide ? app.winW - 306 * sc : (float)app.winW;
+    float top = app.titleH, hh = app.winH - top;
     app.v.r = 0; app.v.f = false;
-    app.v.z = std::min({(r - l - 40 * sc) / app.cv.w, (app.winH - 80 * sc) / (float)app.cv.h, 4.f});
+    app.v.z = std::min({(r - l - 40 * sc) / app.cv.w, (hh - 80 * sc) / (float)app.cv.h, 4.f});
     app.v.x = l + (r - l - app.cv.w * app.v.z) / 2;
-    app.v.y = (app.winH - app.cv.h * app.v.z) / 2;
+    app.v.y = top + (hh - app.cv.h * app.v.z) / 2;
 }
 
 // ---------------------------------------------------------------- цвет и кисти
@@ -136,11 +140,13 @@ void toggleEraser() {
     selectBrush(e);
 }
 
-GLuint tipTexture(const std::string& name) {
-    if (name.empty()) return 0;
+// Форма кисти хранится как RGBA 256×256. Из неё делаются две текстуры:
+// маска (для обычной кисти, красится цветом кисти) и цветная (для штампа).
+TipTex tipTexture(const std::string& name) {
+    if (name.empty()) return {};
     auto it = app.tips.find(name);
     if (it != app.tips.end()) return it->second;
-    GLuint t = 0;
+    TipTex t;
     size_t n = 0;
     void* d = SDL_LoadFile((app.prefDir + name).c_str(), &n);
     if (d) {
@@ -148,10 +154,23 @@ GLuint tipTexture(const std::string& name) {
         uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4);
         SDL_free(d);
         if (img) {
-            Tex tx = makeTex(w, h, false, img);
-            t = tx.tex;   // FBO не нужен
-            glDeleteFramebuffers(1, &tx.fbo);
+            size_t N = size_t(w) * h;
+            bool opaque = true;
+            for (size_t i = 0; i < N; ++i) if (img[i * 4 + 3] < 250) { opaque = false; break; }
+            std::vector<uint8_t> mask(N * 4, 0), col(N * 4);
+            for (size_t i = 0; i < N; ++i) {
+                const uint8_t* p = img + i * 4;
+                float lum = (p[0] * .3f + p[1] * .59f + p[2] * .11f) / 255.f;
+                // непрозрачная картинка: тёмное = краска, белый фон уходит
+                mask[i * 4 + 3] = opaque ? (uint8_t)std::lround((1 - lum) * 255) : p[3];
+                float a = opaque ? std::clamp((1.f - lum) / .06f, 0.f, 1.f) : p[3] / 255.f;
+                for (int k = 0; k < 3; ++k) col[i * 4 + k] = (uint8_t)std::lround(p[k] * a);
+                col[i * 4 + 3] = (uint8_t)std::lround(a * 255);
+            }
             stbi_image_free(img);
+            Tex m = makeTex(w, h, false, mask.data()), cc = makeTex(w, h, false, col.data());
+            glDeleteFramebuffers(1, &m.fbo); glDeleteFramebuffers(1, &cc.fbo);   // FBO не нужны
+            t.mask = m.tex; t.color = cc.tex;
         }
     }
     app.tips[name] = t;
@@ -163,7 +182,16 @@ static void pngToVec(void* ctx, void* data, int size) {
     v->insert(v->end(), (uint8_t*)data, (uint8_t*)data + size);
 }
 
-void loadTipFromImage(const std::string& path) {
+static std::string fileStem(const std::string& p) {
+    auto s = p.find_last_of("/\\");
+    std::string n = s == std::string::npos ? p : p.substr(s + 1);
+    auto dot = n.rfind('.');
+    if (dot != std::string::npos) n.resize(dot);
+    for (auto& ch : n) if (ch == '\t' || ch == '|' || ch == '\n') ch = ' ';
+    return n.empty() ? "Кисть" : n;
+}
+
+void loadTipFromImage(const std::string& path, int mode) {
     size_t n = 0;
     void* d = SDL_LoadFile(path.c_str(), &n);
     if (!d) { showToast("Не удалось открыть картинку"); return; }
@@ -173,26 +201,36 @@ void loadTipFromImage(const std::string& path) {
     if (!img) { showToast("Формат картинки не поддерживается"); return; }
     bool opaque = true;
     for (size_t i = 3; i < size_t(w) * h * 4; i += 4) if (img[i] < 250) { opaque = false; break; }
-    const int N = 128;
+    const int N = 256;
     std::vector<uint8_t> out(N * N * 4, 0);
+    if (opaque) for (size_t i = 0; i < out.size(); ++i) out[i] = 255;   // белые поля у непрозрачной картинки
     float s = std::min((float)N / w, (float)N / h);
-    int ox = (int)((N - w * s) / 2), oy = (int)((N - h * s) / 2);
-    for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
-        float sx = (x - ox + .5f) / s, sy = (y - oy + .5f) / s;
-        uint8_t a = 0;
-        if (sx >= 0 && sy >= 0 && sx < w && sy < h) {
+    float ox = (N - w * s) / 2, oy = (N - h * s) / 2;
+    for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {   // уменьшение усреднением 3×3
+        float acc[4] = {0, 0, 0, 0}; int cnt = 0;
+        for (int j = 0; j < 3; ++j) for (int i = 0; i < 3; ++i) {
+            float sx = (x - ox + (i + .5f) / 3) / s, sy = (y - oy + (j + .5f) / 3) / s;
+            if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
             const uint8_t* p = img + (size_t(sy) * w + size_t(sx)) * 4;
-            a = opaque ? (uint8_t)(255 - (p[0] * .3f + p[1] * .59f + p[2] * .11f)) : p[3];
+            for (int k = 0; k < 4; ++k) acc[k] += p[k];
+            ++cnt;
         }
-        out[(size_t(y) * N + x) * 4 + 3] = a;
+        if (cnt) for (int k = 0; k < 4; ++k) out[(size_t(y) * N + x) * 4 + k] = (uint8_t)std::lround(acc[k] / cnt);
     }
     stbi_image_free(img);
     std::vector<uint8_t> png;
     stbi_write_png_to_func(pngToVec, &png, N, N, 4, out.data(), N * 4);
     std::string name = "tip_" + std::to_string(SDL_GetTicksNS()) + ".png";
     if (!SDL_SaveFile((app.prefDir + name).c_str(), png.data(), png.size())) { showToast("Не удалось сохранить форму"); return; }
-    app.brushes[app.cur].tip = name;
-    showToast("Форма кисти обновлена");
+    if (mode == 0) { app.brushes[app.cur].tip = name; showToast("Форма кисти обновлена"); return; }
+    Brush b;
+    b.name = fileStem(path);
+    b.tip = name;
+    if (mode == 1) { b.size = 40; b.op = 1; b.flow = .8f; b.sp = .25f; b.ps = true; b.po = false; }
+    else { b.size = 220; b.op = 1; b.flow = 1; b.sp = 1; b.ps = false; b.po = false; b.keep = true; b.single = true; }
+    app.brushes.push_back(b);
+    selectBrush((int)app.brushes.size() - 1);
+    showToast(mode == 1 ? "Новая кисть из картинки" : "Новый штамп: один клик — один отпечаток");
 }
 
 // ---------------------------------------------------------------- файлы
@@ -206,17 +244,23 @@ static void SDLCALL dlgCallback(void* ud, const char* const* list, int) {
     dlgQueue.push_back({(int)(intptr_t)ud, list[0]});
 }
 
+const char* kExportExt[5] = {"png", "jpg", "bmp", "tga", "psd"};
+const char* kExportName[5] = {"PNG", "JPEG", "BMP", "TGA", "PSD (со слоями)"};
+
 void openFileDialog(int kind) {
     static const SDL_DialogFileFilter fOpen[] = {{"Рисунки", "molbert;png;jpg;jpeg;bmp;tga;gif;psd"}, {"Все файлы", "*"}};
     static const SDL_DialogFileFilter fImg[] = {{"Картинки", "png;jpg;jpeg;bmp;tga;gif;psd"}};
     static const SDL_DialogFileFilter fProj[] = {{"Проект Molbert", "molbert"}};
-    static const SDL_DialogFileFilter fPng[] = {{"PNG", "png"}};
+    static SDL_DialogFileFilter fExp[1];
     void* ud = (void*)(intptr_t)kind;
     switch (kind) {
     case 0: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fOpen, 2, nullptr, false); break;
-    case 1: case 4: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fImg, 1, nullptr, false); break;
+    case 1: case 4: case 5: case 6: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fImg, 1, nullptr, false); break;
     case 2: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fProj, 1, app.docPath.empty() ? nullptr : app.docPath.c_str()); break;
-    case 3: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fPng, 1, nullptr); break;
+    case 3:
+        fExp[0] = {kExportName[app.exportFmt], kExportExt[app.exportFmt]};
+        SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fExp, 1, nullptr);
+        break;
     }
 }
 
@@ -228,11 +272,31 @@ static bool hasExt(std::string p, const char* ext) {
 
 static bool isProject(const std::string& p) { return hasExt(p, ".molbert"); }
 
-static void openPath(const std::string& p) {
+void addRecentFile(const std::string& p) {
+    auto& r = app.recentFiles;
+    r.erase(std::remove(r.begin(), r.end(), p), r.end());
+    r.insert(r.begin(), p);
+    if (r.size() > 8) r.resize(8);
+    saveSettings();
+}
+
+void openPath(const std::string& p) {
     bool proj = isProject(p);
     bool ok = proj ? app.cv.loadProject(p) : app.cv.openImageAsDoc(p);
-    if (ok) { app.docPath = proj ? p : ""; fitView(); showToast("Открыто"); }
-    else showToast("Не удалось открыть файл");
+    if (ok) {
+        app.docPath = proj ? p : "";
+        fitView();
+        showToast("Открыто");
+        addRecentFile(p);
+        app.showStart = false;
+    } else {
+        showToast("Не удалось открыть файл");
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo(p.c_str(), &info)) {   // файла больше нет — убираем из недавних
+            auto& r = app.recentFiles;
+            r.erase(std::remove(r.begin(), r.end(), p), r.end());
+        }
+    }
 }
 
 static void processDialogs() {
@@ -245,24 +309,31 @@ static void processDialogs() {
         case 1: if (app.cv.importImage(p)) showToast("Картинка добавлена слоем"); else showToast("Не удалось открыть картинку"); break;
         case 2:
             if (!hasExt(p, ".molbert")) p += ".molbert";
-            if (app.cv.saveProject(p)) { app.docPath = p; showToast("Сохранено"); if (app.quitAfterSave) app.wantQuit = true; }
+            if (app.cv.saveProject(p)) { app.docPath = p; addRecentFile(p); showToast("Сохранено"); if (app.quitAfterSave) app.wantQuit = true; }
             else showToast("Не удалось сохранить");
             app.quitAfterSave = false;
             break;
-        case 3:
-            if (!hasExt(p, ".png")) p += ".png";
-            showToast(app.cv.savePNG(p) ? "PNG сохранён" : "Не удалось сохранить PNG");
+        case 3: {
+            std::string ext = std::string(".") + kExportExt[app.exportFmt];
+            if (!hasExt(p, ext.c_str()) && !(app.exportFmt == 1 && hasExt(p, ".jpeg"))) p += ext;
+            bool ok = app.cv.saveImage(p, app.exportFmt, app.jpgQ, app.exportBg);
+            showToast(ok ? std::string("Экспортировано: ") + kExportName[app.exportFmt] : "Не удалось экспортировать");
             break;
-        case 4: loadTipFromImage(p); break;
+        }
+        case 4: loadTipFromImage(p, 0); break;
+        case 5: loadTipFromImage(p, 1); break;
+        case 6: loadTipFromImage(p, 2); break;
         }
     }
 }
 
 void saveProject(bool as) {
     if (as || app.docPath.empty()) { openFileDialog(2); return; }
-    showToast(app.cv.saveProject(app.docPath) ? "Сохранено" : "Не удалось сохранить");
+    if (app.cv.saveProject(app.docPath)) { addRecentFile(app.docPath); showToast("Сохранено"); }
+    else showToast("Не удалось сохранить");
 }
 
+// Заголовок для панели задач Windows (в самом окне рисуется своя строка заголовка).
 void updateTitle() {
     static std::string last;
     std::string name = "без названия";
@@ -270,7 +341,7 @@ void updateTitle() {
         auto s = app.docPath.find_last_of("/\\");
         name = s == std::string::npos ? app.docPath : app.docPath.substr(s + 1);
     }
-    std::string t = (app.cv.modified ? "• " : "") + name + " — Molbert";
+    std::string t = name + (app.cv.modified ? " •" : "") + " — Molbert";
     if (t != last) { SDL_SetWindowTitle(app.win, t.c_str()); last = t; }
 }
 
@@ -357,6 +428,8 @@ static void syncHold() {
         std::string m = modStr(SDL_GetModState());
         if (!m.empty()) for (auto& a : ACTS) if (a.hold && app.binds[a.id] == m) { h = a.id; break; }
     }
+    if (h == "holdColor" && app.hold != "holdColor") openWheel(app.hx, app.hy, false);
+    if (app.hold == "holdColor" && h != "holdColor" && app.wheel.open && !app.wheel.sticky && app.mode != M_WHEEL) app.wheel.open = false;
     app.hold = h;
     if (app.adj.on && app.mode != M_ADJ && curTool() != app.adj.t) adjEnd();
 }
@@ -366,6 +439,34 @@ static void bump(bool size, float f) {
     if (size) b.size = std::clamp(b.size * f, 1.f, 2000.f);
     else b.op = std::clamp(b.op + f, .01f, 1.f);
     showHud(app.hx, app.hy - 30, adjText(size ? "size" : "opac"));
+}
+
+std::vector<std::string> radialChoices() {
+    std::vector<std::string> v;
+    for (auto& a : ACTS) if (!a.hold && std::string(a.id).size() > 2 && a.id[0] != 'p') v.push_back(a.id);
+    for (auto& a : ACTS) if (a.id[0] == 'p' && std::string(a.id).size() == 2) v.push_back(a.id);
+    for (auto& b : app.brushes) v.push_back("brush:" + b.name);
+    return v;
+}
+
+std::string itemLabel(const std::string& id) {
+    if (id.rfind("brush:", 0) == 0) return id.substr(6);
+    if (id.size() == 2 && id[0] == 'p') {
+        int i = id[1] - '1';
+        return i < (int)app.brushes.size() ? app.brushes[i].name : "Кисть №" + id.substr(1);
+    }
+    for (auto& a : ACTS) if (id == a.id) return a.shortLabel ? a.shortLabel : a.label;
+    return id;
+}
+
+void runItem(const std::string& id) {
+    if (id.rfind("brush:", 0) == 0) {
+        for (int i = 0; i < (int)app.brushes.size(); ++i) if (app.brushes[i].name == id.substr(6)) { selectBrush(i); return; }
+        showToast("Кисти «" + id.substr(6) + "» больше нет");
+        return;
+    }
+    if (id == "colorWheel") { openWheel(app.radial.cx, app.radial.cy, true); return; }
+    runAction(id);
 }
 
 void runAction(const std::string& id) {
@@ -396,11 +497,13 @@ void runAction(const std::string& id) {
     else if (id == "lUp") cv.selectLayer(cv.ai + 1);
     else if (id == "lDown") cv.selectLayer(cv.ai - 1);
     else if (id == "zen") app.zen = !app.zen;
-    else if (id == "new") app.showFile = true;
+    else if (id == "new") app.showStart = true;
     else if (id == "open") openFileDialog(0);
     else if (id == "save") saveProject(false);
     else if (id == "saveAs") saveProject(true);
-    else if (id == "export") openFileDialog(3);
+    else if (id == "export") app.showExport = true;
+    else if (id == "colorWheel") openWheel(app.hx, app.hy, true);
+    else if (id == "radialSetup") app.showRadialSetup = !app.showRadialSetup;
     else if (id == "import") openFileDialog(1);
     else if (id == "keys") app.showKeys = !app.showKeys;
     else if (id.size() == 2 && id[0] == 'p') selectBrush(id[1] - '1');
@@ -424,6 +527,11 @@ static void onKey(const SDL_KeyboardEvent& e) {
         std::string k = combo(e.scancode, e.mod);
         if (keyName(e.scancode).empty()) { if (a && a->hold && k.size() >= app.capturePend.size()) app.capturePend = k; return; }
         commitBind(k);
+        return;
+    }
+    if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && (app.radial.open || app.wheel.open)) {
+        app.radial.open = false; app.wheel.open = false;
+        if (app.mode == M_RADIAL || app.mode == M_WHEEL) app.mode = M_NONE;
         return;
     }
     if (!e.down) {
@@ -453,16 +561,51 @@ static void pickAt(float x, float y) {
     if (app.cv.pick(px, py, c)) setColor(c);
 }
 
-enum Btn { BL, BM, BR };
+enum Btn { BL, BM, BR, BP1, BP2 };
+
+static void openRadial(float x, float y) {
+    if (app.wheel.open) app.wheel.open = false;
+    if (app.adj.on) adjEnd();
+    app.radial.open = true; app.radial.cx = x; app.radial.cy = y; app.radial.hover = -1;
+    app.mode = M_RADIAL;
+}
+
+static void closeRadial(bool run) {
+    if (!app.radial.open) return;
+    int h = app.radial.hover;
+    app.radial.open = false;
+    if (app.mode == M_RADIAL) app.mode = M_NONE;
+    if (run && h >= 0 && h < (int)app.radialItems.size()) runItem(app.radialItems[h]);
+}
+
+void openWheel(float x, float y, bool sticky) {
+    app.wheel.open = true; app.wheel.sticky = sticky; app.wheel.drag = 0;
+    float m = 180 * SDL_GetWindowDisplayScale(app.win);   // круг целиком в окне
+    app.wheel.cx = std::clamp(x, m, std::max(m, app.winW - m));
+    app.wheel.cy = std::clamp(y, m, std::max(m, app.winH - m));
+}
 
 static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
+    if (app.wheel.open) {   // цветовой круг перехватывает нажатия
+        if (b == BL && wheelPointer(0, x, y)) { app.mode = M_WHEEL; return; }
+        app.wheel.open = false;
+        if (b == BL) return;
+    }
     if (app.mode != M_NONE) return;
     syncHold();
     std::string t = curTool();
     app.hx = x; app.hy = y;
     if (b == BL && isAdj(t)) { app.mode = M_ADJ; adjStart(t, x, y); return; }
-    if (b == BM || t == "hand") { app.mode = M_PAN; app.panX = x; app.panY = y; return; }
-    if (b == BR || t == "pick") { app.mode = M_PICK; pickAt(x, y); return; }
+    if (t == "hand") { app.mode = M_PAN; app.panX = x; app.panY = y; return; }
+    if (b != BL) {   // назначаемые кнопки мыши и пера
+        const std::string& what = b == BR ? app.mouseRight : b == BM ? app.mouseMiddle : b == BP1 ? app.penBtn1 : app.penBtn2;
+        if (what == "radial") openRadial(x, y);
+        else if (what == "pick") { app.mode = M_PICK; pickAt(x, y); }
+        else if (what == "hand") { app.mode = M_PAN; app.panX = x; app.panY = y; }
+        else if (what == "wheel") openWheel(x, y, true);
+        return;
+    }
+    if (t == "pick") { app.mode = M_PICK; pickAt(x, y); return; }
     Brush br = app.brushes[app.cur];
     if (eraser) {
         bool found = false;
@@ -489,11 +632,15 @@ static void pointerMove(float x, float y, float p) {
     case M_PAN: app.v.x += x - app.panX; app.v.y += y - app.panY; app.panX = x; app.panY = y; break;
     case M_PICK: pickAt(x, y); break;
     case M_ADJ: adjMove(x, y); break;
+    case M_RADIAL: app.radial.hover = radialHit(x, y); break;
+    case M_WHEEL: wheelPointer(1, x, y); break;
     case M_DRAW: { float px, py; screenToDoc(x, y, px, py); app.cv.moveStroke({px, py, p}); break; }
     }
 }
 
 static void pointerUp() {
+    if (app.mode == M_RADIAL) { closeRadial(true); syncHold(); return; }
+    if (app.mode == M_WHEEL) { wheelPointer(2, 0, 0); app.mode = M_NONE; return; }
     if (app.mode == M_DRAW) { app.cv.endStroke(); if (!app.brushes[app.cur].erase) addRecent(); }
     if (app.mode == M_ADJ) adjEnd();
     app.mode = M_NONE;
@@ -514,6 +661,28 @@ static void requestQuit() {
         if (app.docPath.empty()) { app.quitAfterSave = true; openFileDialog(2); }
         else if (app.cv.saveProject(app.docPath)) app.wantQuit = true;
     }
+}
+
+// ---------------------------------------------------------------- окно без рамки: перетаскивание и края
+static SDL_HitTestResult SDLCALL hitTest(SDL_Window* w, const SDL_Point* p, void*) {
+    int W, H;
+    SDL_GetWindowSize(w, &W, &H);
+    bool maxd = SDL_GetWindowFlags(w) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN);
+    if (!maxd) {
+        const int m = 6;
+        bool l = p->x < m, r = p->x >= W - m, t = p->y < m, b = p->y >= H - m;
+        if (t && l) return SDL_HITTEST_RESIZE_TOPLEFT;
+        if (t && r) return SDL_HITTEST_RESIZE_TOPRIGHT;
+        if (b && l) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+        if (b && r) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+        if (t) return SDL_HITTEST_RESIZE_TOP;
+        if (b) return SDL_HITTEST_RESIZE_BOTTOM;
+        if (l) return SDL_HITTEST_RESIZE_LEFT;
+        if (r) return SDL_HITTEST_RESIZE_RIGHT;
+    }
+    int kind = 0;
+    if (titleBarHit((float)p->x, (float)p->y, &kind)) return SDL_HITTEST_DRAGGABLE;
+    return SDL_HITTEST_NORMAL;
 }
 
 // ---------------------------------------------------------------- запуск
@@ -545,7 +714,9 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
     int ww = 1400, wh = 900;
     if (const char* sz = getenv("MOLBERT_SIZE")) std::sscanf(sz, "%dx%d", &ww, &wh);
-    app.win = SDL_CreateWindow("Molbert", ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    SDL_WindowFlags wf = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+    if (!getenv("MOLBERT_WINDOWED")) wf |= SDL_WINDOW_BORDERLESS;   // своя строка заголовка
+    app.win = SDL_CreateWindow("Molbert", ww, wh, wf);
     if (!app.win) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Molbert", SDL_GetError(), nullptr); return 1; }
     SDL_GLContext gl = SDL_GL_CreateContext(app.win);
     if (!gl) SDL_Log("GL context: %s", SDL_GetError());
@@ -556,6 +727,7 @@ int main(int argc, char** argv) {
     SDL_GL_MakeCurrent(app.win, gl);
     SDL_GL_SetSwapInterval(app.vsync ? 1 : 0);
     if (!getenv("MOLBERT_WINDOWED")) SDL_MaximizeWindow(app.win);
+    SDL_SetWindowHitTest(app.win, hitTest, nullptr);
     SDL_ShowWindow(app.win);
 
     IMGUI_CHECKVERSION();
@@ -576,7 +748,9 @@ int main(int argc, char** argv) {
     if (!app.cv.init()) SDL_Log("Шейдеры не собрались");
     app.cv.newDoc(app.newW, app.newH);
     SDL_GetWindowSize(app.win, &app.winW, &app.winH);
+    app.titleH = 36 * scale;
     if (argc > 1) openPath(argv[1]);
+    if (getenv("MOLBERT_SELFTEST")) app.showStart = false;
     fitView();
 
     bool vs = app.vsync, dark = app.dark;
@@ -629,11 +803,21 @@ int main(int argc, char** argv) {
                 break;
             case SDL_EVENT_PEN_DOWN: {
                 if (overUI()) break;
-                Btn b = (e.ptouch.pen_state & SDL_PEN_INPUT_BUTTON_1) ? BR : (e.ptouch.pen_state & SDL_PEN_INPUT_BUTTON_2) ? BM : BL;
+                Btn b = (e.ptouch.pen_state & SDL_PEN_INPUT_BUTTON_1) ? BP1 : (e.ptouch.pen_state & SDL_PEN_INPUT_BUTTON_2) ? BP2 : BL;
                 pointerDown(e.ptouch.x, e.ptouch.y, b, curveP(app.penP), e.ptouch.eraser);
                 break;
             }
             case SDL_EVENT_PEN_UP: pointerUp(); break;
+            case SDL_EVENT_PEN_BUTTON_DOWN:   // кнопка на пере без касания — радиальное меню
+                if (app.mode == M_NONE && !overUI() && (e.pbutton.button == 1 || e.pbutton.button == 2)) {
+                    const std::string& what = e.pbutton.button == 1 ? app.penBtn1 : app.penBtn2;
+                    if (what == "radial") openRadial(e.pbutton.x, e.pbutton.y);
+                    else if (what == "wheel") openWheel(e.pbutton.x, e.pbutton.y, true);
+                }
+                break;
+            case SDL_EVENT_PEN_BUTTON_UP:
+                if (app.mode == M_RADIAL) { closeRadial(true); syncHold(); }
+                break;
             case SDL_EVENT_DROP_FILE: {
                 std::string p = e.drop.data ? e.drop.data : "";
                 if (isProject(p)) openPath(p);
@@ -676,7 +860,7 @@ int main(int argc, char** argv) {
                 auto stroke = [](int bi, float y0, float amp) {
                     selectBrush(bi);
                     Brush b = app.brushes[bi];
-                    app.cv.beginStroke(b, {200, y0, .1f}, app.color, 0);
+                    app.cv.beginStroke(b, {200, y0, .1f}, app.color, tipTexture(b.tip));
                     for (int i = 1; i <= 120; ++i) { float t = i / 120.f; app.cv.moveStroke({200 + t * 1900, y0 + std::sin(t * 6.28f) * amp, std::sin(t * 3.14f)}); }
                     app.cv.endStroke();
                 };
@@ -689,7 +873,22 @@ int main(int argc, char** argv) {
                 setColor(ink); stroke(2, 1200, 100);
                 stroke(4, 700, 300);   // ластик
                 stroke(2, 1400, 50); app.cv.undo();   // этот мазок отменён
+                if (const char* tipf = getenv("MOLBERT_TIP")) {   // кисть и штамп из картинки
+                    loadTipFromImage(tipf, 1);
+                    Brush& tb = app.brushes.back(); tb.follow = true; tb.scatter = .3f; tb.size = 70;
+                    float gold[3] = {.95f, .7f, .2f}; setColor(gold); stroke((int)app.brushes.size() - 1, 1450, 80);
+                    loadTipFromImage(tipf, 2);
+                    app.brushes.back().size = 300; stroke((int)app.brushes.size() - 1, 1000, 0);
+                }
                 app.v.r = 8; fitView(); app.v.r = 0;
+                std::string ui = getenv("MOLBERT_UI") ? getenv("MOLBERT_UI") : "";
+                if (ui == "start") app.showStart = true;
+                if (ui == "radial") { openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 2; }
+                if (ui == "wheel") openWheel(app.winW * .45f, app.winH * .5f, true);
+                if (ui == "export") app.showExport = true;
+                if (ui == "keys") app.showKeys = true;
+                if (ui == "radialSetup") app.showRadialSetup = true;
+                if (ui == "file") app.showFile = true;
             }
             if (frame == 8) {
                 std::vector<uint8_t> px(size_t(fbw) * fbh * 4);
@@ -698,6 +897,8 @@ int main(int argc, char** argv) {
                 stbi_write_png(selftest, fbw, fbh, 4, px.data(), fbw * 4);
                 stbi_flip_vertically_on_write(0);
                 app.cv.savePNG(std::string(selftest) + ".export.png");
+                app.cv.saveImage(std::string(selftest) + ".psd", 4, 90, false);
+                app.cv.saveImage(std::string(selftest) + ".jpg", 1, 90, false);
                 app.cv.saveProject(std::string(selftest) + ".molbert");
                 bool ok = app.cv.loadProject(std::string(selftest) + ".molbert");
                 SDL_Log("selftest: layers=%d hist=%d reload=%d", (int)app.cv.layers.size(), (int)app.cv.hist.size(), ok);

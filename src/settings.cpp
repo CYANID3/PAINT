@@ -1,4 +1,5 @@
 #include "app.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -13,6 +14,10 @@ std::vector<Brush> defaultBrushes() {
     return b;
 }
 
+std::vector<std::string> defaultRadial() {
+    return {"p1", "p2", "eraser", "colorWheel", "undo", "redo", "fit", "flip"};
+}
+
 static std::string path() { return app.prefDir + "settings.ini"; }
 
 static std::vector<std::string> split(const std::string& s, char c) {
@@ -25,6 +30,8 @@ static std::vector<std::string> split(const std::string& s, char c) {
 void loadSettings() {
     for (auto& a : actions()) app.binds[a.id] = a.def;
     app.brushes = defaultBrushes();
+    app.radialItems = defaultRadial();
+    app.panelOrder = {"layers", "color", "brush", "pen"};
     app.recent = {{.11f, .11f, .13f}, {1, 1, 1}, {1, .35f, .21f}, {.18f, .44f, .93f}, {.95f, .76f, .31f}, {.23f, .62f, .36f}};
     size_t n = 0;
     char* data = (char*)SDL_LoadFile(path().c_str(), &n);
@@ -48,6 +55,10 @@ void loadSettings() {
             b.hard = (float)std::atof(p[4].c_str()); b.sp = (float)std::atof(p[5].c_str()); b.stab = std::atoi(p[6].c_str());
             b.ps = p[7] == "1"; b.po = p[8] == "1"; b.erase = p[9] == "1";
             if (p.size() > 10) b.tip = p[10];
+            if (p.size() > 16) {
+                b.angle = (float)std::atof(p[11].c_str()); b.jitter = (float)std::atof(p[12].c_str());
+                b.scatter = (float)std::atof(p[13].c_str()); b.follow = p[14] == "1"; b.keep = p[15] == "1"; b.single = p[16] == "1";
+            }
             if (b.size < 1) b.size = 1; if (b.sp < .01f) b.sp = .01f;
             br.push_back(b);
         } else if (k == "cur") app.cur = std::atoi(v.c_str());
@@ -62,8 +73,22 @@ void loadSettings() {
         else if (k == "newW") app.newW = std::atoi(v.c_str());
         else if (k == "newH") app.newH = std::atoi(v.c_str());
         else if (k.rfind("bind.", 0) == 0) app.binds[k.substr(5)] = v;
+        else if (k == "mouseRight") app.mouseRight = v;
+        else if (k == "mouseMiddle") app.mouseMiddle = v;
+        else if (k == "penBtn1") app.penBtn1 = v;
+        else if (k == "penBtn2") app.penBtn2 = v;
+        else if (k == "exportFmt") app.exportFmt = std::clamp(std::atoi(v.c_str()), 0, 4);
+        else if (k == "jpgQ") app.jpgQ = std::clamp(std::atoi(v.c_str()), 1, 100);
+        else if (k == "radial") { app.radialItems.clear(); for (auto& s : split(v, '|')) if (!s.empty()) app.radialItems.push_back(s); }
+        else if (k == "recentFile") { if (app.recentFiles.size() < 10) app.recentFiles.push_back(v); }
+        else if (k == "panelOrder") {
+            std::vector<std::string> o;
+            for (auto& s : split(v, '|')) if (s == "layers" || s == "color" || s == "brush" || s == "pen") o.push_back(s);
+            if (o.size() == 4) app.panelOrder = o;
+        } else if (k.rfind("collapsed.", 0) == 0) app.panelCollapsed[k.substr(10)] = v == "1";
     }
     if (!br.empty()) app.brushes = br;
+    if (app.radialItems.size() < 2) app.radialItems = defaultRadial();
     if (app.cur < 0 || app.cur >= (int)app.brushes.size()) app.cur = 0;
     if (app.prev < 0 || app.prev >= (int)app.brushes.size() || app.brushes[app.prev].erase) app.prev = 0;
     if (app.curve < .2f || app.curve > 4.f) app.curve = 1;
@@ -73,8 +98,8 @@ void saveSettings() {
     std::string o;
     char buf[512];
     for (auto& b : app.brushes) {
-        std::snprintf(buf, sizeof buf, "brush=%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\n", b.name.c_str(), b.size, b.op, b.flow, b.hard, b.sp,
-                      b.stab, b.ps, b.po, b.erase, b.tip.c_str());
+        std::snprintf(buf, sizeof buf, "brush=%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\n", b.name.c_str(), b.size, b.op,
+                      b.flow, b.hard, b.sp, b.stab, b.ps, b.po, b.erase, b.tip.c_str(), b.angle, b.jitter, b.scatter, b.follow, b.keep, b.single);
         o += buf;
     }
     std::snprintf(buf, sizeof buf, "cur=%d\nprev=%d\ncolor=%g %g %g\ncurve=%g\ndark=%d\nvsync=%d\nnewW=%d\nnewH=%d\n", app.cur, app.prev,
@@ -84,5 +109,14 @@ void saveSettings() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
+    o += "mouseRight=" + app.mouseRight + "\nmouseMiddle=" + app.mouseMiddle + "\npenBtn1=" + app.penBtn1 + "\npenBtn2=" + app.penBtn2 + "\n";
+    o += "exportFmt=" + std::to_string(app.exportFmt) + "\njpgQ=" + std::to_string(app.jpgQ) + "\n";
+    o += "radial=";
+    for (auto& r : app.radialItems) o += r + "|";
+    o += "\npanelOrder=";
+    for (auto& r : app.panelOrder) o += r + "|";
+    o += "\n";
+    for (auto& [k, v] : app.panelCollapsed) o += "collapsed." + k + "=" + (v ? "1\n" : "0\n");
+    for (auto& f : app.recentFiles) o += "recentFile=" + f + "\n";
     SDL_SaveFile(path().c_str(), o.data(), o.size());
 }

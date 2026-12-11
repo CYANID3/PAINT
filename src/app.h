@@ -17,9 +17,23 @@ struct Action {
     const char* def;
     bool hold = false;   // действует, пока зажато
     bool rep = false;    // повторяется при удержании клавиши
+    const char* shortLabel = nullptr;   // подпись в радиальном меню
 };
 
-enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ };
+enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL };
+
+struct Radial {
+    bool open = false;
+    float cx = 0, cy = 0;
+    int hover = -1;
+};
+
+struct ColorWheel {
+    bool open = false, sticky = false;
+    float cx = 0, cy = 0;
+    int drag = 0;        // 0 нет, 1 оттенок, 2 насыщенность/яркость
+    float h = 0;         // запомненный оттенок (для серых цветов)
+};
 
 struct Adjust {
     bool on = false;
@@ -66,8 +80,20 @@ struct App {
     double hudUntil = 0;
     bool quitAfterSave = false, wantQuit = false;
 
-    std::map<std::string, GLuint> tips;
+    std::map<std::string, TipTex> tips;
     std::string prefDir;
+
+    Radial radial;
+    ColorWheel wheel;
+    std::vector<std::string> radialItems;
+    std::vector<std::string> recentFiles;
+    std::vector<std::string> panelOrder;          // порядок разделов боковой панели
+    std::map<std::string, bool> panelCollapsed;
+    bool showStart = true, showRadialSetup = false, showExport = false;
+    int exportFmt = 0, jpgQ = 92;
+    bool exportBg = false;
+    std::string mouseRight = "radial", mouseMiddle = "hand", penBtn1 = "radial", penBtn2 = "hand";   // залить прозрачное белым (для PNG/TGA/PSD)
+    float titleH = 0;   // высота своей строки заголовка (в точках окна)
 };
 
 extern App app;
@@ -87,9 +113,17 @@ void flipView();
 void showToast(const std::string& s);
 void showHud(float x, float y, const std::string& s);
 std::string adjText(const std::string& t);
-GLuint tipTexture(const std::string& name);
-void loadTipFromImage(const std::string& path);
-void openFileDialog(int kind);   // 0 открыть, 1 импорт слоя, 2 сохранить проект, 3 экспорт png, 4 форма кисти
+TipTex tipTexture(const std::string& name);
+void loadTipFromImage(const std::string& path, int mode);   // 0 форма текущей кисти, 1 новая кисть, 2 новый штамп
+void openFileDialog(int kind);   // 0 открыть, 1 импорт слоя, 2 сохранить проект, 3 экспорт png, 4 форма кисти, 5 новая кисть, 6 новый штамп
+void openPath(const std::string& p);
+extern const char* kExportExt[5];
+extern const char* kExportName[5];
+void addRecentFile(const std::string& p);
+std::vector<std::string> radialChoices();
+std::string itemLabel(const std::string& id);
+void runItem(const std::string& id);
+void openWheel(float x, float y, bool sticky);
 void saveProject(bool as);
 void updateTitle();
 const char* comboHuman(const std::string& c);
@@ -98,6 +132,12 @@ const char* comboHuman(const std::string& c);
 void loadSettings();
 void saveSettings();
 std::vector<Brush> defaultBrushes();
+std::vector<std::string> defaultRadial();
+
+// ui.cpp: геометрия меню (общая для рисования и попаданий)
+int radialHit(float x, float y);                    // номер пункта или -1
+bool wheelPointer(int ev, float x, float y);        // ev: 0 нажатие, 1 движение, 2 отпускание; true = событие съедено
+bool titleBarHit(float x, float y, int* kind);      // для перетаскивания окна
 
 // ui.cpp
 void setupStyle(float scale);

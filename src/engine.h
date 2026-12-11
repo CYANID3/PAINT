@@ -36,7 +36,15 @@ struct Brush {
     int stab = 0;
     bool ps = true, po = false, erase = false;
     std::string tip;   // имя файла формы в папке настроек; пусто = круг
+    float angle = 0;     // поворот отпечатка, градусы
+    float jitter = 0;    // случайный поворот, 0..1 (1 = ±180°)
+    float scatter = 0;   // рассеивание, доли размера
+    bool follow = false; // поворачивать по направлению линии
+    bool keep = false;   // штамп: цвета картинки вместо цвета кисти
+    bool single = false; // один отпечаток за нажатие
 };
+
+struct TipTex { GLuint mask = 0, color = 0; };
 
 struct FRect {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -48,7 +56,7 @@ struct FRect {
 };
 
 struct Pt { float x, y, p; };
-struct Dab { float x, y, s, a; };
+struct Dab { float x, y, s, a, r; };
 
 struct UndoE {
     enum { PX, ADD, DEL, MOVE, GROUP } t = PX;
@@ -72,7 +80,7 @@ struct Canvas {
 
     // кисть
     bool drawing = false;
-    void beginStroke(const Brush& b, Pt p, const float col[3], GLuint tipTex);
+    void beginStroke(const Brush& b, Pt p, const float col[3], TipTex tip);
     void moveStroke(Pt raw);
     void endStroke();
     void cancelStroke();
@@ -104,6 +112,7 @@ struct Canvas {
     // файлы
     std::vector<uint8_t> exportRGBA();   // обычный (не premultiplied) RGBA
     bool savePNG(const std::string& path);
+    bool saveImage(const std::string& path, int fmt, int quality, bool whiteBg);   // 0 png, 1 jpg, 2 bmp, 3 tga, 4 psd
     bool saveProject(const std::string& path);
     bool loadProject(const std::string& path);
     bool importImage(const std::string& path);   // как новый слой
@@ -120,7 +129,10 @@ private:
     Brush sb;
     bool serase = false;
     float scol[3] = {0, 0, 0};
-    GLuint stip = 0;
+    TipTex stip;
+    float dir = 0;
+    uint32_t rng = 0x9E3779B9u;
+    float rnd() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (rng & 0xFFFFFF) / float(0xFFFFFF); }
     Pt last{}, sm{}, raw{};
     float acc = 0;
     FRect box;

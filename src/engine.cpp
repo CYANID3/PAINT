@@ -60,15 +60,18 @@ in vec2 vUV; out vec4 o; uniform sampler2D uSrc; uniform vec2 uStep;
 void main(){ vec4 acc=vec4(0.0); for(int i=0;i<6;i++) for(int j=0;j<6;j++){ vec2 q=(vec2(i,j)+0.5)/6.0-0.5; acc+=texture(uSrc, vUV+q*uStep); } o=acc/36.0; })";
 
 static const char* DAB_VS = R"(#version 330 core
-layout(location=0) in vec2 aP; layout(location=1) in vec4 aD;
+layout(location=0) in vec2 aP; layout(location=1) in vec4 aD; layout(location=2) in float aR;
 uniform vec2 uSize; out vec2 vC; flat out float vA;
-void main(){ vC=aP*2.0-1.0; vec2 p=aD.xy+vC*aD.z*0.5; vA=aD.w; gl_Position=vec4(p/uSize*2.0-1.0,0.0,1.0); })";
+void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR);
+  vec2 o=vec2(vC.x*c-vC.y*s, vC.x*s+vC.y*c);
+  vec2 p=aD.xy+o*aD.z*0.5; vA=aD.w; gl_Position=vec4(p/uSize*2.0-1.0,0.0,1.0); })";
 
 static const char* DAB_FS = R"(#version 330 core
 in vec2 vC; flat in float vA; out vec4 o;
-uniform vec3 uCol; uniform float uHard; uniform int uTip; uniform sampler2D uTipTex;
+uniform vec3 uCol; uniform float uHard; uniform int uTip, uKeep; uniform sampler2D uTipTex, uTipCol;
 void main(){
   float a;
+  if(uTip==1 && uKeep==1){ o=texture(uTipCol, vC*0.5+0.5)*vA; return; }
   if(uTip==1){ a=texture(uTipTex, vC*0.5+0.5).a; }
   else { float d=length(vC); float fw=max(fwidth(d)*1.2, 0.0001); float e=min(uHard, 1.0-fw); a=1.0-smoothstep(e,1.0,d); }
   a*=vA; o=vec4(uCol*a,a);
@@ -181,6 +184,9 @@ bool Canvas::init() {
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 4, GL_FLOAT, 0, sizeof(Dab), nullptr);
     glVertexAttribDivisor(1, 1);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 1, GL_FLOAT, 0, sizeof(Dab), (const void*)(4 * sizeof(float)));
+    glVertexAttribDivisor(2, 1);
     glBindVertexArray(0);
     GLint mt = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mt);
     maxTex = std::min(mt > 0 ? mt : 4096, 10000);
@@ -227,8 +233,14 @@ void Canvas::dab(float x, float y, float pr) {
     float a = std::clamp(sb.flow * (sb.po ? pr : 1.f), 0.f, 1.f);
     if (a <= 0) return;
     if (s < 1.5f) { a *= s / 1.5f; s = 1.5f; }
-    pending.push_back({x, y, s, a});
-    float r = s * .5f + 2;
+    const float D2R = 3.14159265f / 180.f;
+    float rot = sb.angle * D2R + (sb.follow ? dir : 0.f) + (sb.jitter > 0 ? (rnd() * 2 - 1) * sb.jitter * 3.14159265f : 0.f);
+    if (sb.scatter > 0) {
+        float ang = rnd() * 6.2831853f, rad = std::sqrt(rnd()) * sb.scatter * s;
+        x += std::cos(ang) * rad; y += std::sin(ang) * rad;
+    }
+    pending.push_back({x, y, s, a, rot});
+    float r = s * .7072f + 2;   // с запасом на поворот квадрата
     box.add(x - r, y - r, x + r, y + r);
     dirty.add(x - r, y - r, x + r, y + r);
 }
@@ -236,6 +248,8 @@ void Canvas::dab(float x, float y, float pr) {
 void Canvas::seg(Pt to) {
     float dx = to.x - last.x, dy = to.y - last.y, d = std::hypot(dx, dy);
     if (d < 1e-4f) { last = to; return; }
+    if (sb.single) { last = to; return; }
+    dir = std::atan2(dy, dx);
     Pt a = last;
     float pos = 0;
     for (int guard = 0; guard < 100000; ++guard) {
@@ -250,11 +264,11 @@ void Canvas::seg(Pt to) {
     last = to;
 }
 
-void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], GLuint tipTex) {
+void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex) {
     if (drawing || layers.empty() || !active().vis) return;
     sb = b; serase = b.erase; stip = tipTex;
     std::memcpy(scol, col, sizeof scol);
-    last = sm = raw = p; acc = 0; box = FRect{};
+    last = sm = raw = p; acc = 0; box = FRect{}; dir = 0;
     target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
     drawing = true;
     dab(p.x, p.y, p.p);
@@ -281,9 +295,12 @@ void Canvas::flushDabs() {
     glUniform2f(glGetUniformLocation(progDab, "uSize"), (float)w, (float)h);
     glUniform3f(glGetUniformLocation(progDab, "uCol"), scol[0], scol[1], scol[2]);
     glUniform1f(glGetUniformLocation(progDab, "uHard"), std::clamp(sb.hard, 0.f, .99f));
-    glUniform1i(glGetUniformLocation(progDab, "uTip"), stip ? 1 : 0);
+    glUniform1i(glGetUniformLocation(progDab, "uTip"), stip.mask ? 1 : 0);
+    glUniform1i(glGetUniformLocation(progDab, "uKeep"), (sb.keep && stip.color && !serase) ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uTipTex"), 0);
-    bindTex(0, stip);
+    glUniform1i(glGetUniformLocation(progDab, "uTipCol"), 1);
+    bindTex(0, stip.mask);
+    bindTex(1, stip.color);
     glBindVertexArray(vaoDab);
     glBindBuffer(GL_ARRAY_BUFFER, vboDab);
     glBufferData(GL_ARRAY_BUFFER, pending.size() * sizeof(Dab), pending.data(), GL_STREAM_DRAW);
@@ -604,13 +621,108 @@ static void toVec(void* ctx, void* data, int size) {
     v->insert(v->end(), (uint8_t*)data, (uint8_t*)data + size);
 }
 
-bool Canvas::savePNG(const std::string& path) {
+// ---------------------------------------------------------------- экспорт
+static void flatten(std::vector<uint8_t>& px) {   // подложить белый фон
+    for (size_t i = 0; i < px.size(); i += 4) {
+        unsigned a = px[i + 3];
+        for (int k = 0; k < 3; ++k) px[i + k] = (uint8_t)((px[i + k] * a + 255 * (255 - a) + 127) / 255);
+        px[i + 3] = 255;
+    }
+}
+
+// PSD: заголовок, слои снизу вверх (без сжатия), имена в Юникоде, общий слой.
+struct BE {
+    std::vector<uint8_t> v;
+    void u8(uint8_t x) { v.push_back(x); }
+    void u16(uint16_t x) { u8(x >> 8); u8(x & 255); }
+    void u32(uint32_t x) { u16(x >> 16); u16(x & 0xFFFF); }
+    void str(const char* s, size_t n) { v.insert(v.end(), s, s + n); }
+    void at32(size_t pos, uint32_t x) { v[pos] = x >> 24; v[pos + 1] = (x >> 16) & 255; v[pos + 2] = (x >> 8) & 255; v[pos + 3] = x & 255; }
+};
+
+static std::u16string utf16(const std::string& s) {
+    std::u16string o;
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = s[i];
+        uint32_t cp; int n;
+        if (c < 0x80) { cp = c; n = 1; } else if ((c >> 5) == 6) { cp = c & 31; n = 2; } else if ((c >> 4) == 14) { cp = c & 15; n = 3; } else { cp = c & 7; n = 4; }
+        for (int k = 1; k < n && i + k < s.size(); ++k) cp = (cp << 6) | (s[i + k] & 63);
+        i += n;
+        if (cp < 0x10000) o.push_back((char16_t)cp);
+        else { cp -= 0x10000; o.push_back((char16_t)(0xD800 + (cp >> 10))); o.push_back((char16_t)(0xDC00 + (cp & 1023))); }
+    }
+    return o;
+}
+
+static bool writePSD(const std::string& path, int w, int h, const std::vector<std::vector<uint8_t>>& px, const std::vector<LayerP>& layers,
+                     const std::vector<uint8_t>& merged) {
+    static const char* keys[B_COUNT] = {"norm", "mul ", "scrn", "over", "sLit", "div ", "idiv", "lum "};
+    const size_t plane = size_t(w) * h;
+    BE o;
+    o.str("8BPS", 4); o.u16(1); for (int i = 0; i < 6; ++i) o.u8(0);
+    o.u16(4); o.u32(h); o.u32(w); o.u16(8); o.u16(3);
+    o.u32(0);   // палитра
+    o.u32(0);   // ресурсы
+    size_t lmPos = o.v.size(); o.u32(0);   // длина секции слоёв и масок
+    size_t liPos = o.v.size(); o.u32(0);   // длина информации о слоях
+    o.u16((uint16_t)layers.size());
+    for (size_t li = 0; li < layers.size(); ++li) {
+        const Layer& L = *layers[li];
+        o.u32(0); o.u32(0); o.u32(h); o.u32(w);
+        o.u16(4);
+        const int16_t ids[4] = {-1, 0, 1, 2};
+        for (int16_t id : ids) { o.u16((uint16_t)id); o.u32((uint32_t)(2 + plane)); }
+        o.str("8BIM", 4); o.str(keys[std::clamp(L.blend, 0, B_COUNT - 1)], 4);
+        o.u8((uint8_t)std::lround(L.op * 255)); o.u8(0); o.u8(L.vis ? 0 : 2); o.u8(0);
+        size_t exPos = o.v.size(); o.u32(0);
+        o.u32(0); o.u32(0);   // маска, диапазоны наложения
+        std::string ascii;
+        for (unsigned char ch : L.name) if (ch < 128) ascii += (char)ch;
+        if (ascii.empty()) ascii = "Layer " + std::to_string(li + 1);
+        if (ascii.size() > 255) ascii.resize(255);
+        o.u8((uint8_t)ascii.size()); o.str(ascii.data(), ascii.size());
+        while ((ascii.size() + 1) % 4) { o.u8(0); ascii.push_back(0); }
+        std::u16string u = utf16(L.name);
+        o.str("8BIM", 4); o.str("luni", 4);
+        uint32_t ulen = 4 + 2 * (uint32_t)u.size(); uint32_t upad = (4 - ulen % 4) % 4;
+        o.u32(ulen + upad); o.u32((uint32_t)u.size()); for (char16_t ch : u) o.u16(ch); for (uint32_t i = 0; i < upad; ++i) o.u8(0);
+        o.at32(exPos, (uint32_t)(o.v.size() - exPos - 4));
+    }
+    for (size_t li = 0; li < layers.size(); ++li) {
+        const auto& p = px[li];
+        const int order[4] = {3, 0, 1, 2};
+        for (int ch : order) { o.u16(0); for (size_t i = 0; i < plane; ++i) o.u8(p[i * 4 + ch]); }
+    }
+    if ((o.v.size() - liPos - 4) % 2) o.u8(0);
+    o.at32(liPos, (uint32_t)(o.v.size() - liPos - 4));
+    o.u32(0);   // глобальная маска
+    o.at32(lmPos, (uint32_t)(o.v.size() - lmPos - 4));
+    o.u16(0);
+    for (int ch : {0, 1, 2, 3}) for (size_t i = 0; i < plane; ++i) o.u8(merged[i * 4 + ch]);
+    return SDL_SaveFile(path.c_str(), o.v.data(), o.v.size());
+}
+
+bool Canvas::saveImage(const std::string& path, int fmt, int quality, bool whiteBg) {
     auto px = exportRGBA();
     std::vector<uint8_t> out;
-    stbi_write_png_compression_level = 6;
-    if (!stbi_write_png_to_func(toVec, &out, w, h, 4, px.data(), w * 4)) return false;
-    return SDL_SaveFile(path.c_str(), out.data(), out.size());
+    int ok = 0;
+    if (fmt == 4) {
+        std::vector<std::vector<uint8_t>> lp;
+        for (auto& L : layers) { auto v = read(L->t, Rect{0, 0, w, h}); unpremul(v); lp.push_back(std::move(v)); }
+        if (whiteBg) flatten(px);
+        return writePSD(path, w, h, lp, layers, px);
+    }
+    if (fmt == 1 || whiteBg) flatten(px);   // у JPEG и BMP нет прозрачности
+    switch (fmt) {
+    case 0: stbi_write_png_compression_level = 6; ok = stbi_write_png_to_func(toVec, &out, w, h, 4, px.data(), w * 4); break;
+    case 1: ok = stbi_write_jpg_to_func(toVec, &out, w, h, 4, px.data(), std::clamp(quality, 1, 100)); break;
+    case 2: flatten(px); ok = stbi_write_bmp_to_func(toVec, &out, w, h, 4, px.data()); break;
+    case 3: ok = stbi_write_tga_to_func(toVec, &out, w, h, 4, px.data()); break;
+    }
+    return ok && SDL_SaveFile(path.c_str(), out.data(), out.size());
 }
+
+bool Canvas::savePNG(const std::string& path) { return saveImage(path, 0, 92, false); }
 
 template <class T> static void putv(std::vector<uint8_t>& o, T v) { o.insert(o.end(), (uint8_t*)&v, (uint8_t*)&v + sizeof v); }
 
