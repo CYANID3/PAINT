@@ -616,7 +616,7 @@ template <class T> static void putv(std::vector<uint8_t>& o, T v) { o.insert(o.e
 
 bool Canvas::saveProject(const std::string& path) {
     std::vector<uint8_t> o;
-    const char magic[8] = {'S', 'H', 'T', 'R', 'I', 'H', '1', 0};
+    const char magic[8] = {'S', 'K', 'E', 'T', 'C', 'H', '1', 0};
     o.insert(o.end(), magic, magic + 8);
     putv<int32_t>(o, w); putv<int32_t>(o, h); putv<int32_t>(o, (int32_t)layers.size()); putv<int32_t>(o, ai);
     stbi_write_png_compression_level = 4;
@@ -644,7 +644,7 @@ bool Canvas::loadProject(const std::string& path) {
     bool ok = true;
     auto get = [&](void* dst, size_t sz) { if (p + sz > n) { ok = false; return; } std::memcpy(dst, data + p, sz); p += sz; };
     char magic[8]; get(magic, 8);
-    if (!ok || std::memcmp(magic, "SHTRIH1", 8) != 0) { SDL_free(data); return false; }
+    if (!ok || (std::memcmp(magic, "SKETCH1", 8) != 0 && std::memcmp(magic, "SHTRIH1", 8) != 0)) { SDL_free(data); return false; }
     int32_t W, H, N, A; get(&W, 4); get(&H, 4); get(&N, 4); get(&A, 4);
     if (!ok || W < 1 || H < 1 || W > maxTex || H > maxTex || N < 1 || N > 1000) { SDL_free(data); return false; }
     newDoc(W, H);
