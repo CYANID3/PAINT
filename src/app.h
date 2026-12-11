@@ -90,7 +90,10 @@ struct App {
     std::vector<std::string> recentFiles;
     std::vector<std::string> panelOrder;          // порядок разделов боковой панели
     std::map<std::string, bool> panelCollapsed;
-    bool showStart = true, showRadialSetup = false, showExport = false;
+    bool showStart = true, showRadialSetup = false, showExport = false, showSettings = false;
+    int settingsTab = -1;       // какую вкладку открыть (-1 — не менять)
+    float uiScale = 1.f;        // масштаб интерфейса
+    bool showStartup = true;    // показывать стартовое окно при запуске
     int exportFmt = 0, jpgQ = 92;
     bool exportBg = false;
     std::string mouseRight = "radial", mouseMiddle = "hand", penBtn1 = "radial", penBtn2 = "hand";   // залить прозрачное белым (для PNG/TGA/PSD)

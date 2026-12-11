@@ -57,6 +57,7 @@ static const std::vector<Action> ACTS = {
     {"saveAs", "Сохранить как", "Ctrl+Shift+S", false, false, "Сохранить как"},
     {"export", "Экспорт", "Ctrl+Shift+E"},
     {"import", "Импорт картинки слоем", "Ctrl+Shift+I", false, false, "Картинка"},
+    {"settings", "Настройки", "Ctrl+,", false, false, "Настройки"},
     {"keys", "Горячие клавиши", "F1", false, false, "Клавиши"},
     {"radialSetup", "Настроить радиальное меню", "F2", false, false, "Меню ПКМ"},
     {"p1", "Кисть №1", "1"}, {"p2", "Кисть №2", "2"}, {"p3", "Кисть №3", "3"},
@@ -106,7 +107,7 @@ void flipView() {
     pinAt(px, py, cx, cy);
 }
 void fitView() {
-    float sc = SDL_GetWindowDisplayScale(app.win);
+    float sc = SDL_GetWindowDisplayScale(app.win) * app.uiScale;
     bool wide = app.winW > 760 * sc && !app.zen;
     float l = wide ? 70 * sc : 0, r = wide ? app.winW - 306 * sc : (float)app.winW;
     float top = app.titleH, hh = app.winH - top;
@@ -505,9 +506,10 @@ void runAction(const std::string& id) {
     else if (id == "saveAs") saveProject(true);
     else if (id == "export") app.showExport = true;
     else if (id == "colorWheel") openWheel(app.hx, app.hy, true);
-    else if (id == "radialSetup") app.showRadialSetup = !app.showRadialSetup;
+    else if (id == "radialSetup") { app.showSettings = true; app.settingsTab = 3; }
     else if (id == "import") openFileDialog(1);
-    else if (id == "keys") app.showKeys = !app.showKeys;
+    else if (id == "keys") { app.showSettings = true; app.settingsTab = 2; }
+    else if (id == "settings") app.showSettings = !app.showSettings;
     else if (id.size() == 2 && id[0] == 'p') selectBrush(id[1] - '1');
 }
 
@@ -755,19 +757,21 @@ int main(int argc, char** argv) {
     ImFont* body = loadFont({"C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                              "/usr/share/fonts/TTF/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"}, 15.f);
     if (!body) io.Fonts->AddFontDefault();
-    setupStyle(scale);
+    setupStyle(scale * app.uiScale);
     ImGui_ImplSDL3_InitForOpenGL(app.win, gl);
     ImGui_ImplOpenGL3_Init("#version 330 core");
 
     if (!app.cv.init()) SDL_Log("Шейдеры не собрались");
     app.cv.newDoc(app.newW, app.newH);
     SDL_GetWindowSize(app.win, &app.winW, &app.winH);
-    app.titleH = 36 * scale;
+    app.titleH = 36 * scale * app.uiScale;
+    app.showStart = app.showStartup;
     if (argc > 1) openPath(argv[1]);
     if (getenv("MOLBERT_SELFTEST")) app.showStart = false;
     fitView();
 
     bool vs = app.vsync, dark = app.dark;
+    float uis = app.uiScale;
     int busy = 4;
     const char* selftest = getenv("MOLBERT_SELFTEST");   // путь к PNG-снимку: проверка без участия человека
     int frame = 0;
@@ -845,7 +849,10 @@ int main(int argc, char** argv) {
         processDialogs();
         if (app.wantQuit) break;
         if (vs != app.vsync) { vs = app.vsync; SDL_GL_SetSwapInterval(vs ? 1 : 0); }
-        if (dark != app.dark) { dark = app.dark; setupStyle(scale); }
+        if (dark != app.dark || uis != app.uiScale) {
+            dark = app.dark; uis = app.uiScale;
+            setupStyle(scale * app.uiScale); app.titleH = 36 * scale * app.uiScale;
+        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
@@ -900,8 +907,10 @@ int main(int argc, char** argv) {
                 if (ui == "radial") { openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 2; }
                 if (ui == "wheel") openWheel(app.winW * .45f, app.winH * .5f, true);
                 if (ui == "export") app.showExport = true;
-                if (ui == "keys") app.showKeys = true;
-                if (ui == "radialSetup") app.showRadialSetup = true;
+                if (ui == "keys") { app.showSettings = true; app.settingsTab = 2; }
+                if (ui == "radialSetup") { app.showSettings = true; app.settingsTab = 3; }
+                if (ui == "settings") { app.showSettings = true; app.settingsTab = 0; }
+                if (ui == "penmouse") { app.showSettings = true; app.settingsTab = 1; }
                 if (ui == "file") app.showFile = true;
                 if (ui == "confirm") app.confirmAction = "quit";
                 if (ui == "radialAll") {   // все действия сразу — проверить значки

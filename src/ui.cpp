@@ -45,6 +45,10 @@ void setupStyle(float scale) {
     c[ImGuiCol_TextSelectedBg] = ImVec4(1, .35f, .21f, .3f);
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(.04f, .04f, .05f, .38f);
     c[ImGuiCol_NavCursor] = V(P.ac);
+    c[ImGuiCol_Tab] = V(P.hv); c[ImGuiCol_TabHovered] = V(P.ln); c[ImGuiCol_TabSelected] = V(P.pn);
+    c[ImGuiCol_TabSelectedOverline] = V(P.ac); c[ImGuiCol_TabDimmed] = V(P.hv); c[ImGuiCol_TabDimmedSelected] = V(P.pn);
+    c[ImGuiCol_TabDimmedSelectedOverline] = V(P.edge);
+    st.TabBarOverlineSize = 2; st.TabBarBorderSize = 1; st.TabBorderSize = 1;
     st.ScaleAllSizes(scale);
     st.FontScaleDpi = scale;
     ImGui::GetStyle() = st;
@@ -53,7 +57,7 @@ void setupStyle(float scale) {
 // ---------------------------------------------------------------- иконки (сетка 24×24, как в SVG)
 enum Icon { I_BRUSH, I_ERASER, I_PICK, I_HAND, I_UNDO, I_REDO, I_FILE, I_KEYS, I_PLUS, I_COPY, I_MERGE, I_UP, I_DOWN, I_TRASH,
             I_EYE, I_EYEOFF, I_SUN, I_RADIAL, I_PALETTE, I_EXPORT, I_SWAP, I_FIT, I_FLIP, I_ROTATE, I_ZOOMIN, I_ZOOMOUT, I_ZOOM,
-            I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_NONE };
+            I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_SETTINGS, I_NONE };
 
 static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
     float k = size / 24.f, t = std::max(1.f, 1.8f * k);
@@ -65,19 +69,29 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
     };
     auto arc = [&](float cx, float cy, float r, float a0, float a1) { dl->PathArcTo(p(cx, cy), r * k, a0, a1, 12); };
     switch (id) {
-    case I_BRUSH:
-        L(9.5f, 14.5f, 18.5f, 5.5f);
-        dl->AddCircleFilled(p(6.5f, 17.5f), 2.6f * k, col);
-        dl->AddLine(p(5, 20), p(7, 20), col, t);
+    case I_BRUSH:   // кисть: ручка и мазок (по мотивам Lucide)
+        dl->PathLineTo(p(9.06f, 11.9f)); dl->PathLineTo(p(17.13f, 3.84f));
+        arc(19.15f, 5.85f, 2.85f, PI * 1.25f, PI * 2.25f);
+        dl->PathLineTo(p(13.1f, 15.95f)); dl->PathStroke(col, 0, t);
+        dl->PathLineTo(p(7.07f, 14.94f));
+        dl->PathBezierCubicCurveTo(p(5.41f, 14.94f), p(4.07f, 16.29f), p(4.07f, 17.96f));
+        dl->PathBezierCubicCurveTo(p(4.07f, 19.29f), p(1.57f, 19.48f), p(2.07f, 19.98f));
+        dl->PathBezierCubicCurveTo(p(3.15f, 21.08f), p(4.56f, 22), p(6.07f, 22));
+        dl->PathBezierCubicCurveTo(p(8.27f, 22), p(10.07f, 20.2f), p(10.07f, 17.96f));
+        dl->PathBezierCubicCurveTo(p(10.07f, 16.3f), p(8.73f, 14.94f), p(7.07f, 14.94f));
+        dl->PathStroke(col, ImDrawFlags_Closed, t);
         break;
     case I_ERASER:
-        poly({{5.5f, 14.5f}, {12.5f, 7.5f}, {17.5f, 12.5f}, {10.5f, 19.5f}}, true);
-        L(9, 11, 14, 16); L(12, 20, 20, 20);
+        poly({{7, 21}, {3, 17}, {2.8f, 13.4f}, {12.4f, 3.8f}, {15.6f, 3.8f}, {21.2f, 9.4f}, {21.2f, 12.6f}, {13, 21}}, false);
+        L(22, 21, 7, 21); L(5, 11, 14, 20);
         break;
-    case I_PICK:
-        L(5, 19, 14.5f, 9.5f);
-        dl->AddLine(p(13, 7), p(17, 11), col, 3.2f * k);
-        dl->AddCircleFilled(p(17.5f, 6.5f), 2.4f * k, col);
+    case I_PICK:   // пипетка
+        poly({{2, 22}, {3, 21}, {6, 21}, {15, 12}}, false);
+        poly({{3, 21}, {3, 18}, {12, 9}}, false);
+        dl->PathLineTo(p(15, 6)); dl->PathLineTo(p(18.4f, 2.6f));
+        arc(19.9f, 4.1f, 2.1f, PI * 1.25f, PI * 2.25f);
+        dl->PathLineTo(p(18, 9)); dl->PathStroke(col, 0, t);
+        L(11, 7, 17, 13);
         break;
     case I_HAND:   // ладонь: четыре пальца и большой палец (по мотивам Lucide, ISC)
         dl->PathLineTo(p(6, 14)); dl->PathLineTo(p(6, 6)); arc(8, 6, 2, PI, 2 * PI); dl->PathLineTo(p(10, 10.5f)); dl->PathStroke(col, 0, t);
@@ -107,8 +121,8 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         L(12, 3, 12, 14); poly({{8, 7}, {12, 3}, {16, 7}}, false);
         break;
     case I_KEYS:
-        dl->AddRect(p(3, 6), p(21, 18), col, 2.5f * k, 0, t);
-        for (float x : {7.f, 11.f, 15.f, 17.5f}) dl->AddCircleFilled(p(x, 10), 1.f * k, col);
+        dl->AddRect(p(3, 6), p(21, 18), col, 2 * k, 0, t);
+        for (float x : {7.f, 11.f, 15.f, 17.5f}) dl->AddCircleFilled(p(x, 10), t * .75f, col);
         L(7, 14, 17, 14);
         break;
     case I_RADIAL:
@@ -116,14 +130,14 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         dl->AddCircle(p(12, 12), 3 * k, col, 12, t);
         for (int i = 0; i < 4; ++i) { float a = i * PI / 2 + PI / 4; L(12 + std::cos(a) * 3, 12 + std::sin(a) * 3, 12 + std::cos(a) * 9, 12 + std::sin(a) * 9); }
         break;
-    case I_PALETTE:
-        for (int i = 0; i < 6; ++i) {
-            float a0 = i * PI / 3, a1 = a0 + PI / 3;
-            float r, g, b; ImGui::ColorConvertHSVtoRGB(i / 6.f, .75f, .95f, r, g, b);
-            ImU32 cc = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 1));
-            dl->PathLineTo(p(12, 12)); dl->PathArcTo(p(12, 12), 9 * k, a0, a1, 6); dl->PathFillConvex(cc);
-        }
-        dl->AddCircle(p(12, 12), 9 * k, col, 24, t * .8f);
+    case I_PALETTE:   // палитра художника
+        arc(12, 12, 10, PI * .5f, PI * 2);
+        dl->PathBezierCubicCurveTo(p(22, 14.2f), p(19.8f, 16), p(17, 16));
+        dl->PathLineTo(p(14.8f, 16));
+        dl->PathBezierCubicCurveTo(p(13.4f, 16), p(12.6f, 17.6f), p(13.4f, 18.8f));
+        dl->PathBezierCubicCurveTo(p(14.2f, 20), p(13.4f, 22), p(12, 22));
+        dl->PathStroke(col, ImDrawFlags_Closed, t);
+        for (auto q : {ImVec2(13.5f, 6.5f), ImVec2(17.5f, 10.5f), ImVec2(8.5f, 7.5f), ImVec2(6.5f, 12.5f)}) dl->AddCircleFilled(p(q.x, q.y), t * .75f, col);
         break;
     case I_SWAP:
         poly({{5, 9}, {9, 5}, {13, 9}}, false); L(9, 5, 9, 16);
@@ -156,8 +170,8 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         poly({{20, 15}, {20, 20}, {15, 20}}, false); poly({{9, 20}, {4, 20}, {4, 15}}, false);
         break;
     case I_FLIP:
-        for (float y = 3; y < 21; y += 4) L(12, y, 12, y + 2);
-        poly({{9, 6}, {3, 18}, {9, 18}}, true); poly({{15, 6}, {21, 18}, {15, 18}}, true);
+        poly({{3, 7}, {8, 12}, {3, 17}}, true); poly({{21, 7}, {16, 12}, {21, 17}}, true);
+        for (float y : {2.f, 8.f, 14.f, 20.f}) L(12, y, 12, y + 2);
         break;
     case I_ROTATE:   // по мотивам Lucide rotate-cw: дуга и стрелка в конце
         dl->PathArcTo(p(12, 12), 8 * k, 0, PI * 1.5f, 24);
@@ -187,13 +201,21 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
         poly({{3, 17}, {9, 12}, {13, 15}, {16, 13}, {21, 17}}, false);
         break;
     case I_SIZE: dl->AddCircle(p(6.5f, 12), 2.5f * k, col, 12, t); dl->AddCircle(p(15.5f, 12), 5.5f * k, col, 20, t); break;
-    case I_OPACITY:
-        dl->AddCircle(p(12, 12), 8 * k, col, 24, t);
-        dl->PathArcTo(p(12, 12), 8 * k, -PI / 2, PI / 2, 16); dl->PathFillConvex(col);
+    case I_OPACITY:   // капля
+        arc(12, 15, 7, 0, PI);
+        dl->PathBezierCubicCurveTo(p(5, 13), p(6, 11.1f), p(8, 9.5f));
+        dl->PathBezierCubicCurveTo(p(10, 7.9f), p(11.5f, 5.5f), p(12, 3));
+        dl->PathBezierCubicCurveTo(p(12.5f, 5.5f), p(14, 7.9f), p(16, 9.5f));
+        dl->PathBezierCubicCurveTo(p(18, 11.1f), p(19, 13), p(19, 15));
+        dl->PathStroke(col, ImDrawFlags_Closed, t);
         break;
     case I_NEW:
         dl->AddRect(p(5, 3), p(19, 21), col, 2.5f * k, 0, t);
         L(12, 8, 12, 16); L(8, 12, 16, 12);
+        break;
+    case I_SETTINGS:   // ползунки
+        L(21, 4, 14, 4); L(10, 4, 3, 4); L(21, 12, 12, 12); L(8, 12, 3, 12); L(21, 20, 16, 20); L(12, 20, 3, 20);
+        L(14, 2, 14, 6); L(8, 10, 8, 14); L(16, 18, 16, 22);
         break;
     case I_NONE: break;
     }
@@ -229,6 +251,7 @@ static Icon itemIcon(const std::string& id) {
     if (id == "lMerge") return I_MERGE;
     if (id == "lClear") return I_TRASH;
     if (id == "keys") return I_KEYS;
+    if (id == "settings") return I_SETTINGS;
     if (id == "radialSetup") return I_RADIAL;
     if (id == "export") return I_EXPORT;
     return I_RADIAL;
@@ -413,9 +436,7 @@ static void toolbar() {
     sep();
     if (iconButton("file", I_FILE, app.showFile, "Файл: новый, открыть, сохранить")) app.showFile = !app.showFile;
     if (iconButton("export", I_EXPORT, app.showExport, withKey("Экспорт в PNG, JPEG, PSD…", "export"))) app.showExport = !app.showExport;
-    if (iconButton("keys", I_KEYS, app.showKeys, withKey("Горячие клавиши, мышь и перо", "keys"))) app.showKeys = !app.showKeys;
-    if (iconButton("radial", I_RADIAL, app.showRadialSetup, withKey("Радиальное меню (правая кнопка мыши)", "radialSetup"))) app.showRadialSetup = !app.showRadialSetup;
-    if (iconButton("theme", I_SUN, false, app.dark ? "Светлая тема" : "Тёмная тема")) app.dark = !app.dark;
+    if (iconButton("settings", I_SETTINGS, app.showSettings, withKey("Настройки: тема, перо, мышь, клавиши, радиальное меню", "settings"))) app.showSettings = !app.showSettings;
     ImGui::End();
     ImGui::PopStyleVar(2);
 }
@@ -597,7 +618,6 @@ static void penSection() {
     float pv = app.penIn ? std::pow(std::clamp(app.penP, 0.f, 1.f), app.curve) : 0.f;
     dl->AddRectFilled(a, ImVec2(a.x + w * pv, a.y + 6 * S), P.ac, 3 * S);
     ImGui::Dummy(ImVec2(w, 10 * S));
-    toggle("Синхронизация кадров (VSync)", &app.vsync, "Включено — без разрывов картинки.\nВыключите, если линия заметно отстаёт от пера.");
 }
 
 static int renameId = -1;
@@ -794,20 +814,9 @@ static void mouseCombo(const char* label, std::string* v, const char* help) {
     ImGui::PopID();
 }
 
-static void keysWindow() {
-    if (!app.showKeys) return;
-    ImGui::SetNextWindowSize(ImVec2(560 * S, std::min(700 * S, app.winH - app.titleH - 60 * S)), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * S, 14 * S));
-    if (ImGui::Begin("Клавиши, мышь и перо", &app.showKeys, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::TextDisabled("Мышь и перо");
-        mouseCombo("Правая кнопка мыши", &app.mouseRight, "Что делает правая кнопка, пока зажата");
-        mouseCombo("Средняя кнопка мыши", &app.mouseMiddle, "Что делает средняя кнопка (колесо), пока зажата");
-        mouseCombo("Нижняя кнопка пера", &app.penBtn1, "Кнопка на корпусе пера. Работает и без касания планшета.\nЕсли не срабатывает — в драйвере планшета назначьте ей «Windows Ink» или «правая кнопка».");
-        mouseCombo("Верхняя кнопка пера", &app.penBtn2, "Вторая кнопка на корпусе пера");
-        ImGui::Dummy(ImVec2(0, 6 * S));
+static void keysTab() {
         ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
-        ImGui::TextWrapped("Клавиатура: нажмите на сочетание и введите новое. Esc — отмена, Backspace — убрать. "
+        ImGui::TextWrapped("Нажмите на сочетание и введите новое. Esc — отмена, Backspace — убрать. "
                            "Раскладка не важна. Для «зажать и вести» можно назначить одни модификаторы.");
         ImGui::PopStyleColor();
         static char filter[64] = "";
@@ -842,10 +851,6 @@ static void keysWindow() {
             saveSettings();
         }
     }
-    ImGui::End();
-    ImGui::PopStyleVar();
-    if (!app.showKeys) app.capture.clear();
-}
 
 static std::string shortPath(const std::string& p) {
     auto s = p.find_last_of("/\\");
@@ -977,9 +982,7 @@ static void exportWindow() {
     ImGui::End();
 }
 
-static void radialSetupWindow() {
-    if (!app.showRadialSetup) return;
-    if (!beginDialog("Радиальное меню", &app.showRadialSetup, 440)) { ImGui::End(); return; }
+static void radialTab() {
     ImGui::TextWrapped("Зажмите правую кнопку мыши (или кнопку на пере), наведите на пункт и отпустите.");
     ImGui::TextDisabled("Пункты идут по часовой стрелке, первый — сверху.");
     auto choices = radialChoices();
@@ -1014,7 +1017,77 @@ static void radialSetupWindow() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("По умолчанию")) { items = defaultRadial(); saveSettings(); }
+}
+
+
+static void penMouseTab() {
+    ImGui::TextDisabled("Перо");
+    penSection();
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::TextDisabled("Кнопки мыши и пера");
+    mouseCombo("Правая кнопка мыши", &app.mouseRight, "Что делает правая кнопка, пока зажата");
+    mouseCombo("Средняя кнопка мыши", &app.mouseMiddle, "Что делает средняя кнопка (колесо), пока зажата");
+    mouseCombo("Нижняя кнопка пера", &app.penBtn1, "Кнопка на корпусе пера. Работает и без касания планшета.\nЕсли не срабатывает — в драйвере планшета назначьте ей «Windows Ink» или «правая кнопка».");
+    mouseCombo("Верхняя кнопка пера", &app.penBtn2, "Вторая кнопка на корпусе пера");
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
+    ImGui::TextWrapped("Нажим не работает? Включите «Windows Ink» в утилите драйвера планшета и перезапустите программу.");
+    ImGui::PopStyleColor();
+}
+
+static void generalTab() {
+    ImGui::TextDisabled("Внешний вид");
+    bool light = !app.dark;
+    if (ImGui::RadioButton("Светлая тема", light)) app.dark = false;
+    ImGui::SameLine(0, 20 * S);
+    if (ImGui::RadioButton("Тёмная тема", !light)) app.dark = true;
+    static float pending = -1;
+    if (pending < 0) pending = app.uiScale;
+    slider("Масштаб интерфейса", &pending, .75f, 1.75f, "%.0f%%", pending * 100, "Размер панелей, кнопок и текста. Применяется, когда отпустите ползунок.");
+    if (!ImGui::IsItemActive() && std::fabs(pending - app.uiScale) > .001f) { app.uiScale = std::round(pending * 20) / 20; pending = app.uiScale; saveSettings(); }
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::TextDisabled("Работа");
+    toggle("Стартовое окно при запуске", &app.showStartup, "Показывать окно «Новый холст / Открыть» при запуске программы");
+    toggle("Синхронизация кадров (VSync)", &app.vsync, "Включено — без разрывов картинки.\nВыключите, если линия заметно отстаёт от пера.");
+    ImGui::TextUnformatted("Размер нового холста");
+    tip("Размер по умолчанию в окне «Новый холст»");
+    ImGui::SetNextItemWidth(100 * S); ImGui::InputInt("##dw", &app.newW, 0); ImGui::SameLine(); ImGui::TextUnformatted("×"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(100 * S); ImGui::InputInt("##dh", &app.newH, 0);
+    app.newW = std::clamp(app.newW, 16, app.cv.maxTex); app.newH = std::clamp(app.newH, 16, app.cv.maxTex);
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::TextDisabled("Сброс");
+    if (ImGui::Button("Кисти по умолчанию")) { app.brushes = defaultBrushes(); app.cur = 0; app.prev = 0; saveSettings(); showToast("Кисти сброшены"); }
+    tip("Вернуть стандартный набор кистей. Ваши кисти будут удалены.");
+    ImGui::SameLine();
+    if (ImGui::Button("Порядок панели")) { app.panelOrder = {"layers", "color", "brush", "pen"}; app.panelCollapsed.clear(); saveSettings(); }
+    tip("Вернуть исходный порядок разделов боковой панели и развернуть их");
+}
+
+static void settingsWindow() {
+    if (!app.showSettings) { app.capture.clear(); return; }
+    ImGui::SetNextWindowSize(ImVec2(600 * S, std::min(680 * S, app.winH - app.titleH - 60 * S)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * S, 14 * S));
+    if (ImGui::Begin("Настройки", &app.showSettings, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+        if (ImGui::BeginTabBar("tabs")) {
+            const char* names[4] = {"Общие", "Перо и мышь", "Клавиши", "Радиальное меню"};
+            void (*fns[4])() = {generalTab, penMouseTab, keysTab, radialTab};
+            for (int i = 0; i < 4; ++i) {
+                ImGuiTabItemFlags fl = app.settingsTab == i ? ImGuiTabItemFlags_SetSelected : 0;
+                if (ImGui::BeginTabItem(names[i], nullptr, fl)) {
+                    ImGui::Dummy(ImVec2(0, 4 * S));
+                    if (i == 2) fns[i]();
+                    else { ImGui::BeginChild("c", ImVec2(0, 0)); fns[i](); ImGui::EndChild(); }
+                    ImGui::EndTabItem();
+                }
+            }
+            app.settingsTab = -1;
+            ImGui::EndTabBar();
+        }
+    }
     ImGui::End();
+    ImGui::PopStyleVar();
+    if (!app.showSettings) { app.capture.clear(); saveSettings(); }
 }
 
 // ---------------------------------------------------------------- радиальное меню
@@ -1269,8 +1342,7 @@ void drawUI() {
     fileWindow(true);
     fileWindow(false);
     exportWindow();
-    keysWindow();
-    radialSetupWindow();
+    settingsWindow();
     confirmWindow();
     overlays();
 }
