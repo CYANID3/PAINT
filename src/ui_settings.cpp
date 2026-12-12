@@ -165,6 +165,13 @@ static void generalPage() {
     row("Синхронизация кадров (VSync)", "Без разрывов картинки. Выключите, если линия отстаёт от пера.", 36 * S);
     switchCtl("vsync", &app.vsync);
     rowEnd();
+    row("Закрывать меню", "Меню «Вид», «Изображение», палитры: сразу после выбора пункта или только щелчком мимо меню — удобно переключить несколько пунктов подряд.", 250 * S);
+    {
+        static const char* mm[2] = {"После выбора", "Щелчком мимо"};
+        int m = app.menuStay ? 1 : 0;
+        if (segmented("menuclose", mm, 2, &m, 250 * S)) { app.menuStay = m == 1; saveSettings(); }
+    }
+    rowEnd();
     row("Автосохранение", "Копия на случай сбоя. После вылета программа предложит восстановить рисунок.", 220 * S);
     {
         float m = (float)app.autosaveMin;
@@ -428,6 +435,21 @@ static void keysPage() {
     ImGui::InputTextWithHint("##flt", "Поиск по действию или клавише…", filter, sizeof filter);
     ImGui::PopStyleVar();
     std::string fl = filter;
+    // Щелчок по строке — сразу записать новую клавишу для этого действия (тип нажатия сохраняется).
+    // Правая кнопка — открыть строку в редакторе сверху (сменить тип или действие).
+    static std::string rowTarget, rowFrom, stash;
+    static int rowType = 0;
+    if (!rowTarget.empty() && app.capture != "#row") {   // запись закончилась
+        std::string k = app.editKey;
+        app.editKey = stash;
+        if (!k.empty()) {
+            std::string full = k + (rowType == 1 ? kDblS : rowType == 2 ? kHoldS : "");
+            if (full != rowFrom) { assignBind(rowTarget, ""); assignBind(rowTarget, full); }
+            showToast(full + " — " + targetLabel(rowTarget));
+        }
+        rowTarget.clear(); rowFrom.clear();
+    }
+    bool toEditor = false;
     cardBegin("list");
     int shown = 0;
     for (auto& r : rows) {
@@ -442,14 +464,32 @@ static void keysPage() {
         float hv = anim(ImGui::GetItemID(), hov ? 1.f : 0.f, 26);
         if (hv > 0) dl->AddRectFilled(a, ImVec2(a.x + fw, a.y + h), withA(P.fill, hv), 7 * S);
         dl->AddText(ImVec2(a.x + 8 * S, a.y + (h - ImGui::GetFontSize()) / 2), P.ink, r.label.c_str());
-        float cw = keyChip(dl, a, r.combo, true);
-        keyChip(dl, ImVec2(a.x + fw - 40 * S - cw, a.y + 4 * S), r.combo);
-        if (hov) tip("Щёлкните, чтобы изменить");
-        if (click) {   // загрузить в редактор
+        bool rec = app.capture == "#row" && rowTarget == r.target && rowFrom == r.combo;
+        if (rec) {   // ждём клавишу — подсказка вместо значка
+            const char* w = app.capturePend.empty() ? "Нажмите клавишу…  Esc — отмена" : app.capturePend.c_str();
+            ImVec2 ts = ImGui::CalcTextSize(w);
+            ImVec2 c0(a.x + fw - 40 * S - ts.x - 16 * S, a.y + 4 * S), c1(a.x + fw - 40 * S, a.y + h - 4 * S);
+            dl->AddRectFilled(c0, c1, withA(P.ac, .16f), 6 * S);
+            dl->AddRect(c0, c1, P.ac, 6 * S, 0, 1.5f * S);
+            dl->AddText(ImVec2(c0.x + 8 * S, a.y + (h - ts.y) / 2), P.ac, w);
+            app.uiAnimating = true;
+        } else {
+            float cw = keyChip(dl, a, r.combo, true);
+            keyChip(dl, ImVec2(a.x + fw - 40 * S - cw, a.y + 4 * S), r.combo);
+        }
+        if (hov && !rec) tip("Щёлкните и нажмите новую клавишу.\nПравая кнопка — открыть в редакторе сверху (тип нажатия, действие).");
+        if (click && !rec) {   // записать новую клавишу прямо здесь
+            std::string base;
+            splitCombo(r.combo, base, rowType);
+            rowTarget = r.target; rowFrom = r.combo;
+            stash = app.editKey; app.editKey.clear();
+            app.capture = "#row"; app.capturePend.clear();
+        }
+        if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {   // загрузить в редактор
             std::string base; int type;
             splitCombo(r.combo, base, type);
             app.editKey = base; edType = type; edTarget = r.target; edFrom = r.combo;
-            ImGui::SetScrollY(0);
+            toEditor = true;
         }
         ImGui::SameLine(0, 0);
         ImVec2 xb = ImGui::GetCursorScreenPos();
@@ -461,6 +501,7 @@ static void keysPage() {
     }
     if (!shown) hint(fl.empty() ? "Пока ничего не назначено." : "Ничего не найдено.");
     cardEnd();
+    if (toEditor) ImGui::SetScrollY(0);   // прокрутка страницы, а не карточки — редактор окажется на виду
     ImGui::Dummy(ImVec2(0, 4 * S));
     if (pushButton("Вернуть все клавиши по умолчанию", 0)) {
         for (auto& a : actions()) app.binds[a.id] = a.def;
@@ -576,7 +617,7 @@ void settingsWindow() {
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
         ImGui::TextUnformatted("Настройки");
         ImGui::PopFont();
-        struct Pg { const char* n; Icon ic; } pages[4] = {{"Общие", I_SETTINGS}, {"Перо и мышь", I_BRUSH}, {"Клавиши", I_KEYS}, {"Круговые меню", I_RADIAL}};
+        struct Pg { const char* n; Icon ic; } pages[4] = {{"Общие", I_SETTINGS}, {"Перо и мышь", I_PEN}, {"Клавиши", I_KEYS}, {"Круговые меню", I_RADIAL}};
         float y = head + 8 * S;
         for (int i = 0; i < 4; ++i) {
             ImGui::SetCursorPos(ImVec2(10 * S, y));

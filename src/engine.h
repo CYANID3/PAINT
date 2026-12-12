@@ -241,7 +241,7 @@ struct Canvas {
     // вывод
     void update();  // композит, если что-то изменилось
     GLuint compTex() const { return comp.tex; }
-    void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray);
+    void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray, GLuint fbo = 0);   // fbo — свой буфер (окно навигатора)
     bool pick(float x, float y, float rgb[3]);
     long fill(float x, float y, const float rgb[3], float tol, int all, int grow, float opacity);
     GLuint thumb(const Layer& L) const { return L.thumb.tex; }

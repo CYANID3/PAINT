@@ -1173,8 +1173,8 @@ std::vector<uint8_t> Canvas::smallRGBA(int maxSide, int& ow, int& oh) {
     return px;
 }
 
-void Canvas::drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray) {
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+void Canvas::drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray, GLuint fbo) {
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glViewport(0, 0, fbw, fbh);
     glDisable(GL_SCISSOR_TEST);
     glEnable(GL_BLEND);

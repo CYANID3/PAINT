@@ -39,7 +39,7 @@ struct Place {
     GLuint tex = 0;
     float cx = 0, cy = 0, sc = 1;   // центр в координатах холста и масштаб
     float rot = 0;                  // поворот, радианы
-    bool flip = false;
+    bool flip = false, flipV = false;   // отражение слева-направо и сверху-вниз
     std::string name;
     int kind = 0;                   // 0 вставка новым слоем, 1 трансформация слоя
     int layerId = 0;
@@ -189,6 +189,7 @@ struct App {
     bool navOpen = false;                         // было открыто — откроется при запуске
     std::string testPop;                          // самопроверка: какое меню открыть (pal, newbrush, brushctx)
     bool testViewMenu = false;                    // самопроверка: открыть меню «Вид»
+    bool menuStay = false;                        // меню закрываются только щелчком мимо (иначе — сразу после выбора)
     bool pxPerfect = true, pxGrid = true, crispZoom = true;   // пиксель-арт: углы без «двойных» пикселей, сетка с 600%, чёткий масштаб
     int symRays = 6;                              // лучей в радиальной симметрии
     bool symKaleido = true;                       // калейдоскоп: лучи с отражением

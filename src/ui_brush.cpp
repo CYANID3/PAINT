@@ -160,14 +160,17 @@ Icon brushKindIcon(const Brush& b) {
     if (b.pixel && !b.erase) return I_PIXEL;
     if (b.erase) return I_ERASER;
     if (b.kind == K_MIX) return I_OPACITY;
-    if (b.kind == K_PAINT) return I_PALETTE;
+    if (b.kind == K_PAINT) return b.mix > .6f ? I_OPACITY : I_PAINT;   // акварель — капля, масло и гуашь — кисть с краской
     if (b.kind == K_SMUDGE) return I_SMUDGE;
     if (b.kind == K_SELPEN) return I_SELBRUSH;
     if (b.kind == K_SELERASE) return I_SELECT;
     if (b.kind == K_BLUR) return I_BLUR;
     bool stamp = !b.tip.empty() && (b.single || b.sp >= .4f);   // штамп — это отдельные отпечатки, а не сплошная линия
     if (stamp) return b.keep ? I_IMAGE : I_STAR;
-    return b.size <= 8 ? I_PICKPEN : I_BRUSH;
+    if (b.hard < .15f && b.size >= 60) return I_AIRBRUSH;          // мягкий широкий — аэрограф
+    if (b.ratio < .3f) return b.op < .9f ? I_MARKER : I_FEATHER;    // скошенный: маркер или каллиграфическое перо
+    if (b.grain >= .5f && b.size <= 12) return I_PENCIL;            // мелкое зерно — карандаш
+    return b.size <= 16 ? I_PICKPEN : I_BRUSH;
 }
 
 bool g_showLibrary = false;   // окно библиотеки (рисуется в ui.cpp)
@@ -605,7 +608,7 @@ void brushStudio() {
         ImGui::TextDisabled("%s", b.name.c_str());
         ImGui::Dummy(ImVec2(0, 6 * S));
         static const char* secs[] = {"Основное", "Форма", "Нажим", "Скорость и линия", "Зерно бумаги", "Тип кисти"};
-        static const Icon sic[] = {I_BRUSH, I_ELLIPSE, I_PICKPEN, I_ROTATE, I_GRID, I_SETTINGS};
+        static const Icon sic[] = {I_BRUSH, I_ELLIPSE, I_PEN, I_GAUGE, I_NOISE, I_SETTINGS};
         for (int i = 0; i < 6; ++i) {
             ImGui::SetCursorPosX(8 * S);
             ImVec2 a = ImGui::GetCursorScreenPos();

@@ -400,7 +400,7 @@ static bool placeBegin(const uint8_t* img, int w, int h, const std::string& name
     placeCommit();
     Place& p = app.place;
     p.rgba.assign(img, img + size_t(w) * h * 4);
-    p.w = w; p.h = h; p.name = name; p.flip = false; p.drag = 0; p.rot = 0; p.kind = 0; p.layerId = 0; p.before.clear(); p.warp = 0; p.wp.clear();
+    p.w = w; p.h = h; p.name = name; p.flip = false; p.flipV = false; p.drag = 0; p.rot = 0; p.kind = 0; p.layerId = 0; p.before.clear(); p.warp = 0; p.wp.clear();
     Tex t = makeTex(w, h, false, p.rgba.data());
     glDeleteFramebuffers(1, &t.fbo);
     p.tex = t.tex;
@@ -660,6 +660,7 @@ static bool warpRaster(Rect& r, std::vector<uint8_t>& out) {
             hit[hi] = 1;
             float u = (l1 * au + l2 * bu + l3 * cu) * p.w, v = (l1 * av + l2 * bv + l3 * cv2) * p.h;
             if (p.flip) u = p.w - u;
+            if (p.flipV) v = p.h - v;
             u -= .5f; v -= .5f;
             int ux = (int)std::floor(u), vy = (int)std::floor(v);
             float fx = u - ux, fy = v - vy;
@@ -723,6 +724,7 @@ void placeCommit() {
             float lx = (dx * cr + dy * sr) / p.sc + p.w * .5f, ly = (-dx * sr + dy * cr) / p.sc + p.h * .5f;
             if (lx < 0 || ly < 0 || lx > p.w || ly > p.h) continue;
             if (p.flip) lx = p.w - lx;
+            if (p.flipV) ly = p.h - ly;
             float u = lx - .5f, v = ly - .5f;
             int ux = (int)std::floor(u), vy = (int)std::floor(v);
             float fx = u - ux, fy = v - vy;
@@ -1586,7 +1588,7 @@ static void onKey(const SDL_KeyboardEvent& e) {
         }
         if (!e.down) { if (!app.capturePend.empty() && g_cap.k.empty()) commitBind(app.capturePend); return; }
         if (e.repeat) return;
-        if (app.capture == "#editor") {   // редактор: записываем только клавишу, тип нажатия выбирают рядом
+        if (app.capture == "#editor" || app.capture == "#row") {   // редактор и строка списка: записываем только клавишу, тип нажатия — свой
             if (!e.down) { if (!app.capturePend.empty()) { app.editKey = app.capturePend; app.capture.clear(); app.capturePend.clear(); } return; }
             if (e.repeat) return;
             if (e.scancode == SDL_SCANCODE_ESCAPE) { app.capture.clear(); app.capturePend.clear(); return; }
@@ -2424,6 +2426,11 @@ int main(int argc, char** argv) {
             continue;
         }
         idleDrawn = quiet;
+        {   // курсор общий для всех окон: пока мышь над навигатором, главное окно его не трогает
+            ImGuiIO& mio = ImGui::GetIO();
+            if (navIsOpen() && SDL_GetMouseFocus() != app.win) mio.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+            else mio.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
+        }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
@@ -2785,9 +2792,7 @@ int main(int argc, char** argv) {
         if (selftest && frame == 8 && navIsOpen()) {   // самопроверка навигатора: его кадр рядом со снимком
             std::vector<uint8_t> np; int nw = 0, nh = 0;
             navFrame(&np, &nw, &nh);
-            stbi_flip_vertically_on_write(1);
-            stbi_write_png((std::string(selftest) + ".nav.png").c_str(), nw, nh, 4, np.data(), nw * 4);
-            stbi_flip_vertically_on_write(0);
+            stbi_write_png((std::string(selftest) + ".nav.png").c_str(), nw, nh, 4, np.data(), nw * 4);   // уже сверху вниз
         } else navFrame();
         updateTitle();
         busy--;

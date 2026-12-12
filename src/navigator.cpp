@@ -1,16 +1,24 @@
 // Навигатор — отдельное окно Windows: можно унести на второй монитор.
 // «Весь рисунок» — уменьшенная копия с рамкой того, что видно в главном окне (тянуть — перейти).
 // «Свой вид» — второй вид холста со своим масштабом и отражением, обновляется вживую.
-// Рисуется тем же контекстом OpenGL, что и главное окно (те же текстуры), со своим контекстом ImGui.
+// Кадр рисуется в главном контексте OpenGL в свой буфер, затем показывается в окне через SDL_Renderer:
+// у окна нет своего OpenGL — так надёжно на любых драйверах и мониторах с разным масштабом.
 #include "ui_common.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl3.h"
+#include <cstring>
 
 ImFont* loadUiFont(bool bold);   // main.cpp: шрифт интерфейса в текущий контекст ImGui
 
 namespace {
 struct Nav {
     SDL_Window* win = nullptr;
+    SDL_Renderer* ren = nullptr;
+    SDL_Texture* tex = nullptr;   // кадр для окна
+    Tex fb;                       // буфер кадра в главном контексте
+    std::vector<uint8_t> px, row;
+    SDL_GLContext gl = nullptr;   // контекст главного окна: после показа кадра возвращаемся к нему
+    double lastDraw = 0;
     ImGuiContext* ctx = nullptr;
     ImFont* bold = nullptr;
     int mode = 0;                 // 0 весь рисунок, 1 свой вид
@@ -76,9 +84,12 @@ void navClose(bool remember) {
     ImGui::DestroyContext(N.ctx);
     ImGui::SetCurrentContext(mainCtx);
     SDL_GLContext gl = SDL_GL_GetCurrentContext();
+    if (N.fb.tex) { glDeleteFramebuffers(1, &N.fb.fbo); glDeleteTextures(1, &N.fb.tex); N.fb = Tex{}; }
+    if (N.tex) SDL_DestroyTexture(N.tex);
+    if (N.ren) SDL_DestroyRenderer(N.ren);
     SDL_DestroyWindow(N.win);
     SDL_GL_MakeCurrent(app.win, gl);
-    N.win = nullptr; N.ctx = nullptr;
+    N.win = nullptr; N.ctx = nullptr; N.ren = nullptr; N.tex = nullptr;
     if (remember) app.navOpen = false;
     saveSettings();
 }
@@ -86,8 +97,14 @@ void navClose(bool remember) {
 void navOpen() {
     if (N.win) { SDL_RaiseWindow(N.win); return; }
     int w = app.navW > 120 ? app.navW : 420, h = app.navH > 120 ? app.navH : 320;
-    N.win = SDL_CreateWindow("Molbert — навигатор", w, h, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    SDL_GLContext gl0 = SDL_GL_GetCurrentContext();
+    N.win = SDL_CreateWindow("Molbert — навигатор", w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!N.win) { showToast("Не удалось открыть окно навигатора"); return; }
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");   // поверхность окна — без своего OpenGL
+    N.ren = SDL_CreateRenderer(N.win, "software");   // показ готового кадра: без своего OpenGL у окна
+    N.gl = gl0;
+    SDL_GL_MakeCurrent(app.win, gl0);
+    if (!N.ren) { SDL_DestroyWindow(N.win); N.win = nullptr; showToast("Не удалось открыть окно навигатора"); return; }
     {   // прошлое место — если тот монитор ещё подключён
         bool ok = false;
         int n = 0;
@@ -103,11 +120,12 @@ void navOpen() {
     ImGui::SetCurrentContext(N.ctx);
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;   // курсор общий для всех окон — ставим его сами, только над своим окном
     if (!loadUiFont(false)) ImGui::GetIO().Fonts->AddFontDefault();
     N.bold = loadUiFont(true);
     float sc = SDL_GetWindowDisplayScale(app.win);
     setupStyle((sc > 0 ? sc : 1) * app.uiScale);
-    ImGui_ImplSDL3_InitForOpenGL(N.win, gl);
+    ImGui_ImplSDL3_InitForOther(N.win);
     ImGui_ImplOpenGL3_Init("#version 330 core");
     ImGui::SetCurrentContext(mainCtx);
     SDL_GL_MakeCurrent(app.win, gl);
@@ -136,8 +154,11 @@ bool navEvent(const SDL_Event& e) {
 // Кадр навигатора (snap — снимок для самопроверки): холст тем же шейдером, что и в главном окне, поверх — рамка вида и кнопки.
 void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
     if (!N.win) return;
-    SDL_GLContext gl = SDL_GL_GetCurrentContext();
-    if (!SDL_GL_MakeCurrent(N.win, gl)) return;
+    double t = SDL_GetTicks() / 1000.0;
+    static const bool test = getenv("MOLBERT_SELFTEST") != nullptr;
+    if (!snap && !test && t - N.lastDraw < 1 / 40.0) return;   // до 40 кадров в секунду — главному окну не мешает
+    N.lastDraw = t;
+    if (N.gl && SDL_GL_GetCurrentContext() != N.gl) SDL_GL_MakeCurrent(app.win, N.gl);
     ImGuiContext* mainCtx = ImGui::GetCurrentContext();
     ImFont* mainBold = g_bold;
     ImGui::SetCurrentContext(N.ctx);
@@ -149,9 +170,22 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
     }
     SDL_GetWindowSize(N.win, &N.w, &N.h);
     int fbw, fbh; SDL_GetWindowSizeInPixels(N.win, &fbw, &fbh);
+    fbw = std::max(1, fbw); fbh = std::max(1, fbh);
     Canvas& cv = app.cv;
+    bool broken = false;
+    if (N.fb.fbo) {   // буфер мог пропасть (пересоздание холста) — тогда заводим заново
+        glBindFramebuffer(GL_FRAMEBUFFER, N.fb.fbo);
+        broken = glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE;
+    }
+    if (broken || N.fb.w != fbw || N.fb.h != fbh) {   // буфер и текстура окна — под размер окна в пикселях
+        if (N.fb.tex) { glDeleteFramebuffers(1, &N.fb.fbo); glDeleteTextures(1, &N.fb.tex); }
+        N.fb = makeTex(fbw, fbh, false);
+        if (N.tex) SDL_DestroyTexture(N.tex);
+        N.tex = SDL_CreateTexture(N.ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, fbw, fbh);
+        if (N.tex) SDL_SetTextureBlendMode(N.tex, SDL_BLENDMODE_NONE);   // кадр целиком, без смешивания с тем, что было в окне
+    }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, N.fb.fbo);
     glViewport(0, 0, fbw, fbh);
     glDisable(GL_SCISSOR_TEST);
     if (app.dark) glClearColor(.067f, .067f, .075f, 1); else glClearColor(.863f, .863f, .878f, 1);
@@ -160,7 +194,7 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
     float vx, vy, vz; bool vf; navView(vx, vy, vz, vf);
     float zx = vz * (vf ? -1 : 1), W = (float)N.w, H = (float)N.h;
     float m[9] = {2 * zx / W, 0, 2 * vx / W - 1, 0, -2 * vz / H, 1 - 2 * vy / H, 0, 0, 1};
-    cv.drawView(m, fbw, fbh, vz, app.dark, app.gray);
+    cv.drawView(m, fbw, fbh, vz, app.dark, app.gray, N.fb.fbo);
 
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
@@ -231,19 +265,39 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
     ImGui::End();
     ImGui::PopStyleVar(2);
     ImGui::Render();
+    glBindFramebuffer(GL_FRAMEBUFFER, N.fb.fbo);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-    if (snap) {   // самопроверка: кадр навигатора до показа
-        snap->resize(size_t(fbw) * fbh * 4);
-        glReadPixels(0, 0, fbw, fbh, GL_RGBA, GL_UNSIGNED_BYTE, snap->data());
-        *sw = fbw; *sh = fbh;
+    N.px.resize(size_t(fbw) * fbh * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, N.fb.fbo);
+    glReadPixels(0, 0, fbw, fbh, GL_RGBA, GL_UNSIGNED_BYTE, N.px.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    {   // строки снизу вверх → сверху вниз
+        size_t rs = size_t(fbw) * 4;
+        N.row.resize(rs);
+        for (int y = 0; y < fbh / 2; ++y) {
+            uint8_t* a = &N.px[size_t(y) * rs]; uint8_t* b = &N.px[size_t(fbh - 1 - y) * rs];
+            std::memcpy(N.row.data(), a, rs); std::memcpy(a, b, rs); std::memcpy(b, N.row.data(), rs);
+        }
     }
-    SDL_GL_SetSwapInterval(0);   // второе окно не ждёт обновления экрана — главное окно не замедляется
-    SDL_GL_SwapWindow(N.win);
-    SDL_GL_SetSwapInterval(app.vsync ? 1 : 0);
+    if (snap) { *snap = N.px; *sw = fbw; *sh = fbh; }
+    if (N.tex) {
+        SDL_UpdateTexture(N.tex, nullptr, N.px.data(), fbw * 4);
+        SDL_RenderTexture(N.ren, N.tex, nullptr, nullptr);
+        SDL_RenderPresent(N.ren);
+        if (N.gl) SDL_GL_MakeCurrent(app.win, N.gl);   // показ мог переключить контекст
+    }
+    {   // курсор — только пока мышь над окном навигатора (он общий для всех окон)
+        static SDL_Cursor* cur[3] = {nullptr, nullptr, nullptr};
+        if (!cur[0]) { cur[0] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT); cur[1] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER); cur[2] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_MOVE); }
+        if (SDL_GetMouseFocus() == N.win) {
+            ImGuiMouseCursor mc = ImGui::GetMouseCursor();
+            SDL_SetCursor(mc == ImGuiMouseCursor_Hand ? cur[1] : mc == ImGuiMouseCursor_ResizeAll ? cur[2] : cur[0]);
+            SDL_ShowCursor();
+        }
+    }
 
     g_bold = mainBold;
     ImGui::SetCurrentContext(mainCtx);
-    SDL_GL_MakeCurrent(app.win, gl);
 }
 
 void navSetModeForTest(int m, bool flip) { N.mode = m; N.flip = flip; N.fitOwn = true; }

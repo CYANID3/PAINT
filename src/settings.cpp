@@ -220,6 +220,7 @@ void loadSettings() {
         else if (k == "selHatch") app.selHatch = v == "1";
         else if (k == "nav") std::sscanf(v.c_str(), "%d %d %d %d", &app.navX, &app.navY, &app.navW, &app.navH);
         else if (k == "navOpen") app.navOpen = v == "1";
+        else if (k == "menuStay") app.menuStay = v == "1";
         else if (k == "pxPerfect") app.pxPerfect = v == "1";
         else if (k == "pxGrid") app.pxGrid = v == "1";
         else if (k == "crispZoom") app.crispZoom = v == "1";
@@ -360,6 +361,7 @@ void saveSettingsNow() {
     o += "brushVer=13\n";
     o += "selEdge=" + std::to_string(app.selEdge) + "\n";
     o += "nav=" + std::to_string(app.navX) + " " + std::to_string(app.navY) + " " + std::to_string(app.navW) + " " + std::to_string(app.navH) + "\nnavOpen=" + std::string(app.navOpen ? "1" : "0") + "\n";
+    o += std::string("menuStay=") + (app.menuStay ? "1" : "0") + "\n";
     o += std::string("pxPerfect=") + (app.pxPerfect ? "1" : "0") + "\npxGrid=" + (app.pxGrid ? "1" : "0") + "\ncrispZoom=" + (app.crispZoom ? "1" : "0") + "\n";
     o += "symRays=" + std::to_string(app.symRays) + "\nsymKaleido=" + std::string(app.symKaleido ? "1" : "0") + "\n";
     o += "liqMode=" + std::to_string(app.liqMode) + "\nliqSize=" + std::to_string(app.liqSize) + "\nliqStrength=" + std::to_string(app.liqStrength) + "\n";
