@@ -5,59 +5,66 @@
 #include <map>
 #include <sstream>
 
+// Стандартные кисти по наборам (как вкладки в SAI 2): основные, линии, художественные, штампы.
 std::vector<Brush> defaultBrushes() {
-    std::vector<Brush> b(7);
-    // Ручка — чёткая и непрозрачная; кисть — мягкая, набирается нажимом; маркер — ровный полупрозрачный.
-    b[0].name = "Ручка";    b[0].size = 4;   b[0].op = 1;   b[0].flow = 1;   b[0].hard = .92f; b[0].sp = .05f; b[0].stab = 5; b[0].ps = true;  b[0].po = false;
-    b[1].name = "Кисть";    b[1].size = 30;  b[1].op = 1;   b[1].flow = .12f; b[1].hard = .35f; b[1].sp = .12f; b[1].stab = 2; b[1].ps = true;  b[1].po = true;
-    b[2].name = "Маркер";   b[2].size = 16;  b[2].op = .55f; b[2].flow = 1;  b[2].hard = .8f;  b[2].sp = .05f; b[2].stab = 3; b[2].ps = false; b[2].po = false;
-    b[3].name = "Аэрограф"; b[3].size = 140; b[3].op = .5f; b[3].flow = .05f; b[3].hard = 0;   b[3].sp = .06f; b[3].stab = 0; b[3].ps = false; b[3].po = true;
-    b[4].name = "Ластик";   b[4].size = 40;  b[4].op = 1;   b[4].flow = 1;   b[4].hard = .8f;  b[4].sp = .06f; b[4].stab = 0; b[4].ps = true;  b[4].po = false; b[4].erase = true;
-    // Палец размазывает и смешивает краски как настоящие (синий + жёлтый = зелёный), размытие смягчает.
-    b[5].name = "Палец";    b[5].size = 50; b[5].op = 1; b[5].flow = .95f; b[5].hard = .15f; b[5].sp = .04f; b[5].stab = 0; b[5].ps = true;  b[5].po = true; b[5].kind = K_SMUDGE; b[5].mix = .85f; b[5].persist = .9f;
-    b[6].name = "Размытие"; b[6].size = 80; b[6].op = 1; b[6].flow = .6f;  b[6].hard = .1f;  b[6].sp = .08f; b[6].stab = 0; b[6].ps = false; b[6].po = true; b[6].kind = K_BLUR;   b[6].mix = .5f;
-    const char* keys[7] = {"1", "2", "3", "4", "", "5", "6"};   // у ластика — E
-    for (int i = 0; i < 7; ++i) b[i].key = keys[i];
-    return b;
+    std::vector<Brush> v;
+    auto mk = [&](const char* set, const char* n, float size, float op, float flow, float hard, float sp, int stab, bool ps, bool po) -> Brush& {
+        Brush b; b.set = set; b.name = n; b.size = size; b.op = op; b.flow = flow; b.hard = hard; b.sp = sp; b.stab = stab; b.ps = ps; b.po = po;
+        v.push_back(b);
+        return v.back();
+    };
+    const char* B = "Основные";
+    mk(B, "Ручка", 4, 1, 1, .92f, .05f, 5, true, false).key = "1";
+    mk(B, "Кисть", 30, 1, .12f, .35f, .12f, 2, true, true).key = "2";
+    mk(B, "Маркер", 16, .55f, 1, .8f, .05f, 3, false, false).key = "3";
+    mk(B, "Аэрограф", 140, .5f, .05f, 0, .06f, 0, false, true).key = "4";
+    { Brush& b = mk(B, "Ластик", 40, 1, 1, .8f, .06f, 0, true, false); b.erase = true; }
+    { Brush& b = mk(B, "Палец", 50, 1, .95f, .15f, .04f, 0, true, true); b.kind = K_SMUDGE; b.mix = .85f; b.persist = .9f; b.key = "5"; }
+    { Brush& b = mk(B, "Размытие", 80, 1, .6f, .1f, .08f, 0, false, true); b.kind = K_BLUR; b.mix = .5f; b.key = "6"; }
+    const char* L = "Линии";
+    { Brush& b = mk(L, "Карандаш", 4, 1, .55f, .7f, .06f, 2, true, true); b.scatter = .12f; b.tip = "stamp_grain.png"; b.jitter = 1; }
+    mk(L, "Бинарное перо", 3, 1, 1, 1, .04f, 3, true, false);
+    mk(L, "G-перо", 9, 1, 1, .95f, .04f, 5, true, false);
+    mk(L, "Тушь", 14, 1, .95f, .85f, .05f, 7, true, true);
+    { Brush& b = mk(L, "Ластик-перо", 8, 1, 1, .9f, .04f, 3, true, false); b.erase = true; }
+    const char* A = "Художественные";
+    { Brush& b = mk(A, "Акварель", 50, 1, .45f, .2f, .06f, 2, true, true); b.kind = K_PAINT; b.mix = .65f; b.persist = .85f; }
+    { Brush& b = mk(A, "Масло", 40, 1, .9f, .65f, .05f, 2, true, true); b.kind = K_PAINT; b.mix = .55f; b.persist = .8f; }
+    { Brush& b = mk(A, "Гуашь", 32, 1, .95f, .8f, .05f, 2, true, false); b.kind = K_PAINT; b.mix = .2f; b.persist = .4f; }
+    { Brush& b = mk(A, "Мел", 26, 1, .5f, .6f, .14f, 0, true, true); b.tip = "stamp_chalk.png"; b.jitter = 1; b.scatter = .15f; }
+    mk(A, "Мягкая кисть", 70, 1, .22f, 0, .06f, 0, false, true);
+    mk(A, "Жёсткая кисть", 30, 1, .85f, .9f, .05f, 0, true, false);
+    { Brush& b = mk(A, "Мягкий палец", 90, 1, .9f, 0, .05f, 0, true, true); b.kind = K_SMUDGE; b.mix = .6f; b.persist = .8f; }
+    const char* T = "Штампы";
+    { Brush& b = mk(T, "Звёзды", 40, 1, 1, 1, 1.4f, 0, true, false); b.tip = "stamp_star.png"; b.scatter = 1.2f; b.jitter = .3f; }
+    { Brush& b = mk(T, "Сердечки", 40, 1, 1, 1, 1.5f, 0, true, false); b.tip = "stamp_heart.png"; b.scatter = 1; b.jitter = .15f; }
+    { Brush& b = mk(T, "Листья", 50, 1, 1, 1, .9f, 0, true, false); b.tip = "stamp_leaf.png"; b.scatter = .8f; b.jitter = 1; }
+    { Brush& b = mk(T, "Трава", 60, 1, 1, 1, .35f, 0, true, false); b.tip = "stamp_grass.png"; b.jitter = .08f; b.scatter = .25f; }
+    { Brush& b = mk(T, "Облака", 120, 1, .25f, 1, .25f, 0, false, true); b.tip = "stamp_cloud.png"; b.scatter = .5f; b.jitter = 1; }
+    { Brush& b = mk(T, "Брызги", 70, 1, 1, 1, 1.2f, 0, true, false); b.tip = "stamp_splatter.png"; b.jitter = 1; b.scatter = .6f; }
+    { Brush& b = mk(T, "Снежинки", 34, 1, 1, 1, 1.6f, 0, true, false); b.tip = "stamp_snow.png"; b.scatter = 1.5f; b.jitter = 1; }
+    { Brush& b = mk(T, "Шум", 60, 1, .6f, 1, .3f, 0, false, true); b.tip = "stamp_grain.png"; b.jitter = 1; b.scatter = .3f; }
+    return v;
 }
 
-// Библиотека: готовые кисти (по мотивам стандартного набора SAI и привычных инструментов), их можно добавить к своим.
+// Библиотека: все стандартные кисти — можно вернуть удалённые.
 std::vector<LibBrush> libraryBrushes() {
     std::vector<LibBrush> v;
-    auto add = [&](const char* group, const char* desc, Brush b) { v.push_back({group, desc, b}); };
-    auto mk = [](const char* n, float size, float flow, float hard, float sp, int stab, bool ps, bool po) {
-        Brush b; b.name = n; b.size = size; b.flow = flow; b.hard = hard; b.sp = sp; b.stab = stab; b.ps = ps; b.po = po; return b;
-    };
-    auto def = defaultBrushes();
-    add("Линия", "Тонкая ровная линия для скетча и лайна", def[0]);
-    { Brush b = mk("Карандаш", 4, .55f, .7f, .06f, 2, true, true); b.scatter = .12f; add("Линия", "Сухая зернистая линия, светлее при слабом нажиме", b); }
-    add("Линия", "Твёрдый край без растушёвки, толщина от нажима — для чёткого лайна", mk("Бинарное перо", 3, 1, 1, .04f, 3, true, false));
-    add("Линия", "Классическое перо: сильно меняет толщину от нажима", mk("G-перо", 9, 1, .95f, .04f, 5, true, false));
-    add("Линия", "Мягкая тушь, плавные утолщения, линия сглаживается", mk("Тушь", 14, .95f, .85f, .05f, 7, true, true));
-    add("Заливка цветом", "Мягкая кисть с подложкой краски", def[1]);
-    add("Заливка цветом", "Полупрозрачный маркер, слои краски не набегают внутри мазка", def[2]);
-    add("Заливка цветом", "Широкое мягкое напыление", def[3]);
-    add("Заливка цветом", "Большая мягкая кисть для теней и света", mk("Мягкая кисть", 70, .22f, 0, .06f, 0, false, true));
-    add("Заливка цветом", "Плотная кисть с чётким краем — заливать формы", mk("Жёсткая кисть", 30, .85f, .9f, .05f, 0, true, false));
-    { Brush b = mk("Мел", 22, .45f, .55f, .14f, 0, true, true); b.scatter = .35f; b.jitter = 1; add("Заливка цветом", "Рыхлый, зернистый мазок", b); }
-    add("Смешивание", "Размазывает и смешивает краски, как пальцем: синий с жёлтым дают зелёный", def[5]);
-    { Brush b = def[5]; b.name = "Мягкий палец"; b.size = 90; b.hard = 0; b.mix = .6f; b.persist = .8f; b.sp = .05f;
-      add("Смешивание", "Большой мягкий палец — растушёвывать переходы", b); }
-    { Brush b = def[5]; b.name = "Длинный мазок"; b.size = 40; b.hard = .4f; b.mix = .95f; b.persist = .97f;
-      add("Смешивание", "Тянет краску далеко, как густое масло", b); }
-    add("Смешивание", "Смягчает и размывает под кистью", def[6]);
-    add("Ластики", "Обычный ластик", def[4]);
-    { Brush b = mk("Мягкий ластик", 70, .3f, 0, .06f, 0, false, true); b.erase = true; add("Ластики", "Стирает мягко, слоями — подчищать свет и тени", b); }
-    { Brush b = mk("Жёсткий ластик", 16, 1, .95f, .04f, 0, true, false); b.erase = true; add("Ластики", "Чёткий край — подчищать лайн", b); }
-    for (auto& x : v) x.b.key.clear();
+    for (auto& b : defaultBrushes()) {
+        const char* d = b.erase ? "Стирает" : b.kind == K_SMUDGE ? "Размазывает и смешивает краски, как пальцем"
+                      : b.kind == K_BLUR ? "Размывает под кистью" : b.kind == K_PAINT ? "Краска смешивается с краской на холсте, как настоящая"
+                      : !b.tip.empty() ? "Штамп или текстурная кисть" : "Рисует цветом";
+        Brush c = b; c.key.clear();
+        v.push_back({nullptr, d, c, b.set});
+    }
     return v;
 }
 
 std::string brushLine(const Brush& b) {
     char buf[700];
-    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d", b.name.c_str(), b.size, b.op,
+    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d\t%s", b.name.c_str(), b.size, b.op,
                   b.flow, b.hard, b.sp, b.stab, b.ps, b.po, b.erase, b.tip.c_str(), b.angle, b.jitter, b.scatter, b.follow, b.keep, b.single,
-                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment);
+                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str());
     return buf;
 }
 
@@ -81,6 +88,8 @@ bool parseBrushLine(const std::string& v, Brush& b) {
     }
     if (p.size() > 20) b.key = p[20];
     if (p.size() > 21) b.pigment = p[21] == "1";
+    if (p.size() > 22) b.set = p[22];
+    if (b.set.empty()) b.set = "Основные";
     if (b.size < 1) b.size = 1;
     if (b.sp < .01f) b.sp = .01f;
     return true;
@@ -153,6 +162,7 @@ void loadSettings() {
         else if (k == "brushVer") brushVer = std::atoi(v.c_str());
         else if (k == "prev") app.prev = std::atoi(v.c_str());
         else if (k == "color") std::sscanf(v.c_str(), "%f %f %f", &app.color[0], &app.color[1], &app.color[2]);
+        else if (k == "color2") std::sscanf(v.c_str(), "%f %f %f", &app.color2[0], &app.color2[1], &app.color2[2]);
         else if (k == "recent") {
             app.recent.clear();
             for (auto& s : split(v, ';')) { std::array<float, 3> c{}; if (std::sscanf(s.c_str(), "%f %f %f", &c[0], &c[1], &c[2]) == 3) app.recent.push_back(c); }
@@ -184,6 +194,7 @@ void loadSettings() {
         else if (k == "radialLabels") app.radialLabels = v == "1";
         else if (k == "refPath") app.refPath = v;
         else if (k == "showMap") app.showMap = v == "1";
+        else if (k == "brushSet") app.brushSet = v;
         else if (k == "gridSize") { f(app.gridSize); app.gridSize = std::clamp(app.gridSize, 4.f, 1000.f); }
         else if (k == "wandTol") { f(app.wandTol); app.wandTol = std::clamp(app.wandTol, 0.f, 1.f); }
         else if (k == "wandAll") app.wandAll = v == "1";
@@ -216,6 +227,7 @@ void loadSettings() {
         } else if (k.rfind("collapsed.", 0) == 0) app.panelCollapsed[k.substr(10)] = v == "1";
     }
     if (!br.empty()) app.brushes = br;
+    else brushVer = 1000;   // кистей в настройках нет — стандартные уже новые, переносить нечего
     if (brushVer < 2) {   // старые стандартные пресеты (если их не меняли) — на новые
         auto def = defaultBrushes();
         for (auto& b : app.brushes) for (int i = 0; i < 3; ++i)
@@ -223,31 +235,25 @@ void loadSettings() {
                 std::string n = b.name; b = def[i]; b.name = n;
             }
     }
-    if (brushVer < 4) {   // у каждой кисти своя клавиша
-        auto def = defaultBrushes();
-        for (auto& b : app.brushes) for (auto& d : def) if (b.name == d.name) b.key = d.key;
-    }
-    if (brushVer < 7) {   // убраны «Смешивание» и «Краска»: смешивает палец; стандартные палец и размытие — 5 и 6
-        auto def = defaultBrushes();
+    if (brushVer < 7) {   // убраны «Смешивание» и «Краска»: смешивает палец
         app.brushes.erase(std::remove_if(app.brushes.begin(), app.brushes.end(), [](const Brush& x) {
             return (x.name == "Смешивание" && x.kind == K_MIX) || (x.name == "Краска" && x.kind == K_PAINT);
         }), app.brushes.end());
-        for (auto& x : app.brushes) {
-            if (x.kind == K_MIX || x.kind == K_PAINT) x.kind = K_SMUDGE;
-            x.pigment = true;
-        }
+        for (auto& x : app.brushes) { if (x.kind == K_MIX || x.kind == K_PAINT) x.kind = K_SMUDGE; x.pigment = true; }
+    }
+    if (brushVer < 8) {   // наборы кистей: добавляем недостающие стандартные, ключи — как у стандартных
+        auto def = defaultBrushes();
         for (auto& d : def) {
-            if (d.kind == K_NORMAL) continue;
             auto it = std::find_if(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == d.name; });
-            if (it == app.brushes.end()) { app.brushes.push_back(d); continue; }
-            it->key = d.key;
+            if (it == app.brushes.end()) app.brushes.push_back(d);
+            else { it->set = d.set; it->key = d.key; }
         }
         for (auto& x : app.brushes) {   // одна клавиша — одна кисть
             if (x.key.empty()) continue;
             for (auto& d : def) if (d.key == x.key && d.name != x.name) x.key.clear();
         }
-        if (app.brushes.empty()) app.brushes = def;
     }
+    if (app.brushes.empty()) app.brushes = defaultBrushes();
     fixBindConflicts();
     if (app.radialItems.size() < 2) app.radialItems = defaultRadial();
     if (app.cur < 0 || app.cur >= (int)app.brushes.size()) app.cur = 0;
@@ -269,11 +275,13 @@ void saveSettings() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=7\n";
+    o += "brushVer=8\n";
     std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
                   app.wheelRecent, app.radialLabels);
     o += buf;
     o += "refPath=" + app.refPath + "\n";
+    std::snprintf(buf, sizeof buf, "color2=%g %g %g\nbrushSet=", app.color2[0], app.color2[1], app.color2[2]);
+    o += buf + app.brushSet + "\n";
     o += std::string("showMap=") + (app.showMap ? "1" : "0") + "\n";
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,
                   app.autosaveMin, app.timelapse, app.perspSnap);

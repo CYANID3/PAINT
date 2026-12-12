@@ -67,6 +67,8 @@ struct App {
     std::vector<Brush> brushes;
     int cur = 0, prev = 0;
     float color[3] = {.11f, .11f, .13f};
+    float color2[3] = {1, 1, 1};                  // второй цвет (как фон в SAI), X — поменять местами
+    std::string brushSet = "Основные";           // открытая вкладка набора кистей
     std::vector<std::array<float, 3>> recent;
     std::vector<std::array<float, 3>> palette;   // свои цвета пользователя
     float curve = 1.f;
@@ -219,7 +221,7 @@ const char* comboHuman(const std::string& c);
 void loadSettings();
 void saveSettings();
 std::vector<Brush> defaultBrushes();
-struct LibBrush { const char* group; const char* desc; Brush b; };
+struct LibBrush { const char* setName; const char* desc; Brush b; std::string group; };
 std::vector<LibBrush> libraryBrushes();
 std::string brushLine(const Brush& b);
 bool parseBrushLine(const std::string& v, Brush& b);

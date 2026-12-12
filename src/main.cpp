@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cmath>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include "gl.h"
@@ -44,7 +45,7 @@ static const std::vector<Action> ACTS = {
     {"bigger", "Кисть больше", "]", false, true, "Больше"},
     {"opLess", "Кисть прозрачнее", "Shift+[", false, true, "Прозрачнее"},
     {"opMore", "Кисть плотнее", "Shift+]", false, true, "Плотнее"},
-    {"swap", "Предыдущий цвет", "X", false, false, "Прошлый цвет"},
+    {"swap", "Поменять основной и второй цвет", "X", false, false, "Поменять цвета"},
     {"zoomIn", "Приблизить", "=", false, true},
     {"zoomOut", "Отдалить", "-", false, true},
     {"fit", "Вписать холст", "0", false, false, "Вписать"},
@@ -198,6 +199,7 @@ TipTex tipTexture(const std::string& name) {
                 const uint8_t* p = img + i * 4;
                 float lum = (p[0] * .3f + p[1] * .59f + p[2] * .11f) / 255.f;
                 // непрозрачная картинка: тёмное = краска, белый фон уходит
+                mask[i * 4] = mask[i * 4 + 1] = mask[i * 4 + 2] = 255;   // белая форма: в интерфейсе её можно подкрасить
                 mask[i * 4 + 3] = opaque ? (uint8_t)std::lround((1 - lum) * 255) : p[3];
                 float a = opaque ? std::clamp((1.f - lum) / .06f, 0.f, 1.f) : p[3] / 255.f;
                 for (int k = 0; k < 3; ++k) col[i * 4 + k] = (uint8_t)std::lround(p[k] * a);
@@ -211,6 +213,103 @@ TipTex tipTexture(const std::string& name) {
     }
     app.tips[name] = t;
     return t;
+}
+
+// Встроенные штампы: рисуем формы сами (звезда, сердце, лист, трава, облако, брызги, снежинка, мел, зерно).
+// Прозрачный фон, форма — в альфе: кисть красит её текущим цветом.
+static void generateStamps() {
+    const int N = 256, SS = 3;
+    auto make = [&](const char* name, const std::function<float(float, float)>& cover) {
+        std::string path = app.prefDir + name;
+        SDL_PathInfo pi;
+        if (SDL_GetPathInfo(path.c_str(), &pi)) return;
+        std::vector<uint8_t> img(N * N * 4, 255);
+        for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
+            float acc = 0;
+            for (int j = 0; j < SS; ++j) for (int i = 0; i < SS; ++i) {
+                float u = (x + (i + .5f) / SS) / N * 2 - 1, v = (y + (j + .5f) / SS) / N * 2 - 1;
+                acc += std::clamp(cover(u, v), 0.f, 1.f);
+            }
+            img[(y * N + x) * 4 + 3] = (uint8_t)std::lround(acc / (SS * SS) * 255);
+        }
+        stbi_write_png(path.c_str(), N, N, 4, img.data(), N * 4);
+    };
+    auto hash = [](int x, int y) { uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return ((h ^ (h >> 16)) & 0xFFFF) / 65535.f; };
+    auto noise = [&](float u, float v, float sc) {   // плавный шум
+        float x = (u + 1) * sc, y = (v + 1) * sc;
+        int ix = (int)std::floor(x), iy = (int)std::floor(y);
+        float fx = x - ix, fy = y - iy;
+        fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+        float a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+        return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+    };
+    make("stamp_star.png", [](float u, float v) {
+        float a = std::atan2(v, u) + 3.14159265f / 2, r = std::hypot(u, v);
+        float k = std::fmod(a + 100 * 3.14159265f, 2 * 3.14159265f / 5) / (2 * 3.14159265f / 5);   // 0..1 на луч
+        float edge = .9f * (1 - .58f * std::fabs(k * 2 - 1) * 1.0f);
+        return r < edge ? 1.f : 0.f;
+    });
+    make("stamp_heart.png", [](float u, float v) {
+        float x = u * 1.25f, y = -v * 1.25f + .2f;
+        float q = x * x + y * y - 1;
+        return q * q * q - x * x * y * y * y <= 0 ? 1.f : 0.f;
+    });
+    make("stamp_leaf.png", [](float u, float v) {
+        float t = (v + .95f) / 1.9f;   // вдоль листа
+        if (t < 0 || t > 1) return 0.f;
+        float wdt = .5f * std::sin(3.14159265f * std::pow(t, .8f));
+        if (std::fabs(u) > wdt) return 0.f;
+        return std::fabs(u) < .025f && t > .08f && t < .92f ? .45f : 1.f;   // прожилка
+    });
+    make("stamp_grass.png", [](float u, float v) {
+        float best = 0;
+        const float xs[5] = {-.45f, -.2f, .02f, .25f, .45f}, bend[5] = {-.35f, -.1f, .15f, .3f, .5f}, hgt[5] = {.75f, 1.f, .9f, .7f, .85f};
+        for (int i = 0; i < 5; ++i) {
+            float t = (1 - v) / 2 / hgt[i];   // 0 у основания, 1 — кончик
+            if (t < 0 || t > 1) continue;
+            float cx = xs[i] + bend[i] * t * t, wdt = .06f * (1 - t);
+            if (std::fabs(u - cx) < wdt) best = 1;
+        }
+        return best;
+    });
+    make("stamp_cloud.png", [&](float u, float v) {
+        const float cx[6] = {-.45f, -.15f, .2f, .5f, 0, -.05f}, cy[6] = {.2f, -.05f, -.15f, .15f, .25f, -.35f}, cr[6] = {.32f, .42f, .4f, .3f, .4f, .3f};
+        float m = 0;
+        for (int i = 0; i < 6; ++i) { float d = std::hypot(u - cx[i], v - cy[i]) / cr[i]; m = std::max(m, 1 - std::clamp((d - .6f) / .4f, 0.f, 1.f)); }
+        return m * (.75f + .25f * noise(u, v, 6));
+    });
+    make("stamp_splatter.png", [&](float u, float v) {
+        float m = 0;
+        for (int i = 0; i < 40; ++i) {
+            float a = hash(i, 1) * 6.2832f, r = std::pow(hash(i, 2), .7f) * .85f, s = .03f + .16f * std::pow(hash(i, 3), 3) * (1 - r);
+            if (std::hypot(u - std::cos(a) * r, v - std::sin(a) * r) < s) m = 1;
+        }
+        if (std::hypot(u, v) < .3f + .05f * noise(u, v, 8)) m = 1;
+        return m;
+    });
+    make("stamp_snow.png", [](float u, float v) {
+        float r = std::hypot(u, v), a = std::atan2(v, u);
+        float k = std::fmod(a + 100 * 3.14159265f, 3.14159265f / 3) - 3.14159265f / 6;   // к ближайшему лучу
+        float along = r * std::cos(k), across = std::fabs(r * std::sin(k));
+        if (along > .9f) return 0.f;
+        if (across < .045f) return 1.f;
+        for (float b : {.35f, .6f}) {   // веточки
+            float d = along - b;
+            if (d > 0 && d < .25f && std::fabs(across - d * .8f) < .04f) return 1.f;
+        }
+        return r < .1f ? 1.f : 0.f;
+    });
+    make("stamp_chalk.png", [&](float u, float v) {
+        float r = std::hypot(u, v);
+        if (r > .95f) return 0.f;
+        float n = noise(u, v, 22) * .6f + noise(u, v, 60) * .4f;
+        return n > .45f + r * .25f ? 1.f : 0.f;
+    });
+    make("stamp_grain.png", [&](float u, float v) {
+        float r = std::hypot(u, v);
+        if (r > .95f) return 0.f;
+        return hash((int)((u + 1) * 70), (int)((v + 1) * 70)) > .55f + r * .3f ? 1.f : 0.f;
+    });
 }
 
 static void pngToVec(void* ctx, void* data, int size) {
@@ -1093,7 +1192,7 @@ void runAction(const std::string& id) {
     else if (id == "bigger") bump(true, 1.12f);
     else if (id == "opLess") bump(false, -.05f);
     else if (id == "opMore") bump(false, .05f);
-    else if (id == "swap") { if (app.recent.size() > 1) { auto c = app.recent[1]; setColor(c.data()); addRecent(); } }
+    else if (id == "swap") { for (int i = 0; i < 3; ++i) std::swap(app.color[i], app.color2[i]); }
     else if (id == "zoomIn") zoomAt(cx, cy, app.v.z * 1.25f);
     else if (id == "zoomOut") zoomAt(cx, cy, app.v.z / 1.25f);
     else if (id == "fit") fitView();
@@ -1543,6 +1642,7 @@ int main(int argc, char** argv) {
 
     if (!app.cv.init()) SDL_Log("Шейдеры не собрались");
     app.cv.newDoc(app.newW, app.newH);
+    generateStamps();
     checkRecovery();
     SDL_GetWindowSize(app.win, &app.winW, &app.winH);
     app.titleH = 36 * scale * app.uiScale;
