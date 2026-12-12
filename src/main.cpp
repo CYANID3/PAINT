@@ -1737,6 +1737,8 @@ static SDL_HitTestResult SDLCALL hitTest(SDL_Window* w, const SDL_Point* p, void
 
 // ---------------------------------------------------------------- запуск
 
+extern ImFont* g_bold;
+
 static ImFont* loadFont(const std::vector<const char*>& paths, float size) {
     for (auto p : paths) {
         SDL_IOStream* f = SDL_IOFromFile(p, "rb");
@@ -1792,6 +1794,8 @@ int main(int argc, char** argv) {
     ImFont* body = loadFont({"C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                              "/usr/share/fonts/TTF/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"}, 15.f);
     if (!body) io.Fonts->AddFontDefault();
+    g_bold = loadFont({"C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                       "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"}, 15.f);
     setupStyle(scale * app.uiScale);
     ImGui_ImplSDL3_InitForOpenGL(app.win, gl);
     ImGui_ImplOpenGL3_Init("#version 330 core");

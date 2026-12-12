@@ -16,7 +16,8 @@ set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(SDL3  GIT_REPOSITORY https://github.com/libsdl-org/SDL.git GIT_TAG release-3.4.8 GIT_SHALLOW TRUE)
 FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.93.1 GIT_SHALLOW TRUE)
 FetchContent_Declare(stb   GIT_REPOSITORY https://github.com/nothings/stb.git GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799)
-FetchContent_MakeAvailable(SDL3 imgui stb)
+FetchContent_Declare(nanosvg GIT_REPOSITORY https://github.com/memononen/nanosvg.git GIT_TAG 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 SOURCE_SUBDIR none)
+FetchContent_MakeAvailable(SDL3 imgui stb nanosvg)
 
 add_executable(molbert WIN32
   src/main.cpp src/ui.cpp src/engine.cpp src/gl.cpp src/settings.cpp src/stb_impl.cpp
@@ -26,7 +27,7 @@ add_executable(molbert WIN32
 if(WIN32)
   target_sources(molbert PRIVATE res/molbert.rc)
 endif()
-target_include_directories(molbert PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR})
+target_include_directories(molbert PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR} ${nanosvg_SOURCE_DIR}/src)
 target_link_libraries(molbert PRIVATE SDL3::SDL3-static)
 set_target_properties(molbert PROPERTIES OUTPUT_NAME "Molbert")
 if(MSVC)
