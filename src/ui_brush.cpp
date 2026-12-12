@@ -80,11 +80,9 @@ static void fillOptions() {
     if (slider("Расширить край", &g, 0, 4, app.fillGrow ? "%.0f px" : "нет", g, "Заливка заходит под линию на столько пикселей.\nУбирает светлую кайму у сглаженных краёв.")) { app.fillGrow = (int)std::lround(g); saveSettings(); }
     hairline();
     caption("Границы берутся с");
-    static const char* srcs[3] = {"Этого слоя", "Всего рисунка", "Образца"};
-    static const char* stips[3] = {"Граница — только по рисунку на текущем слое", "Граница — по всему видимому рисунку (заливать под линиями на другом слое)",
-                                   "Граница — по слоям, отмеченным как «Образец» (как в Clip Studio): обычно это слой с контуром"};
-    if (segmentedEx("fsrc", srcs, nullptr, stips, 3, &app.fillSrc, ImGui::GetContentRegionAvail().x)) saveSettings();
-    if (app.fillSrc == 2 && !app.cv.hasRefLayer()) hint("Нет слоя-образца: отметьте слой с контуром кнопкой «Образец» в слоях. Пока берётся весь рисунок.");
+    static const char* srcs[2] = {"Этого слоя", "Всего рисунка"};
+    static const char* stips[2] = {"Граница — только по рисунку на текущем слое", "Граница — по всему видимому рисунку (заливать под линиями на другом слое)"};
+    if (segmentedEx("fsrc", srcs, nullptr, stips, 2, &app.fillSrc, ImGui::GetContentRegionAvail().x)) saveSettings();
     grpEnd();
     hint("Щёлкните внутри области — она зальётся основным цветом.");
 }

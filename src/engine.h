@@ -33,9 +33,6 @@ struct Layer {
     bool lockA = false;    // закрепить прозрачность: краска ложится только на уже нарисованное
     bool clip = false;     // обтравочная маска: виден только там, где есть слой ниже
     bool locked = false;   // слой закрыт от изменений
-    bool ref = false;      // слой-образец: заливка на других слоях берёт границы с него (как в Clip Studio)
-    Tex mask;              // маска слоя: альфа маски = насколько скрыто (0 — видно всё); пусто — маски нет
-    bool maskEdit = false; // кисть рисует по маске: кисть скрывает, ластик возвращает
     bool folder = false, open = true;
     int depth = 0;         // уровень вложенности в папки
 };
@@ -96,7 +93,6 @@ struct UndoE {
     int id = 0;
     Rect r;
     std::vector<uint8_t> b, a;
-    bool mask = false;   // PX: правка маски слоя, а не самого слоя
     LayerP L;
     int i = 0, from = 0, to = 0;
     std::vector<UndoE> items;
@@ -110,7 +106,7 @@ struct UndoE {
 // Снимок проекта для записи в файл (в том числе в фоне — без обращений к GPU).
 struct ProjectSnap {
     int w = 0, h = 0, ai = 0;
-    struct L { std::string name; bool vis; float op; int blend; uint8_t flags, depth; std::vector<uint8_t> px, mask; };
+    struct L { std::string name; bool vis; float op; int blend; uint8_t flags, depth; std::vector<uint8_t> px; };
     std::vector<L> layers;
     std::vector<std::vector<uint8_t>> tl;
 };
@@ -135,7 +131,6 @@ struct Canvas {
     bool selFillInside = true;
     bool selHatch = true;          // штриховать холст вне выделения     // кисть выделения: замкнутый контур выделяет и всё внутри
     void selFillHoles(const Rect& r);
-    bool hasRefLayer() const;
     void selGrow(float r);      // r > 0 — расширить, r < 0 — сузить (в пикселях, с гладким краем)
     void selFeather(float r);   // растушевать край
     void endStroke();
@@ -145,10 +140,7 @@ struct Canvas {
 
     // слои
     Layer& active() { return *layers[ai]; }
-    bool canPaint(std::string* why = nullptr, bool maskOk = false);   // можно ли рисовать на активном слое (maskOk — кисть по маске)
-    bool addMask();                 // маска для активного слоя
-    void removeMask(bool apply);    // убрать маску; apply — сначала «впечатать» её в слой
-    bool bakeMasks();               // впечатать все маски (перед изменением размера холста)
+    bool canPaint(std::string* why = nullptr);   // можно ли рисовать на активном слое
     LayerP makeLayer(const std::string& name, bool white = false);
     void addLayer(LayerP L = nullptr);
     void addFolder();            // папка с активным слоем внутри

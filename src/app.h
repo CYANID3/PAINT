@@ -74,7 +74,7 @@ struct App {
     std::vector<std::array<float, 3>> palette;   // свои цвета пользователя
     float curve = 1.f;
     float fillTol = .12f, fillOp = 1.f;
-    int fillSrc = 1;   // границы заливки: 0 — этот слой, 1 — весь рисунок, 2 — слои-образцы
+    int fillSrc = 1;   // границы заливки: 0 — этот слой, 1 — весь рисунок
     int fillGrow = 1;
     bool dark = false, vsync = true, zen = false, showPanel = true;
     int newW = 2400, newH = 1600;

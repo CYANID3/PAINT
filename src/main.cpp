@@ -2424,37 +2424,14 @@ int main(int argc, char** argv) {
                     app.cv.liqDab(1900, 1100, 250, 0, 1, 150, 0);
                     app.cv.liqEnd();
                 }
-                if (ui == "mask") {   // красный слой, маска со скрытой полосой посередине
-                    app.cv.selectLayer(1);
-                    float red[3] = {.9f, .2f, .2f};
-                    app.cv.fill(100, 100, red, .1f, 0, 0, 1);
-                    app.cv.addMask();
-                    Brush pen; pen.size = 300; pen.hard = 1; pen.sp = .05f; pen.ps = false; pen.stab = 0;
-                    float ink[3] = {0, 0, 0};
-                    app.cv.beginStroke(pen, {0, 800, 1}, ink, TipTex{});
-                    app.cv.moveStroke({2400, 800, 1});
-                    app.cv.endStroke();
-                    app.cv.update();
-                    SDL_Log("mask: hist=%d", (int)app.cv.hist.size());
-                }
-                if (ui == "refFill") {   // контур на слое-образце, заливка на новом слое — должна остановиться на контуре
-                    app.cv.selectLayer(1);
-                    Brush pen; pen.size = 12; pen.hard = 1; pen.sp = .05f; pen.ps = false; pen.stab = 0;
-                    float ink[3] = {0, 0, 0};
-                    std::vector<Pt> ring;
-                    for (int i = 0; i <= 100; ++i) { float t = i * 6.2831853f / 100; ring.push_back({1200 + 400 * std::cos(t), 800 + 400 * std::sin(t), 1}); }
-                    app.cv.beginStroke(pen, ring[0], ink, TipTex{});
-                    for (auto& q : ring) app.cv.moveStroke(q);
-                    app.cv.endStroke();
-                    app.cv.active().ref = true;
-                    app.cv.addLayer();
-                    float red[3] = {.9f, .2f, .2f};
-                    long n = app.cv.fill(1200, 800, red, .2f, 2, 2, 1);
-                    SDL_Log("refFill: filled=%ld (ожидается ~%ld)", n, (long)(3.14159f * 394 * 394));
+                if (ui == "oldMask") {   // файл из версии с масками слоёв: маска должна впечататься в слой
+                    const char* f = getenv("MOLBERT_LOAD");
+                    SDL_Log("oldMask: load=%d", f && app.cv.loadProject(f) ? 1 : 0);
                 }
                 if (ui == "studio2") { app.cur = 1; app.showStudio = true; }
                 if (ui == "adjustApply") { app.cv.selectLayer(1); app.cv.adj.hue = .35f; app.cv.adjPreview = true; app.cv.applyAdjust(); }
                 if (ui == "ref") { refLoad("/tmp/star.png"); app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true; }
+                if (ui == "layersPanel") app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true;
                 if (ui == "library") runAction("library");
                 if (ui == "blur") { app.cv.selectLayer(2); runAction("blurLayer"); }
                 if (ui == "imgmenu") requestImageMenu();   // откроется внутри кадра интерфейса

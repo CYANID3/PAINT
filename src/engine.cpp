@@ -28,8 +28,8 @@ void main(){ o=texture(uSrc,vUV); })";
 // обтравочная маска, непрозрачность, режим наложения.
 static const char* LAYER_FS = R"(#version 330 core
 in vec2 vUV; out vec4 o;
-uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex, uMask;
-uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn, uMaskOn, uMaskEdit;
+uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex;
+uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn;
 uniform float uSOp, uLOp, uGrain, uGrainScale; uniform vec2 uDocSize;
 uniform vec4 uA1, uA2;   // оттенок, насыщенность, светлота, контраст | чёрная точка, белая точка, гамма, инверсия
 float lum(vec3 c){ return dot(c, vec3(0.3,0.59,0.11)); }
@@ -62,17 +62,10 @@ void main(){
       float g=texture(uGrainTex, vUV*uDocSize/(256.0*uGrainScale)).r;
       S*=clamp(mix(1.0, g*1.6-0.15, uGrain), 0.0, 1.0);
     }
-    if(uMaskEdit==1){   // мазок идёт в маску: кисть скрывает, ластик возвращает
-      float m=texture(uMask,vUV).a;
-      m = (uErase==1) ? m*(1.0-S.a) : S.a+m*(1.0-S.a);
-      L*=1.0-m;
-    } else {
-      vec4 N = (uErase==1) ? L*(1.0-S.a) : S+L*(1.0-S.a);
-      if(uLockA==1) N = N.a>0.0 ? N*(L.a/N.a) : vec4(0.0);
-      L=N;
-      if(uMaskOn==1) L*=1.0-texture(uMask,vUV).a;
-    }
-  } else if(uMaskOn==1) L*=1.0-texture(uMask,vUV).a;
+    vec4 N = (uErase==1) ? L*(1.0-S.a) : S+L*(1.0-S.a);
+    if(uLockA==1) N = N.a>0.0 ? N*(L.a/N.a) : vec4(0.0);
+    L=N;
+  }
   if(uAdjOn==1) L=mix(L, adjust(L), sel);
   if(uClipOn==1) L*=texture(uClip,vUV).a;
   L*=uLOp;
@@ -289,7 +282,7 @@ bool Canvas::init() {
     return progLayer && progDab && progView;
 }
 
-static void freeLayerTex(Layer& L) { freeTex(L.t); freeTex(L.thumb); freeTex(L.mask); }
+static void freeLayerTex(Layer& L) { freeTex(L.t); freeTex(L.thumb); }
 
 // Все слои, на которые ссылается запись истории.
 static void entryLayers(const UndoE& e, std::map<Layer*, std::pair<LayerP, int>>& m) {
@@ -392,11 +385,10 @@ bool Canvas::hiddenByParent(int i) const {
     return false;
 }
 
-bool Canvas::canPaint(std::string* why, bool maskOk) {
+bool Canvas::canPaint(std::string* why) {
     auto say = [&](const char* s) { if (why) *why = s; return false; };
     if (layers.empty()) return say("Нет слоя");
     Layer& L = active();
-    if (L.maskEdit && L.mask.tex && !maskOk) return say("Сейчас правится маска: по ней рисуют кистью (скрыть) и ластиком (вернуть). Вернитесь к слою кнопкой «Маска»");
     if (L.folder) return say("Выбрана папка — выберите слой внутри неё");
     if (L.locked) return say("Слой закрыт от изменений — снимите замок");
     if (fltId) return say("Сначала примените или отмените размытие");
@@ -766,7 +758,7 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
         dab(p.x, p.y, p.p);
         return;
     }
-    if (!canPaint(nullptr, b.kind == K_NORMAL)) return;
+    if (!canPaint()) return;
     sb = b; serase = b.erase; stip = tipTex;
     if (sb.kind != K_NORMAL) { serase = false; stip = TipTex{}; sb.single = false; }
     std::memcpy(scol, col, sizeof scol);
@@ -925,21 +917,15 @@ void Canvas::endStroke() {
         return;
     }
     if (r.empty()) return;
-    bool toMask = L.maskEdit && L.mask.tex;
-    Tex& dstT = toMask ? L.mask : L.t;
-    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r; e.mask = toMask;
-    e.b = read(dstT, r);
+    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r;
+    e.b = read(L.t, r);
     Tex& tmp = levelTex(0)[0];
     glDisable(GL_BLEND);
     scissor(r);
-    if (toMask) {   // маска — как отдельный «слой» без свойств: тот же проход, мазок поверх
-        Layer M; M.t = L.mask; M.id = -1;
-        layerPass(nullptr, M, tmp, true, nullptr, false, true);
-        M.t = Tex{};
-    } else layerPass(nullptr, L, tmp, true, nullptr, false, true);
-    copyPass(tmp, dstT);
+    layerPass(nullptr, L, tmp, true, nullptr, false, true);
+    copyPass(tmp, L.t);
     glDisable(GL_SCISSOR_TEST);
-    e.a = read(dstT, r);
+    e.a = read(L.t, r);
     push(std::move(e));
     dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
     modified = true;
@@ -988,11 +974,6 @@ void Canvas::layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStrok
     glUniform4f(U("uA2"), adj.black, adj.white, adj.gamma, adj.invert ? 1.f : 0.f);
     glUniform1f(U("uSOp"), sb.op);
     glUniform1i(U("uGrainTex"), 5);
-    glUniform1i(U("uMask"), 6);
-    bool hasM = L.mask.tex != 0 && !rawPass;
-    glUniform1i(U("uMaskOn"), hasM ? 1 : 0);
-    glUniform1i(U("uMaskEdit"), hasM && withStroke && L.maskEdit ? 1 : 0);
-    bindTex(6, L.mask.tex ? L.mask.tex : whiteTex);
     glUniform1f(U("uGrain"), withStroke && sb.kind == K_NORMAL ? std::clamp(sb.grain, 0.f, 1.f) : 0.f);
     glUniform1f(U("uGrainScale"), std::clamp(sb.grainScale, .1f, 8.f));
     glUniform2f(U("uDocSize"), (float)w, (float)h);
@@ -1127,62 +1108,12 @@ bool Canvas::pick(float x, float y, float rgb[3]) {
 }
 
 // ---------------------------------------------------------------- заливка и волшебная палочка
-bool Canvas::addMask() {
-    if (layers.empty()) return false;
-    Layer& L = active();
-    if (L.folder || L.mask.tex) return false;
-    L.mask = makeTex(w, h, false);   // пустая: всё видно
-    L.maskEdit = true;
-    fullDirty = true; modified = true;
-    return true;
-}
-
-void Canvas::removeMask(bool apply) {
-    if (layers.empty()) return;
-    Layer& L = active();
-    if (!L.mask.tex) return;
-    Rect full{0, 0, w, h};
-    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = full;
-    if (apply) {   // впечатать: спрятанное стирается по-настоящему (можно отменить)
-        e.b = read(L.t, full);
-        std::vector<uint8_t> m = read(L.mask, full), px = e.b;
-        for (size_t i = 0; i < px.size(); i += 4) {
-            float k = 1 - m[i + 3] / 255.f;
-            for (int c = 0; c < 4; ++c) px[i + c] = (uint8_t)std::lround(px[i + c] * k);
-        }
-        write(L.t, full, px);
-        e.a = px;
-        push(std::move(e));
-    }
-    freeTex(L.mask);
-    L.mask = Tex{};
-    L.maskEdit = false;
-    fullDirty = true; modified = true;
-}
-
-bool Canvas::hasRefLayer() const {
-    for (auto& L : layers) if (L->ref && L->vis && !L->folder) return true;
-    return false;
-}
-
-// src: 0 — текущий слой, 1 — всё видимое, 2 — слои-образцы (если их нет — всё видимое)
+// src: 0 — текущий слой, 1 — всё видимое
 bool Canvas::flood(int sx, int sy, float tol, int srcMode, std::vector<uint8_t>& mask, Rect& bb) {
     if (sx < 0 || sy < 0 || sx >= w || sy >= h) return false;
     update();
     Rect full{0, 0, w, h};
-    if (srcMode == 2 && !hasRefLayer()) srcMode = 1;
-    std::vector<uint8_t> src;
-    if (srcMode == 2) {   // складываем только слои-образцы (снизу вверх, обычное наложение)
-        src.assign(size_t(w) * h * 4, 0);
-        for (auto& Lp : layers) {
-            if (!Lp->ref || !Lp->vis || Lp->folder) continue;
-            std::vector<uint8_t> px = read(Lp->t, full);
-            for (size_t i = 0; i < px.size(); i += 4) {
-                float a = px[i + 3] / 255.f;
-                for (int c = 0; c < 4; ++c) src[i + c] = (uint8_t)std::lround(px[i + c] + src[i + c] * (1 - a));
-            }
-        }
-    } else src = read(srcMode == 1 ? comp : active().t, full);
+    std::vector<uint8_t> src = read(srcMode == 1 ? comp : active().t, full);
     const size_t N = size_t(w) * h;
     auto px = [&](size_t i) { return &src[i * 4]; };
     const uint8_t* seed = px(size_t(sy) * w + sx);
@@ -1552,7 +1483,7 @@ void Canvas::rmLayer(const LayerP& L) {
 
 void Canvas::apply(const UndoE& e, bool u) {
     switch (e.t) {
-    case UndoE::PX: { auto L = byId(e.id); if (L && (!e.mask || L->mask.tex)) { write(e.mask ? L->mask : L->t, e.r, u ? e.b : e.a); } break; }
+    case UndoE::PX: { auto L = byId(e.id); if (L) write(L->t, e.r, u ? e.b : e.a); break; }
     case UndoE::ADD: if (u) rmLayer(e.L); else insLayer(e.L, e.i); break;
     case UndoE::DEL: if (u) insLayer(e.L, e.i); else rmLayer(e.L); break;
     case UndoE::MOVE: {
@@ -1644,8 +1575,7 @@ void Canvas::duplicateLayer() {
         Layer& s = *layers[i];
         auto L = makeLayer(s.name + (i == top ? " копия" : ""));
         copyPass(s.t, L->t); remip(L->t);
-        L->op = s.op; L->blend = s.blend; L->vis = s.vis; L->lockA = s.lockA; L->clip = s.clip; L->locked = s.locked; L->ref = s.ref;
-        if (s.mask.tex) { L->mask = makeTex(w, h, false); copyPass(s.mask, L->mask); }
+        L->op = s.op; L->blend = s.blend; L->vis = s.vis; L->lockA = s.lockA; L->clip = s.clip; L->locked = s.locked;
         L->folder = s.folder; L->open = s.open; L->depth = s.depth;
         copies.push_back(L);
     }
@@ -1795,17 +1725,7 @@ void Canvas::flipLayer(bool horiz) {
 }
 
 // ---------------------------------------------------------------- размер холста
-// Перед изменением размера маски впечатываются в слои (их нельзя сдвинуть вместе со слоями без потерь)
-bool Canvas::bakeMasks() {
-    bool any = false;
-    int keep = ai;
-    for (int i = 0; i < (int)layers.size(); ++i) if (layers[i]->mask.tex) { ai = i; removeMask(true); any = true; }
-    ai = keep;
-    return any;
-}
-
 void Canvas::resizeCanvas(int nw, int nh, int ox, int oy) {
-    bakeMasks();
     nw = std::clamp(nw, 16, maxTex); nh = std::clamp(nh, 16, maxTex);
     if (drawing) cancelStroke();
     UndoE e; e.t = UndoE::RESIZE; e.w0 = w; e.h0 = h;
@@ -1832,7 +1752,6 @@ void Canvas::resizeCanvas(int nw, int nh, int ox, int oy) {
 }
 
 void Canvas::scaleImage(int nw, int nh) {
-    bakeMasks();
     nw = std::clamp(nw, 16, maxTex); nh = std::clamp(nh, 16, maxTex);
     if (drawing) cancelStroke();
     UndoE e; e.t = UndoE::RESIZE; e.w0 = w; e.h0 = h;
@@ -1855,7 +1774,6 @@ void Canvas::scaleImage(int nw, int nh) {
 }
 
 bool Canvas::cropToSel() {
-    if (hasSel()) bakeMasks();
     if (sel.empty()) return false;
     Rect b = selBox;
     resizeCanvas(b.w(), b.h(), -b.x0, -b.y0);
@@ -2210,10 +2128,6 @@ bool Canvas::saveImage(const std::string& path, int fmt, int quality, bool white
         std::vector<std::vector<uint8_t>> lp(layers.size());
         for (size_t i = 0; i < layers.size(); ++i) if (!layers[i]->folder) {
             lp[i] = read(layers[i]->t, Rect{0, 0, w, h});
-            if (layers[i]->mask.tex) {   // маска в PSD — сразу применённой: открывается везде одинаково
-                auto m = read(layers[i]->mask, Rect{0, 0, w, h});
-                for (size_t k = 0; k < lp[i].size(); k += 4) { float f = 1 - m[k + 3] / 255.f; for (int c = 0; c < 4; ++c) lp[i][k + c] = (uint8_t)std::lround(lp[i][k + c] * f); }
-            }
             unpremul(lp[i]);
         }
         std::vector<PRec> recs;
@@ -2254,10 +2168,9 @@ std::shared_ptr<ProjectSnap> Canvas::snapshot(bool withTimelapse) {
     for (auto& L : layers) {
         ProjectSnap::L r;
         r.name = L->name; r.vis = L->vis; r.op = L->op; r.blend = L->blend;
-        r.flags = (uint8_t)((L->lockA ? 1 : 0) | (L->clip ? 2 : 0) | (L->locked ? 4 : 0) | (L->folder ? 8 : 0) | (L->open ? 16 : 0) | (L->ref ? 32 : 0));
+        r.flags = (uint8_t)((L->lockA ? 1 : 0) | (L->clip ? 2 : 0) | (L->locked ? 4 : 0) | (L->folder ? 8 : 0) | (L->open ? 16 : 0));
         r.depth = (uint8_t)std::clamp(L->depth, 0, 255);
         if (!L->folder) r.px = read(L->t, Rect{0, 0, w, h});
-        if (L->mask.tex) { auto m = read(L->mask, Rect{0, 0, w, h}); r.mask.resize(m.size() / 4); for (size_t i = 0; i < r.mask.size(); ++i) r.mask[i] = m[i * 4 + 3]; }
         s->layers.push_back(std::move(r));
     }
     if (withTimelapse) { std::lock_guard<std::mutex> lk(tlMx); s->tl = tl; }
@@ -2281,16 +2194,6 @@ bool Canvas::writeProject(const ProjectSnap& s, const std::string& path) {
             unpremul(px);
             stbi_write_png_to_func(toVec, &png, s.w, s.h, 4, px.data(), s.w * 4);
         }
-        putv<uint32_t>(o, (uint32_t)png.size());
-        o.insert(o.end(), png.begin(), png.end());
-    }
-    for (size_t i = 0; i < s.layers.size(); ++i) {   // маски слоёв: блок «MASK» (старые версии его просто пропустят)
-        auto& m = s.layers[i].mask;
-        if (m.empty()) continue;
-        std::vector<uint8_t> png;
-        stbi_write_png_to_func(toVec, &png, s.w, s.h, 1, m.data(), s.w);
-        o.insert(o.end(), {'M', 'A', 'S', 'K'});
-        putv<uint32_t>(o, (uint32_t)i);
         putv<uint32_t>(o, (uint32_t)png.size());
         o.insert(o.end(), png.begin(), png.end());
     }
@@ -2343,7 +2246,7 @@ bool Canvas::loadProject(const std::string& path) {
         p += ps;
         auto L = std::make_shared<Layer>();
         L->id = ++uid; L->name = name; L->vis = vis; L->op = std::clamp(op, 0.f, 1.f); L->blend = std::clamp<int>(bl, 0, B_COUNT - 1);
-        L->lockA = flags & 1; L->clip = flags & 2; L->locked = flags & 4; L->folder = flags & 8; L->open = flags & 16; L->ref = flags & 32; L->depth = depth;
+        L->lockA = flags & 1; L->clip = flags & 2; L->locked = flags & 4; L->folder = flags & 8; L->open = flags & 16; L->depth = depth;
         if (img && iw == W && ih == H) {
             std::vector<uint8_t> px(img, img + size_t(W) * H * 4);
             premul(px);
@@ -2366,16 +2269,18 @@ bool Canvas::loadProject(const std::string& path) {
             }
             std::lock_guard<std::mutex> lk(tlMx);
             tl = std::move(frames);
-        } else if (std::memcmp(tag, "MASK", 4) == 0) {
+        } else if (std::memcmp(tag, "MASK", 4) == 0) {   // из версии с масками слоёв
             uint32_t li, sz; get(&li, 4); get(&sz, 4);
             if (!ok || p + sz > n) { ok = false; break; }
             int iw = 0, ih = 0, ic;
             uint8_t* img = stbi_load_from_memory(data + p, (int)sz, &iw, &ih, &ic, 1);
             p += sz;
             if (img && iw == W && ih == H && li < layers.size() && !layers[li]->folder) {
-                std::vector<uint8_t> px(size_t(W) * H * 4);
-                for (size_t k = 0; k < size_t(W) * H; ++k) px[k * 4] = px[k * 4 + 1] = px[k * 4 + 2] = px[k * 4 + 3] = img[k];
-                layers[li]->mask = makeTex(W, H, false, px.data());
+                // маски слоёв больше нет: старая маска впечатывается в слой, чтобы рисунок выглядел как прежде
+                Rect full{0, 0, W, H};
+                std::vector<uint8_t> px = read(layers[li]->t, full);
+                for (size_t k = 0; k < size_t(W) * H; ++k) { float f = 1 - img[k] / 255.f; for (int c = 0; c < 4; ++c) px[k * 4 + c] = (uint8_t)std::lround(px[k * 4 + c] * f); }
+                write(layers[li]->t, full, px);
             }
             if (img) stbi_image_free(img);
         } else break;

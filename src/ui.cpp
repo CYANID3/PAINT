@@ -865,6 +865,8 @@ static bool flagButton(const char* id, Icon ic, const char* label, bool on, floa
     ImU32 c = lerpCol(P.ink, P.ac, o);
     float fs = ImGui::GetFontSize() * .9f;
     ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, 0, label);
+    float room = w - 27 * S;   // место под подпись: длинная чуть уменьшается, а не обрезается
+    if (ts.x > room && room > 0) { fs *= std::max(.78f, room / ts.x); ts = ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, 0, label); }
     float x = a.x + std::max(4 * S, (w - ts.x - 20 * S) / 2);
     drawIcon(dl, ImVec2(x + 7 * S, a.y + h / 2), 15 * S, ic, c);
     dl->PushClipRect(a, ImVec2(a.x + w - 3 * S, a.y + h), true);
@@ -892,40 +894,19 @@ static void layerSection() {
     tip("Режим наложения слоя: как он смешивается со слоями под ним");
     if (slider(A.folder ? "Непрозрачность папки" : "Непрозрачность слоя", &A.op, 0, 1, "%.0f%%", A.op * 100, "Прозрачность всего выбранного слоя или папки")) cv.touched();
     {
-        float sp = 4 * S, fw = (ImGui::GetContentRegionAvail().x - sp) / 2;   // свойства слоя — сеткой по два, с полными подписями
+        float sp = 4 * S, avail = ImGui::GetContentRegionAvail().x - 2 * sp;   // свойства слоя — в один ряд, ширина по подписи
+        float fs = ImGui::GetFontSize() * .9f, nat[3];
+        const char* names[3] = {"Прозрачность", "Обтравка", "Замок"};
+        for (int k = 0; k < 3; ++k) nat[k] = ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, 0, names[k]).x + 30 * S;
+        float k0 = avail / (nat[0] + nat[1] + nat[2]);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp, sp));
         ImGui::BeginDisabled(A.folder);
-        if (flagButton("lockA", I_ALPHA, "Прозрачность", A.lockA, fw, ("Закрепить прозрачность: краска ложится только на уже нарисованное.\nУдобно красить внутри линий и тени. " + std::string(comboHuman(app.binds["lLockA"]))).c_str())) { A.lockA = !A.lockA; cv.touched(); }
+        if (flagButton("lockA", I_ALPHA, names[0], A.lockA, nat[0] * k0, ("Закрепить прозрачность: краска ложится только на уже нарисованное.\nУдобно красить внутри линий и тени. " + std::string(comboHuman(app.binds["lLockA"]))).c_str())) { A.lockA = !A.lockA; cv.touched(); }
         ImGui::SameLine();
-        if (flagButton("clip", I_CLIP, "Обтравка", A.clip, fw, ("Обтравочная маска: слой виден только там, где нарисован слой ниже.\nТени и блики без выхода за край. " + std::string(comboHuman(app.binds["lClip"]))).c_str())) { A.clip = !A.clip; cv.touched(); }
-        if (flagButton("ref", I_REFLAYER, "Образец", A.ref, fw, "Слой-образец для заливки, как в Clip Studio.\nОтметьте слой с контуром — заливка на любом другом слое возьмёт границы с него.\nВ настройках заливки выберите «Границы: образец».")) { A.ref = !A.ref; cv.touched(); }
+        if (flagButton("clip", I_CLIP, names[1], A.clip, nat[1] * k0, ("Обтравочная маска: слой виден только там, где нарисован слой ниже.\nТени и блики без выхода за край. " + std::string(comboHuman(app.binds["lClip"]))).c_str())) { A.clip = !A.clip; cv.touched(); }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (flagButton("lock", I_LOCK, "Замок", A.locked, fw, "Закрыть слой от случайных изменений")) { A.locked = !A.locked; cv.touched(); }
-        if (!A.folder) {   // маска слоя: скрыть часть, не стирая
-            if (!A.mask.tex) {
-                if (flagButton("maskAdd", I_MASK, "Добавить маску", false, fw * 2 + sp,
-                               "Маска скрывает часть слоя, ничего не стирая.\nНа маске кисть — скрывает, ластик — возвращает. Всегда можно передумать.")) {
-                    if (cv.addMask()) showToast("Маска: кисть скрывает, ластик возвращает");
-                }
-            } else {
-                if (flagButton("maskEdit", I_MASK, A.maskEdit ? "Рисую по маске" : "Рисую по слою", A.maskEdit, fw,
-                               "Включено — кисть и ластик правят маску (скрыть / вернуть).\nВыключено — рисуете по самому слою.")) {
-                    A.maskEdit = !A.maskEdit;
-                    showToast(A.maskEdit ? "Маска: кисть скрывает, ластик возвращает" : "Рисуете по слою");
-                }
-                ImGui::SameLine();
-                if (flagButton("maskMore", I_MORE, "Маска…", false, fw, "Применить или удалить маску")) ImGui::OpenPopup("##maskmenu");
-                if (ImGui::BeginPopup("##maskmenu")) {
-                    windowShadow();
-                    if (ImGui::MenuItem("Применить маску")) cv.removeMask(true);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Скрытое стирается по-настоящему, маска исчезает. Можно отменить.");
-                    if (ImGui::MenuItem("Удалить маску")) cv.removeMask(false);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Маска исчезает, весь слой снова виден");
-                    ImGui::EndPopup();
-                }
-            }
-        }
+        if (flagButton("lock", I_LOCK, names[2], A.locked, nat[2] * k0, "Закрыть слой от случайных изменений")) { A.locked = !A.locked; cv.touched(); }
         ImGui::PopStyleVar();
     }
     grpEnd();
@@ -1038,11 +1019,6 @@ static void layerSection() {
             dl->PushClipRect(ImVec2(nx, pos.y), ImVec2(pos.x + w - badges - 4 * S, pos.y + rowH), true);
             ImFont* lf = sel && g_bold ? g_bold : ImGui::GetFont();
             dl->AddText(lf, ImGui::GetFontSize(), ImVec2(nx, pos.y + (rowH - ImGui::GetFontSize()) / 2), dim ? P.mut : P.ink, L.name.c_str());
-            {   // значки: маска (акцентом, если правится она) и «образец»
-                float ix = pos.x + w - 12 * S;
-                if (L.mask.tex) { drawIcon(dl, ImVec2(ix, pos.y + rowH / 2), 14 * S, I_MASK, L.maskEdit ? P.ac : P.mut); ix -= 18 * S; }
-                if (L.ref) drawIcon(dl, ImVec2(ix, pos.y + rowH / 2), 14 * S, I_REFLAYER, P.mut);
-            }
             dl->PopClipRect();
         }
         if (inDrag) dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + rowH), withA(P.card, .6f), 8 * S);   // то, что тянем, — бледнее

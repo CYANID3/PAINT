@@ -175,7 +175,7 @@ void loadSettings() {
         } else if (k == "curve") f(app.curve);
         else if (k == "fillTol") { f(app.fillTol); app.fillTol = std::clamp(app.fillTol, 0.f, 1.f); }
         else if (k == "fillOp") { f(app.fillOp); app.fillOp = std::clamp(app.fillOp, .01f, 1.f); }
-        else if (k == "fillAll") app.fillSrc = std::clamp(std::atoi(v.c_str()), 0, 2);
+        else if (k == "fillAll") app.fillSrc = std::clamp(std::atoi(v.c_str()), 0, 1);
         else if (k == "fillGrow") app.fillGrow = std::clamp(std::atoi(v.c_str()), 0, 4);
         else if (k == "palette") {
             app.palette.clear();
