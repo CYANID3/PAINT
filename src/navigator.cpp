@@ -19,6 +19,7 @@ struct Nav {
     std::vector<uint8_t> px, row;
     SDL_GLContext gl = nullptr;   // контекст главного окна: после показа кадра возвращаемся к нему
     double lastDraw = 0;
+    bool inFrame = false, force = false;
     ImGuiContext* ctx = nullptr;
     ImFont* bold = nullptr;
     int mode = 0;                 // 0 весь рисунок, 1 свой вид
@@ -74,6 +75,17 @@ void saveGeom() {
 
 bool navIsOpen() { return N.win != nullptr; }
 
+// Пока окно тянут за край, Windows крутит свой цикл и главный цикл программы стоит.
+// Слушатель событий вызывается прямо оттуда — перерисовываем навигатор сразу, в реальном времени.
+static bool SDLCALL navWatch(void*, SDL_Event* e) {
+    if (!N.win || N.inFrame) return true;
+    if (e->type != SDL_EVENT_WINDOW_EXPOSED) return true;   // «показать окно» приходит и во время перетаскивания края — уже с новым размером
+    if (SDL_GetWindowFromEvent(e) != N.win) return true;
+    N.force = true;
+    navFrame();
+    return true;
+}
+
 void navClose(bool remember) {
     if (!N.win) return;
     saveGeom();
@@ -85,6 +97,7 @@ void navClose(bool remember) {
     ImGui::SetCurrentContext(mainCtx);
     SDL_GLContext gl = SDL_GL_GetCurrentContext();
     if (N.fb.tex) { glDeleteFramebuffers(1, &N.fb.fbo); glDeleteTextures(1, &N.fb.tex); N.fb = Tex{}; }
+    SDL_RemoveEventWatch(navWatch, nullptr);
     if (N.tex) SDL_DestroyTexture(N.tex);
     if (N.ren) SDL_DestroyRenderer(N.ren);
     SDL_DestroyWindow(N.win);
@@ -130,6 +143,7 @@ void navOpen() {
     ImGui::SetCurrentContext(mainCtx);
     SDL_GL_MakeCurrent(app.win, gl);
     SDL_ShowWindow(N.win);
+    SDL_AddEventWatch(navWatch, nullptr);   // после рендерера: он первым узнаёт о новом размере
     N.fitOwn = true;
     app.navOpen = true;
     saveSettings();
@@ -156,7 +170,9 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
     if (!N.win) return;
     double t = SDL_GetTicks() / 1000.0;
     static const bool test = getenv("MOLBERT_SELFTEST") != nullptr;
-    if (!snap && !test && t - N.lastDraw < 1 / 40.0) return;   // до 40 кадров в секунду — главному окну не мешает
+    if (!snap && !test && !N.force && t - N.lastDraw < 1 / 40.0) return;   // до 40 кадров в секунду — главному окну не мешает
+    if (N.inFrame) return;
+    N.force = false; N.inFrame = true;
     N.lastDraw = t;
     if (N.gl && SDL_GL_GetCurrentContext() != N.gl) SDL_GL_MakeCurrent(app.win, N.gl);
     ImGuiContext* mainCtx = ImGui::GetCurrentContext();
@@ -168,7 +184,11 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
         float k = (app.dark ? 1000.f : 0.f) + app.uiScale * 10 + app.accent[0] + app.accent[1] * 3 + app.accent[2] * 7;
         if (k != key) { key = k; float sc = SDL_GetWindowDisplayScale(app.win); setupStyle((sc > 0 ? sc : 1) * app.uiScale); }
     }
-    SDL_GetWindowSize(N.win, &N.w, &N.h);
+    {   // окно поменяло размер: свой вид остаётся по центру (обзор и так вписывается сам)
+        int ow = N.w, oh = N.h;
+        SDL_GetWindowSize(N.win, &N.w, &N.h);
+        if (ow > 0 && (ow != N.w || oh != N.h)) { N.x += (N.w - ow) * .5f; N.y += (N.h - oh) * .5f; }
+    }
     int fbw, fbh; SDL_GetWindowSizeInPixels(N.win, &fbw, &fbh);
     fbw = std::max(1, fbw); fbh = std::max(1, fbh);
     Canvas& cv = app.cv;
@@ -298,6 +318,7 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
 
     g_bold = mainBold;
     ImGui::SetCurrentContext(mainCtx);
+    N.inFrame = false;
 }
 
-void navSetModeForTest(int m, bool flip) { N.mode = m; N.flip = flip; N.fitOwn = true; }
+void navSetModeForTest(int m, bool flip) { N.mode = m; N.flip = flip; N.fitOwn = true; if (N.win && flip) SDL_SetWindowSize(N.win, 520, 380); }
