@@ -1359,44 +1359,44 @@ static void brushesSection() {
     auto sets = brushSets();
     if (std::find(sets.begin(), sets.end(), app.brushSet) == sets.end()) app.brushSet = sets.empty() ? "Основные" : sets[0];
     grpBegin("brushes");
-    {   // выбор набора (всплывающая кнопка, как в macOS) и кнопка «+»
-        float fh = ImGui::GetFrameHeight() + 2 * S, full = ImGui::GetContentRegionAvail().x;
-        float bw = full - fh - 6 * S;
+    {   // наборы — ровная сетка одинаковых сегментов (как сегментный переключатель macOS), справа «+»
+        float fh = ImGui::GetFrameHeight() + 4 * S, full = ImGui::GetContentRegionAvail().x;
+        float gw = full;
+        int n = (int)sets.size(), cols = std::max(1, n);
+        ImFont* bf = g_bold ? g_bold : ImGui::GetFont();
+        float fs = ImGui::GetFontSize() * .93f, maxW = 0;
+        for (auto& st : sets) maxW = std::max(maxW, bf->CalcTextSizeA(fs, 1e9f, 0, st.c_str()).x);
+        while (cols > 1 && gw / cols < maxW * .8f + 10 * S) cols = cols > 2 ? (cols + 1) / 2 : 1;   // лучше чуть уменьшить шрифт, чем ставить в столбик
+        int rows = (n + cols - 1) / cols;
+        float cw = gw / cols, gh = rows * fh;
         ImVec2 a = ImGui::GetCursorScreenPos();
-        if (ImGui::InvisibleButton("##set", ImVec2(bw, fh))) ImGui::OpenPopup("##sets");
-        float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.f : 0.f, 26);
-        tip("Набор кистей");
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(a, ImVec2(a.x + bw, a.y + fh), lerpCol(P.fill, P.hv, hv), 8 * S);
-        ImFont* f = g_bold ? g_bold : ImGui::GetFont();
-        dl->AddText(f, ImGui::GetFontSize(), ImVec2(a.x + 10 * S, a.y + (fh - ImGui::GetFontSize()) / 2), P.ink, app.brushSet.c_str());
-        int cnt = 0;
-        for (auto& b : app.brushes) if (b.set == app.brushSet) ++cnt;
-        char nb[16]; std::snprintf(nb, sizeof nb, "%d", cnt);
-        ImVec2 ns = ImGui::CalcTextSize(nb);
-        dl->AddText(ImVec2(a.x + bw - 28 * S - ns.x, a.y + (fh - ns.y) / 2), P.mut, nb);
-        ImVec2 c(a.x + bw - 13 * S, a.y + fh / 2);   // ⌃⌄ как у всплывающих кнопок macOS
-        float r = 3 * S;
-        dl->AddPolyline(std::array<ImVec2, 3>{ImVec2(c.x - r, c.y - 2 * S), ImVec2(c.x, c.y - 2 * S - r), ImVec2(c.x + r, c.y - 2 * S)}.data(), 3, P.mut, 0, 1.5f * S);
-        dl->AddPolyline(std::array<ImVec2, 3>{ImVec2(c.x - r, c.y + 2 * S), ImVec2(c.x, c.y + 2 * S + r), ImVec2(c.x + r, c.y + 2 * S)}.data(), 3, P.mut, 0, 1.5f * S);
-        ImGui::SetNextWindowPos(ImVec2(a.x, a.y + fh + 4 * S));
-        ImGui::SetNextWindowSizeConstraints(ImVec2(bw, 0), ImVec2(1e9f, 1e9f));
-        if (ImGui::BeginPopup("##sets")) {
-            windowShadow();
-            for (auto& st : sets) {
-                int n = 0;
-                for (auto& b : app.brushes) if (b.set == st) ++n;
-                if (ImGui::MenuItem(st.c_str(), std::to_string(n).c_str(), st == app.brushSet)) { app.brushSet = st; saveSettings(); }
-            }
-            ImGui::EndPopup();
+        dl->AddRectFilled(a, ImVec2(a.x + gw, a.y + gh), P.fill, 9 * S);
+        int cur = 0;
+        for (int q = 0; q < n; ++q) if (sets[q] == app.brushSet) cur = q;
+        float px = anim(ImGui::GetID("##setx"), (float)(cur % cols), 22), py = anim(ImGui::GetID("##sety"), (float)(cur / cols), 22);
+        {   // белая «таблетка» выбранного набора плавно переезжает
+            ImVec2 p0(a.x + px * cw + 2 * S, a.y + py * fh + 2 * S), p1(p0.x + cw - 4 * S, p0.y + fh - 4 * S);
+            dl->AddRectFilled(ImVec2(p0.x, p0.y + 1 * S), ImVec2(p1.x, p1.y + 1 * S), IM_COL32(0, 0, 0, app.dark ? 70 : 22), 7 * S);
+            dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : IM_COL32_WHITE, 7 * S);
         }
-        ImGui::SameLine(0, 6 * S);
-        ImVec2 pb = ImGui::GetCursorScreenPos();
-        if (ImGui::InvisibleButton("##add", ImVec2(fh, fh))) ImGui::OpenPopup("##newbrush");
-        float h2 = anim(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.f : 0.f, 26);
-        dl->AddRectFilled(pb, ImVec2(pb.x + fh, pb.y + fh), lerpCol(P.fill, P.hv, h2), 8 * S);
-        drawIcon(dl, ImVec2(pb.x + fh / 2, pb.y + fh / 2), 16 * S, I_PLUS, P.ink);
-        tip("Новая кисть или штамп, библиотека, наборы");
+        for (int q = 0; q < n; ++q) {
+            int c = q % cols, r = q / cols;
+            ImVec2 o(a.x + c * cw, a.y + r * fh);
+            ImGui::SetCursorScreenPos(o);
+            ImGui::PushID(q);
+            if (ImGui::InvisibleButton("set", ImVec2(cw, fh)) && q != cur) { app.brushSet = sets[q]; saveSettings(); }
+            bool hov = ImGui::IsItemHovered();
+            ImGui::PopID();
+            bool on = q == cur;
+            ImFont* f = on ? bf : ImGui::GetFont();
+            float tfs = fs;
+            ImVec2 ts = f->CalcTextSizeA(tfs, 1e9f, 0, sets[q].c_str());
+            if (ts.x > cw - 10 * S) { tfs *= (cw - 10 * S) / ts.x; ts = f->CalcTextSizeA(tfs, 1e9f, 0, sets[q].c_str()); }
+            dl->AddText(f, tfs, ImVec2(std::floor(o.x + (cw - ts.x) / 2), std::floor(o.y + (fh - ts.y) / 2)), on || hov ? P.ink : lerpCol(P.ink, P.mut, .45f), sets[q].c_str());
+        }
+        ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + gh));
+        ImGui::Dummy(ImVec2(full, 2 * S));
     }
     float sp = 4 * S, fw = ImGui::GetContentRegionAvail().x;
     int cols = std::max(3, (int)(fw / (76 * S)));
@@ -1408,6 +1408,26 @@ static void brushesSection() {
         if (n % cols) ImGui::SameLine();
         brushCell(i, cw, ch);
         ++n;
+    }
+    {   // последняя плитка — «+»: новая кисть, библиотека, наборы
+        if (n % cols) ImGui::SameLine();
+        ImVec2 pb = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##add", ImVec2(cw, ch))) ImGui::OpenPopup("##newbrush");
+        float h2 = anim(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.f : 0.f, 26);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImU32 lc = lerpCol(P.mut, P.ink, h2);
+        if (h2 > 0) dl->AddRectFilled(pb, ImVec2(pb.x + cw, pb.y + ch), withA(P.fill, h2), 8 * S);
+        for (int side = 0; side < 4; ++side) {   // пунктирная рамка
+            ImVec2 p0 = side == 0 ? pb : side == 1 ? ImVec2(pb.x + cw, pb.y) : side == 2 ? ImVec2(pb.x + cw, pb.y + ch) : ImVec2(pb.x, pb.y + ch);
+            ImVec2 p1 = side == 0 ? ImVec2(pb.x + cw, pb.y) : side == 1 ? ImVec2(pb.x + cw, pb.y + ch) : side == 2 ? ImVec2(pb.x, pb.y + ch) : pb;
+            float len = std::hypot(p1.x - p0.x, p1.y - p0.y), d = 4 * S;
+            for (float t = 9 * S; t < len - 9 * S; t += 2 * d) {
+                float t2 = std::min(t + d, len - 9 * S);
+                dl->AddLine(ImVec2(p0.x + (p1.x - p0.x) * t / len, p0.y + (p1.y - p0.y) * t / len), ImVec2(p0.x + (p1.x - p0.x) * t2 / len, p0.y + (p1.y - p0.y) * t2 / len), withA(lc, .5f), 1.f);
+            }
+        }
+        drawIcon(dl, ImVec2(pb.x + cw / 2, pb.y + ch / 2), 18 * S, I_PLUS, lc);
+        tip("Новая кисть или штамп, библиотека, наборы");
     }
     ImGui::PopStyleVar();
     if (ImGui::BeginPopup("##newbrush")) {
