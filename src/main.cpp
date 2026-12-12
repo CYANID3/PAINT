@@ -1868,7 +1868,7 @@ int main(int argc, char** argv) {
                     cv.beginStroke(b, {950, 700, 1}, blue, TipTex{}); cv.moveStroke({970, 710, 1}); cv.endStroke();
                     cv.beginStroke(b, {1500, 700, 1}, red, TipTex{}); cv.moveStroke({1520, 710, 1}); cv.endStroke();
                     cv.beginStroke(b, {1850, 700, 1}, yel, TipTex{}); cv.moveStroke({1870, 710, 1}); cv.endStroke();
-                    int mi = brushIdx("Смешивание"), pi = brushIdx("Краска");
+                    int mi = brushIdx("Палец"), pi = brushIdx("Палец");
                     selectBrush(mi); Brush mb = app.brushes[mi]; mb.stab = 0;
                     Uint64 tb0 = SDL_GetTicksNS();
                     cv.beginStroke(mb, {670, 540, .8f}, app.color, TipTex{});

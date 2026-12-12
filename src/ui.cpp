@@ -1054,35 +1054,31 @@ static void brushSection() {
         tip("Своя клавиша этой кисти — нажмите и введите");
     }
     {
-        const char* kinds[K_COUNT] = {"Рисует цветом", "Смешивает краски", "Размазывает (палец)", "Размывает", "Краска (смешивается)"};
-        const char* kt[K_COUNT] = {"Обычная кисть: кладёт текущий цвет поверх",
-                                   "Смешивает краски, которые уже на холсте: проведите по границе двух пятен — получится переход",
-                                   "Тянет краску за собой, как пальцем", "Смягчает и размывает под кистью",
-                                   "Кладёт свой цвет и смешивается с краской холста как настоящие краски: жёлтый по синему — зелёный"};
+        // в списке — только понятные типы: обычная, палец, размытие
+        const int show[3] = {K_NORMAL, K_SMUDGE, K_BLUR};
+        const char* kinds[3] = {"Рисует цветом", "Палец: размазывает и смешивает", "Размывает"};
+        const char* kt[3] = {"Обычная кисть: кладёт текущий цвет поверх",
+                             "Тянет и смешивает краски на холсте, как пальцем.\nЦвета смешиваются как настоящие краски: синий + жёлтый = зелёный",
+                             "Смягчает и размывает под кистью"};
+        int cur = b.kind == K_BLUR ? 2 : b.kind == K_NORMAL ? 0 : 1;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Тип");
         ImGui::SameLine(60 * S);
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##kind", kinds[b.kind])) {
-            for (int i = 0; i < K_COUNT; ++i) {
-                if (ImGui::Selectable(kinds[i], b.kind == i)) { b.kind = i; if (i != K_NORMAL) b.erase = false; }
+        if (ImGui::BeginCombo("##kind", kinds[cur])) {
+            for (int i = 0; i < 3; ++i) {
+                if (ImGui::Selectable(kinds[i], cur == i)) { b.kind = show[i]; if (show[i] != K_NORMAL) b.erase = false; }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kt[i]);
             }
             ImGui::EndCombo();
         }
-        tip(kt[b.kind]);
+        tip(kt[cur]);
     }
     brushPreview(b);
-    if (b.kind == K_MIX || b.kind == K_SMUDGE || b.kind == K_PAINT)
+    if (b.kind == K_SMUDGE || b.kind == K_MIX || b.kind == K_PAINT)
         toggle("Смешивать как краски", &b.pigment, "Включено — цвета смешиваются как настоящие краски: синий + жёлтый = зелёный, красный + жёлтый = оранжевый.\n"
                                                     "Выключено — как свет на экране: синий + жёлтый = серый.");
-    if (b.kind == K_PAINT) {
-        slider("Подхват краски", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Сколько краски с холста кисть набирает и смешивает со своей.\n0% — чистый цвет кисти.");
-        slider("Длина смешивания", &b.persist, 0, .98f, "%.0f%%", b.persist * 100, "Как долго подхваченная краска остаётся в кисти,\nпрежде чем вернётся её собственный цвет.");
-    } else if (b.kind == K_MIX) {
-        slider("Память цвета", &b.persist, 0, .97f, "%.0f%%", b.persist * 100, "Как далеко кисть тянет подхваченную краску.\nМеньше — мягкое растушёвывание на месте, больше — длинные переходы.");
-        slider("Своя краска", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Сколько текущего цвета добавлять к смешиванию.\n0% — только краски холста, как блендер.");
-    } else if (b.kind == K_SMUDGE) {
+    if (b.kind == K_SMUDGE || b.kind == K_MIX || b.kind == K_PAINT) {
         slider("Сила", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Насколько сильно палец сдвигает краску");
         slider("Длина мазка", &b.persist, 0, .98f, "%.0f%%", b.persist * 100, "Как далеко тянется краска");
     } else if (b.kind == K_BLUR) {
@@ -1315,22 +1311,32 @@ static void minimap() {
     Canvas& cv = app.cv;
     int nw, nh;
     GLuint tex = cv.navTex(nw, nh);
-    float maxW = 210 * S, maxH = 150 * S;
-    float sc = std::min(maxW / nw, maxH / nh);
-    float iw = nw * sc, ih = nh * sc, pad = 8 * S, barH = 26 * S;
-    float W = iw + pad * 2, H = ih + pad * 3 + barH;
     float right = app.zen ? app.winW - 12 * S : app.winW - (app.panelW + 24) * S;
+    {   // весь холст и так виден — карта не нужна
+        bool all = true;
+        float cs[4][2] = {{0, 0}, {(float)cv.w, 0}, {(float)cv.w, (float)cv.h}, {0, (float)cv.h}};
+        for (auto& c : cs) { float sx, sy; toScreen(c[0], c[1], sx, sy); if (sx < 66 * S || sx > right + 12 * S || sy < app.titleH || sy > app.winH) all = false; }
+        static bool held = false;
+        if (all && !held) return;
+        held = ImGui::IsMouseDown(0) && held;
+    }
+    static bool hovered = false;
+    float maxW = 150 * S, maxH = 105 * S;
+    float sc = std::min(maxW / nw, maxH / nh);
+    float iw = nw * sc, ih = nh * sc, pad = 6 * S, barH = 24 * S;
+    float W = iw + pad * 2, H = ih + pad * 2 + (hovered ? barH + pad : 0);
     ImGui::SetNextWindowPos(ImVec2(right - W, app.winH - 12 * S - H), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(W, H), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(hovered ? 1.f : .55f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * S);
     ImGui::Begin("##minimap", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                            ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollWithMouse);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 ia = ImGui::GetCursorScreenPos();
-    dl->AddRectFilled(ia, ImVec2(ia.x + iw, ia.y + ih), IM_COL32_WHITE, 4 * S);
-    dl->AddImage((ImTextureID)(intptr_t)tex, ia, ImVec2(ia.x + iw, ia.y + ih));
-    dl->AddRect(ia, ImVec2(ia.x + iw, ia.y + ih), P.edge, 4 * S);
+    ImU32 tint = hovered ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 150);   // в покое — полупрозрачная
+    dl->AddRectFilled(ia, ImVec2(ia.x + iw, ia.y + ih), tint, 4 * S);
+    dl->AddImage((ImTextureID)(intptr_t)tex, ia, ImVec2(ia.x + iw, ia.y + ih), ImVec2(0, 0), ImVec2(1, 1), tint);
     ImGui::InvisibleButton("map", ImVec2(iw, ih));
     if (ImGui::IsItemActive()) {   // центр вида — в точку щелчка
         ImVec2 m = ImGui::GetIO().MousePos;
@@ -1349,7 +1355,13 @@ static void minimap() {
     for (int i = 0; i < 4; ++i) dl->AddLine(q[i], q[(i + 1) % 4], IM_COL32(255, 255, 255, 230), 3 * S);
     for (int i = 0; i < 4; ++i) dl->AddLine(q[i], q[(i + 1) % 4], P.ac, 1.5f * S);
     dl->PopClipRect();
-    // строка масштаба: − 100% + вписать
+    hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || ImGui::IsItemActive();
+    if (!hovered && !ImGui::IsMouseHoveringRect(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + W, ImGui::GetWindowPos().y + H))) {
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+        return;
+    }
+    // строка масштаба (только при наведении): − 100% + вписать
     ImGui::SetCursorScreenPos(ImVec2(ia.x, ia.y + ih + pad));
     float bw = barH, gap = 4 * S;
     auto small = [&](const char* id, Icon ic, const char* t, const char* act) {

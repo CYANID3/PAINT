@@ -6,23 +6,18 @@
 #include <sstream>
 
 std::vector<Brush> defaultBrushes() {
-    std::vector<Brush> b(9);
+    std::vector<Brush> b(7);
     // Ручка — чёткая и непрозрачная; кисть — мягкая, набирается нажимом; маркер — ровный полупрозрачный.
     b[0].name = "Ручка";    b[0].size = 4;   b[0].op = 1;   b[0].flow = 1;   b[0].hard = .92f; b[0].sp = .05f; b[0].stab = 5; b[0].ps = true;  b[0].po = false;
     b[1].name = "Кисть";    b[1].size = 30;  b[1].op = 1;   b[1].flow = .12f; b[1].hard = .35f; b[1].sp = .12f; b[1].stab = 2; b[1].ps = true;  b[1].po = true;
     b[2].name = "Маркер";   b[2].size = 16;  b[2].op = .55f; b[2].flow = 1;  b[2].hard = .8f;  b[2].sp = .05f; b[2].stab = 3; b[2].ps = false; b[2].po = false;
     b[3].name = "Аэрограф"; b[3].size = 140; b[3].op = .5f; b[3].flow = .05f; b[3].hard = 0;   b[3].sp = .06f; b[3].stab = 0; b[3].ps = false; b[3].po = true;
     b[4].name = "Ластик";   b[4].size = 40;  b[4].op = 1;   b[4].flow = 1;   b[4].hard = .8f;  b[4].sp = .06f; b[4].stab = 0; b[4].ps = true;  b[4].po = false; b[4].erase = true;
-    // Смешивающие: подхватывают краску с холста (как «Акварель» в SAI), палец размазывает, размытие смягчает.
-    // «Смешивание» только смешивает краску на холсте (своего цвета не добавляет), палец размазывает, размытие смягчает.
-    b[5].name = "Смешивание"; b[5].size = 90; b[5].op = 1; b[5].flow = .6f;  b[5].hard = 0;    b[5].sp = .1f; b[5].stab = 2; b[5].ps = true;  b[5].po = true; b[5].kind = K_MIX;    b[5].mix = 0;    b[5].persist = .5f;
-    b[6].name = "Палец";      b[6].size = 50; b[6].op = 1; b[6].flow = .95f; b[6].hard = .15f; b[6].sp = .04f; b[6].stab = 0; b[6].ps = true;  b[6].po = true; b[6].kind = K_SMUDGE; b[6].mix = .85f; b[6].persist = .9f;
-    b[7].name = "Размытие";   b[7].size = 80; b[7].op = 1; b[7].flow = .6f;  b[7].hard = .1f;  b[7].sp = .08f; b[7].stab = 0; b[7].ps = false; b[7].po = true; b[7].kind = K_BLUR;   b[7].mix = .5f;
-    // «Краска» кладёт свой цвет и смешивается с краской холста как пигменты: жёлтый по синему — зелёный
-    b[8].name = "Краска"; b[8].size = 36; b[8].op = 1; b[8].flow = .85f; b[8].hard = .55f; b[8].sp = .05f; b[8].stab = 2; b[8].ps = true; b[8].po = true;
-    b[8].kind = K_PAINT; b[8].mix = .45f; b[8].persist = .7f;
-    const char* keys[9] = {"1", "2", "3", "4", "", "5", "6", "7", "8"};   // у ластика — E
-    for (int i = 0; i < 9; ++i) b[i].key = keys[i];
+    // Палец размазывает и смешивает краски как настоящие (синий + жёлтый = зелёный), размытие смягчает.
+    b[5].name = "Палец";    b[5].size = 50; b[5].op = 1; b[5].flow = .95f; b[5].hard = .15f; b[5].sp = .04f; b[5].stab = 0; b[5].ps = true;  b[5].po = true; b[5].kind = K_SMUDGE; b[5].mix = .85f; b[5].persist = .9f;
+    b[6].name = "Размытие"; b[6].size = 80; b[6].op = 1; b[6].flow = .6f;  b[6].hard = .1f;  b[6].sp = .08f; b[6].stab = 0; b[6].ps = false; b[6].po = true; b[6].kind = K_BLUR;   b[6].mix = .5f;
+    const char* keys[7] = {"1", "2", "3", "4", "", "5", "6"};   // у ластика — E
+    for (int i = 0; i < 7; ++i) b[i].key = keys[i];
     return b;
 }
 
@@ -45,20 +40,12 @@ std::vector<LibBrush> libraryBrushes() {
     add("Заливка цветом", "Большая мягкая кисть для теней и света", mk("Мягкая кисть", 70, .22f, 0, .06f, 0, false, true));
     add("Заливка цветом", "Плотная кисть с чётким краем — заливать формы", mk("Жёсткая кисть", 30, .85f, .9f, .05f, 0, true, false));
     { Brush b = mk("Мел", 22, .45f, .55f, .14f, 0, true, true); b.scatter = .35f; b.jitter = 1; add("Заливка цветом", "Рыхлый, зернистый мазок", b); }
-    { Brush b = mk("Акварель", 40, .5f, .25f, .06f, 2, true, true); b.kind = K_MIX; b.mix = .55f; b.persist = .55f;
-      add("Смешивание", "Как «Акварель» в SAI: краска кисти смешивается с краской на холсте", b); }
-    { Brush b = mk("Гуашь", 30, .85f, .6f, .05f, 2, true, true); b.kind = K_MIX; b.mix = .8f; b.persist = .35f;
-      add("Смешивание", "Плотная краска, слегка подхватывает цвет под собой", b); }
-    add("Краски", "Кладёт цвет и смешивается с краской на холсте как настоящие краски: жёлтый по синему — зелёный", def[8]);
-    { Brush b = mk("Масло", 44, .9f, .65f, .05f, 2, true, true); b.kind = K_PAINT; b.mix = .6f; b.persist = .8f;
-      add("Краски", "Густая краска: сильно смешивается и тянет за собой цвета холста", b); }
-    { Brush b = mk("Акрил", 28, .95f, .8f, .05f, 2, true, false); b.kind = K_PAINT; b.mix = .2f; b.persist = .4f;
-      add("Краски", "Плотная, кроющая краска: смешивается мало, быстро возвращается к своему цвету", b); }
-    { Brush b = mk("Влажная кисть", 60, .45f, .2f, .05f, 2, true, true); b.kind = K_PAINT; b.mix = .7f; b.persist = .85f;
-      add("Краски", "Мягкая влажная кисть для перетекающих цветов", b); }
-    add("Смешивание", "Сливает краски на холсте в плавный переход, своего цвета не кладёт", def[5]);
-    add("Смешивание", "Размазывает краску, как пальцем", def[6]);
-    add("Смешивание", "Смягчает и размывает под кистью", def[7]);
+    add("Смешивание", "Размазывает и смешивает краски, как пальцем: синий с жёлтым дают зелёный", def[5]);
+    { Brush b = def[5]; b.name = "Мягкий палец"; b.size = 90; b.hard = 0; b.mix = .6f; b.persist = .8f; b.sp = .05f;
+      add("Смешивание", "Большой мягкий палец — растушёвывать переходы", b); }
+    { Brush b = def[5]; b.name = "Длинный мазок"; b.size = 40; b.hard = .4f; b.mix = .95f; b.persist = .97f;
+      add("Смешивание", "Тянет краску далеко, как густое масло", b); }
+    add("Смешивание", "Смягчает и размывает под кистью", def[6]);
     add("Ластики", "Обычный ластик", def[4]);
     { Brush b = mk("Мягкий ластик", 70, .3f, 0, .06f, 0, false, true); b.erase = true; add("Ластики", "Стирает мягко, слоями — подчищать свет и тени", b); }
     { Brush b = mk("Жёсткий ластик", 16, 1, .95f, .04f, 0, true, false); b.erase = true; add("Ластики", "Чёткий край — подчищать лайн", b); }
@@ -236,37 +223,31 @@ void loadSettings() {
                 std::string n = b.name; b = def[i]; b.name = n;
             }
     }
-    if (brushVer < 3) {   // новые стандартные кисти: смешивание, палец, размытие
+    if (brushVer < 4) {   // у каждой кисти своя клавиша
         auto def = defaultBrushes();
-        for (int i = 5; i < 8; ++i) {
-            bool has = false;
-            for (auto& b : app.brushes) if (b.name == def[i].name) has = true;
-            if (!has) app.brushes.push_back(def[i]);
-        }
+        for (auto& b : app.brushes) for (auto& d : def) if (b.name == d.name) b.key = d.key;
     }
-    if (brushVer < 4) {   // у каждой кисти своя клавиша; новые настройки смешивающих кистей
+    if (brushVer < 7) {   // убраны «Смешивание» и «Краска»: смешивает палец; стандартные палец и размытие — 5 и 6
         auto def = defaultBrushes();
-        for (auto& b : app.brushes) {
-            for (auto& d : def) if (b.name == d.name) {
-                b.key = d.key;
-                if (b.kind != K_NORMAL && b.kind == d.kind) { std::string k = b.key; b = d; b.key = k; }
-            }
+        app.brushes.erase(std::remove_if(app.brushes.begin(), app.brushes.end(), [](const Brush& x) {
+            return (x.name == "Смешивание" && x.kind == K_MIX) || (x.name == "Краска" && x.kind == K_PAINT);
+        }), app.brushes.end());
+        for (auto& x : app.brushes) {
+            if (x.kind == K_MIX || x.kind == K_PAINT) x.kind = K_SMUDGE;
+            x.pigment = true;
         }
-        const char* spare[] = {"8", "9", "0"};
-        int si = 0;
-        for (auto& b : app.brushes) if (b.key.empty() && !b.erase && si < 3) b.key = spare[si++];
-    }
-    if (brushVer < 5) {   // новая кисть «Краска» и смешивание как у настоящих красок
-        auto def = defaultBrushes();
-        if (std::none_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == def[8].name; })) {
-            Brush k = def[8];
-            for (auto& x : app.brushes) if (x.key == k.key) k.key.clear();
-            app.brushes.push_back(k);
+        for (auto& d : def) {
+            if (d.kind == K_NORMAL) continue;
+            auto it = std::find_if(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == d.name; });
+            if (it == app.brushes.end()) { app.brushes.push_back(d); continue; }
+            it->key = d.key;
         }
-        for (auto& x : app.brushes) x.pigment = true;
+        for (auto& x : app.brushes) {   // одна клавиша — одна кисть
+            if (x.key.empty()) continue;
+            for (auto& d : def) if (d.key == x.key && d.name != x.name) x.key.clear();
+        }
+        if (app.brushes.empty()) app.brushes = def;
     }
-    if (brushVer < 6)   // смешивание стало спектральным и тяжелее: отпечатки чуть реже, мазок так же плавный
-        for (auto& x : app.brushes) if (x.name == "Смешивание" && x.kind == K_MIX && x.sp < .1f) x.sp = .1f;
     fixBindConflicts();
     if (app.radialItems.size() < 2) app.radialItems = defaultRadial();
     if (app.cur < 0 || app.cur >= (int)app.brushes.size()) app.cur = 0;
@@ -288,7 +269,7 @@ void saveSettings() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=6\n";
+    o += "brushVer=7\n";
     std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
                   app.wheelRecent, app.radialLabels);
     o += buf;
