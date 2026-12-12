@@ -23,6 +23,39 @@ std::vector<Brush> defaultBrushes() {
     return b;
 }
 
+// Библиотека: готовые кисти (по мотивам стандартного набора SAI и привычных инструментов), их можно добавить к своим.
+std::vector<LibBrush> libraryBrushes() {
+    std::vector<LibBrush> v;
+    auto add = [&](const char* group, const char* desc, Brush b) { v.push_back({group, desc, b}); };
+    auto mk = [](const char* n, float size, float flow, float hard, float sp, int stab, bool ps, bool po) {
+        Brush b; b.name = n; b.size = size; b.flow = flow; b.hard = hard; b.sp = sp; b.stab = stab; b.ps = ps; b.po = po; return b;
+    };
+    auto def = defaultBrushes();
+    add("Линия", "Тонкая ровная линия для скетча и лайна", def[0]);
+    { Brush b = mk("Карандаш", 4, .55f, .7f, .06f, 2, true, true); b.scatter = .12f; add("Линия", "Сухая зернистая линия, светлее при слабом нажиме", b); }
+    add("Линия", "Твёрдый край без растушёвки, толщина от нажима — для чёткого лайна", mk("Бинарное перо", 3, 1, 1, .04f, 3, true, false));
+    add("Линия", "Классическое перо: сильно меняет толщину от нажима", mk("G-перо", 9, 1, .95f, .04f, 5, true, false));
+    add("Линия", "Мягкая тушь, плавные утолщения, линия сглаживается", mk("Тушь", 14, .95f, .85f, .05f, 7, true, true));
+    add("Заливка цветом", "Мягкая кисть с подложкой краски", def[1]);
+    add("Заливка цветом", "Полупрозрачный маркер, слои краски не набегают внутри мазка", def[2]);
+    add("Заливка цветом", "Широкое мягкое напыление", def[3]);
+    add("Заливка цветом", "Большая мягкая кисть для теней и света", mk("Мягкая кисть", 70, .22f, 0, .06f, 0, false, true));
+    add("Заливка цветом", "Плотная кисть с чётким краем — заливать формы", mk("Жёсткая кисть", 30, .85f, .9f, .05f, 0, true, false));
+    { Brush b = mk("Мел", 22, .45f, .55f, .14f, 0, true, true); b.scatter = .35f; b.jitter = 1; add("Заливка цветом", "Рыхлый, зернистый мазок", b); }
+    { Brush b = mk("Акварель", 40, .5f, .25f, .06f, 2, true, true); b.kind = K_MIX; b.mix = .55f; b.persist = .55f;
+      add("Смешивание", "Как «Акварель» в SAI: краска кисти смешивается с краской на холсте", b); }
+    { Brush b = mk("Гуашь", 30, .85f, .6f, .05f, 2, true, true); b.kind = K_MIX; b.mix = .8f; b.persist = .35f;
+      add("Смешивание", "Плотная краска, слегка подхватывает цвет под собой", b); }
+    add("Смешивание", "Сливает краски на холсте в плавный переход, своего цвета не кладёт", def[5]);
+    add("Смешивание", "Размазывает краску, как пальцем", def[6]);
+    add("Смешивание", "Смягчает и размывает под кистью", def[7]);
+    add("Ластики", "Обычный ластик", def[4]);
+    { Brush b = mk("Мягкий ластик", 70, .3f, 0, .06f, 0, false, true); b.erase = true; add("Ластики", "Стирает мягко, слоями — подчищать свет и тени", b); }
+    { Brush b = mk("Жёсткий ластик", 16, 1, .95f, .04f, 0, true, false); b.erase = true; add("Ластики", "Чёткий край — подчищать лайн", b); }
+    for (auto& x : v) x.b.key.clear();
+    return v;
+}
+
 std::string brushLine(const Brush& b) {
     char buf[700];
     std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s", b.name.c_str(), b.size, b.op,
@@ -96,7 +129,8 @@ void loadSettings() {
     for (auto& a : actions()) app.binds[a.id] = a.def;
     app.brushes = defaultBrushes();
     app.radialItems = defaultRadial();
-    app.panelOrder = {"layers", "color", "brush", "nav", "pen"};
+    app.panelOrder = {"color", "brushes", "brush", "layers", "ref", "pen"};
+    app.panelCollapsed = {{"ref", true}, {"pen", true}};
     g_explicitBinds.clear();
     app.recent = {{.11f, .11f, .13f}, {1, 1, 1}, {1, .35f, .21f}, {.18f, .44f, .93f}, {.95f, .76f, .31f}, {.23f, .62f, .36f}};
     size_t n = 0;
@@ -145,6 +179,13 @@ void loadSettings() {
             for (auto& a : actions()) if (id == a.id && v != a.def) g_explicitBinds.push_back(id);
             if (known) app.binds[id] = v;
         }
+        else if (k == "panelW") { f(app.panelW); app.panelW = std::clamp(app.panelW, 240.f, 600.f); }
+        else if (k == "radialScale") { f(app.radialScale); app.radialScale = std::clamp(app.radialScale, .7f, 1.6f); }
+        else if (k == "wheelScale") { f(app.wheelScale); app.wheelScale = std::clamp(app.wheelScale, .7f, 1.6f); }
+        else if (k == "wheelRecent") app.wheelRecent = std::clamp(std::atoi(v.c_str()), 0, 16);
+        else if (k == "radialLabels") app.radialLabels = v == "1";
+        else if (k == "refPath") app.refPath = v;
+        else if (k == "showMap") app.showMap = v == "1";
         else if (k == "gridSize") { f(app.gridSize); app.gridSize = std::clamp(app.gridSize, 4.f, 1000.f); }
         else if (k == "wandTol") { f(app.wandTol); app.wandTol = std::clamp(app.wandTol, 0.f, 1.f); }
         else if (k == "wandAll") app.wandAll = v == "1";
@@ -164,9 +205,16 @@ void loadSettings() {
         else if (k == "recentFile") { if (app.recentFiles.size() < 10) app.recentFiles.push_back(v); }
         else if (k == "panelOrder") {
             std::vector<std::string> o;
-            for (auto& s : split(v, '|')) if (s == "layers" || s == "color" || s == "brush" || s == "pen" || s == "nav") o.push_back(s);
-            if (std::find(o.begin(), o.end(), "nav") == o.end()) { auto it = std::find(o.begin(), o.end(), "pen"); o.insert(it, "nav"); }
-            if (o.size() == 5) app.panelOrder = o;
+            static const char* known[] = {"color", "brushes", "brush", "layers", "ref", "pen"};
+            for (auto& x : split(v, '|')) for (auto* kn : known) if (x == kn && std::find(o.begin(), o.end(), x) == o.end()) o.push_back(x);
+            auto ins = [&](const char* id, const char* before) {   // новые разделы — на разумное место
+                if (std::find(o.begin(), o.end(), id) != o.end()) return;
+                auto it = std::find(o.begin(), o.end(), before);
+                o.insert(it, id);
+            };
+            ins("brushes", "brush"); ins("ref", "pen");
+            for (auto* kn : known) if (std::find(o.begin(), o.end(), kn) == o.end()) o.push_back(kn);
+            app.panelOrder = o;
         } else if (k.rfind("collapsed.", 0) == 0) app.panelCollapsed[k.substr(10)] = v == "1";
     }
     if (!br.empty()) app.brushes = br;
@@ -219,6 +267,11 @@ void saveSettings() {
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
     o += "brushVer=4\n";
+    std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
+                  app.wheelRecent, app.radialLabels);
+    o += buf;
+    o += "refPath=" + app.refPath + "\n";
+    o += std::string("showMap=") + (app.showMap ? "1" : "0") + "\n";
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,
                   app.autosaveMin, app.timelapse, app.perspSnap);
     o += buf;

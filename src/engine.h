@@ -166,6 +166,13 @@ struct Canvas {
     void scaleImage(int nw, int nh);
     bool cropToSel();
 
+    // фильтры с предпросмотром (размытие слоя)
+    bool filterBegin();
+    void blurPreview(float radius);
+    void filterApply();
+    void filterCancel();
+    bool filtering() const { return fltId != 0; }
+
     // коррекция
     AdjP adj;
     bool adjPreview = false;
@@ -230,6 +237,8 @@ private:
     bool hasCarried = false;
     std::vector<float> patch;
     int patchN = 0;
+    std::vector<uint8_t> fltBefore;   // слой до фильтра
+    int fltId = 0;
 
     void dab(float x, float y, float pr);
     void emit(float x, float y, float s, float a, float r);

@@ -97,7 +97,8 @@ void main(){
   float a;
   if(uTip==1 && uKeep==1){ o=texture(uTipCol, vC*0.5+0.5)*vA; return; }
   if(uTip==1){ a=texture(uTipTex, vC*0.5+0.5).a; }
-  else { float d=length(vC); float fw=max(fwidth(d)*1.2, 0.0001); float e=min(uHard, 1.0-fw); a=1.0-smoothstep(e,1.0,d); }
+  else { float d=length(vC); float fw=max(fwidth(d)*1.2, 0.0001); float e=min(uHard, 1.0-fw); a=1.0-smoothstep(e,1.0,d);
+         a=pow(a, 1.0+max(0.0,0.5-uHard)*4.0); }   // сильное размытие края — мягкий спад, как у аэрографа
   a*=vA; o=vec4(uCol*a,a);
 })";
 
@@ -339,6 +340,7 @@ bool Canvas::canPaint(std::string* why) {
     Layer& L = active();
     if (L.folder) return say("Выбрана папка — выберите слой внутри неё");
     if (L.locked) return say("Слой закрыт от изменений — снимите замок");
+    if (fltId) return say("Сначала примените или отмените размытие");
     if (!L.vis || hiddenByParent(ai)) return say("Слой скрыт — включите его, чтобы рисовать");
     return true;
 }
@@ -400,7 +402,7 @@ void Canvas::cpuDab(float x, float y, float s, float a) {
         if (d >= 1) return 0.f;
         if (d <= hard) return 1.f;
         float t = (d - hard) / (1 - hard);
-        return 1 - t * t * (3 - 2 * t);
+        return 1 - t * t * (3 - 2 * t);   // смешивающим кистям мягкий спад не нужен: иначе мазок полосатит
     };
     bool lockA = active().lockA;
     auto selAt = [&](size_t i) { return sel.empty() ? 1.f : sel[i] / 255.f; };
@@ -1401,6 +1403,82 @@ bool Canvas::cropToSel() {
     Rect b = selBox;
     resizeCanvas(b.w(), b.h(), -b.x0, -b.y0);
     return true;
+}
+
+// ---------------------------------------------------------------- размытие слоя
+static void boxPass(std::vector<float>& a, std::vector<float>& tmp, int W, int H, int r, bool horiz) {
+    int n = horiz ? W : H, lines = horiz ? H : W;
+    for (int l = 0; l < lines; ++l) {
+        auto at = [&](int i) -> float* { return horiz ? &a[(size_t(l) * W + i) * 4] : &a[(size_t(i) * W + l) * 4]; };
+        auto out = [&](int i) -> float* { return horiz ? &tmp[(size_t(l) * W + i) * 4] : &tmp[(size_t(i) * W + l) * 4]; };
+        float sum[4] = {0, 0, 0, 0};
+        int cnt = 0;
+        for (int k = 0; k <= std::min(r, n - 1); ++k) { for (int c = 0; c < 4; ++c) sum[c] += at(k)[c]; ++cnt; }
+        for (int i = 0; i < n; ++i) {
+            for (int c = 0; c < 4; ++c) out(i)[c] = sum[c] / cnt;
+            int add = i + r + 1, rem = i - r;
+            if (add < n) { for (int c = 0; c < 4; ++c) sum[c] += at(add)[c]; ++cnt; }
+            if (rem >= 0) { for (int c = 0; c < 4; ++c) sum[c] -= at(rem)[c]; --cnt; }
+        }
+    }
+    a.swap(tmp);
+}
+
+bool Canvas::filterBegin() {
+    if (fltId) return true;
+    if (!canPaint()) return false;
+    fltBefore = read(active().t, Rect{0, 0, w, h});
+    fltId = active().id;
+    return true;
+}
+
+// Гаусс через три прохода «коробкой» по premultiplied-пикселям; с выделением — только внутри.
+void Canvas::blurPreview(float radius) {
+    if (!fltId) return;
+    LayerP L = byId(fltId);
+    if (!L) { fltId = 0; return; }
+    std::vector<uint8_t> out = fltBefore;
+    int pad = (int)std::ceil(radius * 1.6f) + 2;
+    Rect r = sel.empty() ? Rect{0, 0, w, h} : Rect{std::max(0, selBox.x0 - pad), std::max(0, selBox.y0 - pad), std::min(w, selBox.x1 + pad), std::min(h, selBox.y1 + pad)};
+    if (radius >= .5f && !r.empty()) {
+        int W = r.w(), H = r.h();
+        std::vector<float> a(size_t(W) * H * 4), tmp(a.size());
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W * 4; ++x) a[size_t(y) * W * 4 + x] = fltBefore[(size_t(y + r.y0) * w + r.x0) * 4 + x];
+        float sigma = radius / 2;   // радиус ≈ 2σ
+        int bx = std::max(1, (int)std::lround(std::sqrt(12 * sigma * sigma / 3 + 1) / 2));
+        for (int k = 0; k < 3; ++k) { boxPass(a, tmp, W, H, bx, true); boxPass(a, tmp, W, H, bx, false); }
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+            size_t gi = size_t(y + r.y0) * w + (x + r.x0);
+            float k = sel.empty() ? 1.f : sel[gi] / 255.f;
+            if (k <= 0) continue;
+            uint8_t* d = &out[gi * 4];
+            const float* b = &a[(size_t(y) * W + x) * 4];
+            float n[4];
+            for (int c = 0; c < 4; ++c) n[c] = d[c] * (1 - k) + b[c] * k;
+            if (L->lockA) { float oa = d[3]; if (n[3] > .01f) { for (int c = 0; c < 3; ++c) n[c] *= oa / n[3]; n[3] = oa; } else n[0] = n[1] = n[2] = n[3] = 0; }
+            for (int c = 0; c < 4; ++c) d[c] = (uint8_t)std::lround(std::clamp(n[c], 0.f, 255.f));
+        }
+    }
+    write(L->t, Rect{0, 0, w, h}, out);
+    fullDirty = true;
+}
+
+void Canvas::filterApply() {
+    if (!fltId) return;
+    LayerP L = byId(fltId);
+    fltId = 0;
+    if (!L) { fltBefore.clear(); return; }
+    std::vector<uint8_t> after = read(L->t, Rect{0, 0, w, h});
+    if (after != fltBefore) pushPixels(*L, Rect{0, 0, w, h}, std::move(fltBefore), std::move(after));
+    fltBefore.clear();
+}
+
+void Canvas::filterCancel() {
+    if (!fltId) return;
+    if (LayerP L = byId(fltId)) write(L->t, Rect{0, 0, w, h}, fltBefore);
+    fltId = 0;
+    fltBefore.clear();
+    fullDirty = true;
 }
 
 void Canvas::applyAdjust() {

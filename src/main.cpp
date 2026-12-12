@@ -63,11 +63,14 @@ static const std::vector<Action> ACTS = {
     {"grid", "Сетка", "Ctrl+'", false, false, "Сетка"},
     {"persp", "Перспективная сетка", "P", false, false, "Перспектива"},
     {"gray", "Просмотр в оттенках серого", "Y", false, false, "Ч/б"},
-    {"reference", "Окно-референс", "Shift+R", false, false, "Референс"},
+    {"reference", "Референс в панели", "Shift+R", false, false, "Референс"},
+    {"minimap", "Миникарта", "", false, false, "Миникарта"},
     {"canvasSize", "Размер холста", "Ctrl+Alt+C", false, false, "Холст"},
     {"imageSize", "Размер изображения", "Ctrl+Alt+I", false, false, "Размер"},
     {"crop", "Обрезать по выделению", "", false, false, "Обрезать"},
     {"adjust", "Коррекция цвета слоя", "Ctrl+U", false, false, "Коррекция"},
+    {"blurLayer", "Размыть слой", "", false, false, "Размыть слой"},
+    {"library", "Библиотека кистей", "", false, false, "Библиотека"},
     {"flipH", "Отразить слой по горизонтали", "", false, false, "Отразить слой"},
     {"flipV", "Отразить слой по вертикали", "", false, false, "Отразить ↕"},
     {"lNew", "Новый слой", "Shift+N", false, false, "Новый слой"},
@@ -141,7 +144,7 @@ void flipView() {
 void fitView() {
     float sc = SDL_GetWindowDisplayScale(app.win) * app.uiScale;
     bool wide = app.winW > 760 * sc;
-    float l = wide ? 70 * sc : 0, r = (wide && !app.zen) ? app.winW - 306 * sc : (float)app.winW;
+    float l = wide ? 70 * sc : 0, r = (wide && !app.zen) ? app.winW - (app.panelW + 16) * sc : (float)app.winW;
     float top = app.titleH, hh = app.winH - top;
     app.v.r = 0; app.v.f = false;
     app.v.z = std::min({(r - l - 40 * sc) / app.cv.w, (hh - 80 * sc) / (float)app.cv.h, 4.f});
@@ -510,8 +513,14 @@ static void refSet(const uint8_t* img, int w, int h, const std::string& path) {
     glDeleteFramebuffers(1, &t.fbo);
     app.refTex = t.tex; app.refW = w; app.refH = h;
     app.refPx.assign(img, img + size_t(w) * h * 4);
-    app.refPath = path;
+    if (path.empty()) {   // из буфера — сохраняем копию, чтобы референс остался и после перезапуска
+        std::string keep = app.prefDir + "reference.png";
+        stbi_write_png_compression_level = 3;
+        if (stbi_write_png(keep.c_str(), w, h, 4, img, w * 4)) app.refPath = keep;
+        else app.refPath.clear();
+    } else app.refPath = path;
     app.showRef = true;
+    app.panelCollapsed["ref"] = false;
 }
 
 void refLoad(const std::string& path) {
@@ -1067,7 +1076,10 @@ void runAction(const std::string& id) {
     else if (id == "grid") app.grid = !app.grid;
     else if (id == "persp") { app.persp = app.persp ? 0 : 2; if (app.persp) { perspReset(); showToast("Перспектива: перетаскивайте точки схода. Прямые — по линиям (зажмите Z)"); } }
     else if (id == "gray") { app.gray = !app.gray; showToast(app.gray ? "Оттенки серого — проверка тона" : "Цветной просмотр"); }
-    else if (id == "reference") app.showRef = !app.showRef;
+    else if (id == "blurLayer") { std::string why; if (cv.canPaint(&why) && cv.filterBegin()) app.showBlur = true; else showToast(why); }
+    else if (id == "library") openLibrary();
+    else if (id == "minimap") { app.showMap = !app.showMap; saveSettings(); }
+    else if (id == "reference") { bool c = app.panelCollapsed["ref"]; app.panelCollapsed["ref"] = !c; if (c && app.zen) runAction("zen"); saveSettings(); }
     else if (id == "canvasSize") app.showCanvasSize = true;
     else if (id == "imageSize") app.showImageSize = true;
     else if (id == "crop") { if (app.place.active) placeCommit(); if (cv.cropToSel()) fitView(); else showToast("Сначала выделите область"); }
@@ -1538,6 +1550,12 @@ int main(int argc, char** argv) {
     if (argc > 1) openPath(argv[1]);
     if (getenv("MOLBERT_SELFTEST")) app.showStart = false;
     if (const char* rp = getenv("MOLBERT_REF")) refLoad(rp);   // для проверки окна-референса
+    else if (!app.refPath.empty()) {   // референс с прошлого раза
+        SDL_PathInfo pi;
+        bool col = app.panelCollapsed["ref"];
+        if (SDL_GetPathInfo(app.refPath.c_str(), &pi)) refLoad(app.refPath);
+        app.panelCollapsed["ref"] = col;
+    }
     fitView();
 
     bool vs = app.vsync, dark = app.dark;
@@ -1801,7 +1819,9 @@ int main(int argc, char** argv) {
                 }
                 if (ui == "adjust") { app.cv.selectLayer(1); runAction("adjust"); app.cv.adj.hue = .35f; app.cv.adj.sat = .4f; app.cv.markAll(); }
                 if (ui == "adjustApply") { app.cv.selectLayer(1); app.cv.adj.hue = .35f; app.cv.adjPreview = true; app.cv.applyAdjust(); }
-                if (ui == "ref") { refLoad("/tmp/star.png"); }
+                if (ui == "ref") { refLoad("/tmp/star.png"); app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true; }
+                if (ui == "library") runAction("library");
+                if (ui == "blur") { app.cv.selectLayer(2); runAction("blurLayer"); }
                 if (ui == "imgmenu") ImGui::OpenPopup("##imgmenu");
                 if (ui == "timelapse") {
                     for (int i = 0; i < 12; ++i) {

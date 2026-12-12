@@ -123,7 +123,7 @@ struct App {
     float snapX = 0, snapY = 0, snapDx = 0, snapDy = 0;
 
     // окна
-    bool showCanvasSize = false, showImageSize = false, showAdjust = false, showRef = false;
+    bool showCanvasSize = false, showImageSize = false, showAdjust = false, showRef = false, showBlur = false;
     GLuint refTex = 0;
     int refW = 0, refH = 0;
     std::vector<uint8_t> refPx;   // для пипетки в референсе
@@ -144,6 +144,11 @@ struct App {
     std::vector<std::string> radialItems;
     std::vector<std::string> recentFiles;
     std::vector<std::string> panelOrder;          // порядок разделов боковой панели
+    float panelW = 300;                           // ширина боковой панели (без масштаба)
+    float radialScale = 1, wheelScale = 1;        // размер круговых меню
+    int wheelRecent = 12;                         // сколько недавних цветов вокруг круга
+    bool radialLabels = true;                     // подпись пункта в центре меню
+    bool showMap = true;                          // миникарта в правом нижнем углу
     std::map<std::string, bool> panelCollapsed;
     bool showStart = true, showRadialSetup = false, showExport = false, showSettings = false;
     int settingsTab = -1;       // какую вкладку открыть (-1 — не менять)
@@ -201,6 +206,7 @@ void exportTimelapse();
 void exportBrushes();
 std::vector<std::string> bindConflicts(const std::string& id);
 void perspReset();
+void openLibrary();
 bool placeFromClipboard();
 void placeCommit();
 void placeCancel();
@@ -213,6 +219,8 @@ const char* comboHuman(const std::string& c);
 void loadSettings();
 void saveSettings();
 std::vector<Brush> defaultBrushes();
+struct LibBrush { const char* group; const char* desc; Brush b; };
+std::vector<LibBrush> libraryBrushes();
 std::string brushLine(const Brush& b);
 bool parseBrushLine(const std::string& v, Brush& b);
 extern std::vector<std::string> g_explicitBinds;
