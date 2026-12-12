@@ -80,6 +80,8 @@ typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr;
  X(void, BlendEquation, (GLenum)) \
  X(void, GetIntegerv, (GLenum, GLint*)) \
  X(GLenum, GetError, (void)) \
+ X(void, Finish, (void)) \
+ X(void, Flush, (void)) \
  X(void, PixelStorei, (GLenum, GLint)) \
  X(void, ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*)) \
  X(void, GenTextures, (GLsizei, GLuint*)) \
@@ -139,6 +141,8 @@ SH_GL_FUNCS(SH_GL_DECL)
 #define glBlendEquation sh_glBlendEquation
 #define glGetIntegerv sh_glGetIntegerv
 #define glGetError sh_glGetError
+#define glFinish sh_glFinish
+#define glFlush sh_glFlush
 #define glPixelStorei sh_glPixelStorei
 #define glReadPixels sh_glReadPixels
 #define glGenTextures sh_glGenTextures

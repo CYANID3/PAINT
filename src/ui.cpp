@@ -40,6 +40,43 @@ float anim(ImGuiID id, float target, float speed) {
 }
 float animItem(const char* key, float target, float speed) { return anim(ImGui::GetID(key), target, speed); }
 
+// Пунктирная рамка со скруглёнными углами: штрихи идут ровно по всему контуру, включая углы,
+// и укладываются целым числом — без обрубков и «ступенек».
+void dashRoundRect(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, ImU32 col, float thick, float dash, float gap) {
+    a.x += thick * .5f; a.y += thick * .5f; b.x -= thick * .5f; b.y -= thick * .5f;   // линия целиком внутри
+    r = std::min(r, std::min(b.x - a.x, b.y - a.y) * .5f);
+    std::vector<ImVec2> pts;   // контур по часовой: стороны и дуги углов
+    auto arc = [&](float cx, float cy, float a0) { for (int i = 0; i <= 8; ++i) { float t = a0 + i * 1.5707963f / 8; pts.push_back(ImVec2(cx + std::cos(t) * r, cy + std::sin(t) * r)); } };
+    arc(b.x - r, a.y + r, -1.5707963f);
+    arc(b.x - r, b.y - r, 0);
+    arc(a.x + r, b.y - r, 1.5707963f);
+    arc(a.x + r, a.y + r, 3.1415927f);
+    pts.push_back(pts[0]);
+    std::vector<float> cum(pts.size(), 0.f);   // длина контура до каждой точки
+    for (size_t i = 1; i < pts.size(); ++i) cum[i] = cum[i - 1] + std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    float per = cum.back();
+    if (per <= 0) return;
+    int n = std::max(4, (int)std::lround(per / (dash + gap)));
+    float period = per / n, D = period * dash / (dash + gap);   // ровно n штрихов
+    auto at = [&](float s, size_t& k) {   // точка на контуре на расстоянии s (k — с какого отрезка искать)
+        while (k + 1 < pts.size() - 1 && cum[k + 1] < s) ++k;
+        float L = std::max(1e-6f, cum[k + 1] - cum[k]), u = std::clamp((s - cum[k]) / L, 0.f, 1.f);
+        return ImVec2(pts[k].x + (pts[k + 1].x - pts[k].x) * u, pts[k].y + (pts[k + 1].y - pts[k].y) * u);
+    };
+    size_t k = 0;
+    std::vector<ImVec2> seg;
+    for (int d = 0; d < n; ++d) {
+        float s0 = d * period, s1 = s0 + D;
+        seg.clear();
+        seg.push_back(at(s0, k));
+        size_t kk = k;
+        while (kk + 1 < pts.size() && cum[kk + 1] < s1) { seg.push_back(pts[kk + 1]); ++kk; }   // углы штриха на дуге
+        size_t k2 = k;
+        seg.push_back(at(s1, k2));
+        dl->AddPolyline(seg.data(), (int)seg.size(), col, 0, thick);
+    }
+}
+
 // Мягкая тень под парящей поверхностью (рисуется под окнами).
 void softShadow(ImVec2 a, ImVec2 b, float r, ImDrawList* dl) {
     bool own = dl != nullptr;

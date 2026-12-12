@@ -54,6 +54,7 @@ void softShadow(ImVec2 a, ImVec2 b, float r, ImDrawList* dl = nullptr);
 
 bool popItem(Icon ic, const char* label, const char* right = nullptr, bool checked = false, bool enabled = true, float w = 0);   // строка меню
 void popSep(float w = 0);
+void dashRoundRect(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, ImU32 col, float thick, float dash, float gap);
 void popHeader(const char* t);
 
 // ── части интерфейса ──

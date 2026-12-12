@@ -2308,7 +2308,9 @@ int main(int argc, char** argv) {
     bool zen = app.zen;
     float acc[3] = {app.accent[0], app.accent[1], app.accent[2]};
     int busy = 4;
-    const char* selftest = getenv("MOLBERT_SELFTEST");   // путь к PNG-снимку: проверка без участия человека
+    const char* selftest = getenv("MOLBERT_SELFTEST");
+    const int profN = getenv("MOLBERT_PROF") ? std::atoi(getenv("MOLBERT_PROF")) : 0;   // замер: столько кадров после сценария
+    double profUi = 0, profGl = 0, profNav = 0, profT0 = 0; int profK = 0;   // путь к PNG-снимку: проверка без участия человека
     int frame = 0;
     double lastSave = now();
     bool idleDrawn = false;
@@ -2431,11 +2433,17 @@ int main(int argc, char** argv) {
             if (navIsOpen() && SDL_GetMouseFocus() != app.win) mio.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
             else mio.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
         }
+        double pf0 = now();
+        if (profN && frame >= 8 && getenv("MOLBERT_PROF_BRUSH")) {   // замер: ползунок кисти двигают каждый кадр
+            static int bi = -1; if (bi < 0) { for (int i = 0; i < (int)app.brushes.size(); ++i) if (app.brushes[i].name == getenv("MOLBERT_PROF_BRUSH")) bi = i; if (bi >= 0) selectBrush(bi); }
+            if (bi >= 0) app.brushes[bi].size = 20 + (frame % 20);
+        }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         drawUI();
         ImGui::Render();
+        double pf1 = now();
 
         app.cv.liqFlush();
         app.cv.update();
@@ -2469,6 +2477,9 @@ int main(int argc, char** argv) {
         app.cv.crisp = app.crispZoom; app.cv.pxPerfect = app.pxPerfect;
         app.cv.drawView(m, fbw, fbh, app.v.z, app.dark, app.gray);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        if (profN) glFinish();
+        double pf2 = now();
+        if (profN && frame >= 8 && frame < 8 + profN) { profUi += pf1 - pf0; profGl += pf2 - pf1; ++profK; }
         if (selftest) {
             ++frame; busy = 3;
             if (frame == 3) {   // несколько мазков разными кистями, слой, отмена
@@ -2772,7 +2783,9 @@ int main(int argc, char** argv) {
                     openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 0;
                 }
             }
-            if (frame == 8) {
+            if (profN && frame > 3 && frame < 8 + profN) { app.uiAnimating = true; if (frame == 8) profT0 = now(); }
+            if (profN && frame == 8 + profN) SDL_Log("prof: ui %.2f ms, gl %.2f ms, nav %.2f ms, frame %.2f ms (%d кадров)", profUi / profK * 1000, profGl / profK * 1000, profNav / profK * 1000, (now() - profT0) / profK * 1000, profK);
+            if (frame == 8 + profN) {
                 std::vector<uint8_t> px(size_t(fbw) * fbh * 4);
                 glReadPixels(0, 0, fbw, fbh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
                 stbi_flip_vertically_on_write(1);
@@ -2789,11 +2802,13 @@ int main(int argc, char** argv) {
             }
         }
         SDL_GL_SwapWindow(app.win);
-        if (selftest && frame == 8 && navIsOpen()) {   // самопроверка навигатора: его кадр рядом со снимком
+        double pn0 = now();
+        if (selftest && frame == 8 + profN && navIsOpen()) {   // самопроверка навигатора: его кадр рядом со снимком
             std::vector<uint8_t> np; int nw = 0, nh = 0;
             navFrame(&np, &nw, &nh);
             stbi_write_png((std::string(selftest) + ".nav.png").c_str(), nw, nh, 4, np.data(), nw * 4);   // уже сверху вниз
         } else navFrame();
+        if (profN && navIsOpen()) { glFinish(); if (frame > 8 && frame <= 8 + profN) profNav += now() - pn0; }
         updateTitle();
         busy--;
         if (now() - lastSave > 30) { saveSettings(); lastSave = now(); }

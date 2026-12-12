@@ -20,6 +20,8 @@ struct Nav {
     SDL_GLContext gl = nullptr;   // контекст главного окна: после показа кадра возвращаемся к нему
     double lastDraw = 0;
     bool inFrame = false, force = false;
+    double liveUntil = 0;   // после событий окна — ещё немного кадров (наведение, анимации кнопок)
+    std::string lastKey;
     ImGuiContext* ctx = nullptr;
     ImFont* bold = nullptr;
     int mode = 0;                 // 0 весь рисунок, 1 свой вид
@@ -158,6 +160,7 @@ bool navEvent(const SDL_Event& e) {
     if (w != N.win) return false;
     if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) { navClose(true); return true; }
     if (e.type == SDL_EVENT_WINDOW_MOVED || e.type == SDL_EVENT_WINDOW_RESIZED) saveGeom();
+    N.liveUntil = SDL_GetTicks() / 1000.0 + .5;   // мышь или окно: дорисовать наведение и анимации
     ImGuiContext* mainCtx = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(N.ctx);
     ImGui_ImplSDL3_ProcessEvent(&e);
@@ -172,6 +175,15 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
     static const bool test = getenv("MOLBERT_SELFTEST") != nullptr;
     if (!snap && !test && !N.force && t - N.lastDraw < 1 / 40.0) return;   // до 40 кадров в секунду — главному окну не мешает
     if (N.inFrame) return;
+    {   // ничего не поменялось — кадр не рисуем: чтение кадра с видеокарты не тормозит главное окно
+        char k[256];
+        int ww, hh; SDL_GetWindowSize(N.win, &ww, &hh);
+        std::snprintf(k, sizeof k, "%llu|%g|%g|%g|%g|%d|%d|%d|%d|%d|%d|%g|%g|%g|%d|%d|%g|%d|%d", (unsigned long long)app.cv.version, app.v.x, app.v.y, app.v.z, app.v.r,
+                      (int)app.v.f, app.winW, app.winH, app.dark, app.gray, N.mode, N.x, N.y, N.z, (int)N.flip, (int)N.fitOwn, app.panelW, ww, hh);
+        bool same = N.lastKey == k;
+        if (same && !snap && !test && !N.force && t > N.liveUntil) return;
+        N.lastKey = k;
+    }
     N.force = false; N.inFrame = true;
     N.lastDraw = t;
     if (N.gl && SDL_GL_GetCurrentContext() != N.gl) SDL_GL_MakeCurrent(app.win, N.gl);

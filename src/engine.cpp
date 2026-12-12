@@ -1136,6 +1136,7 @@ void Canvas::update() {
     fullDirty = false;
     dirty = FRect{};
     if (!r.empty()) {
+        ++version;
         composeLevel(0, (int)layers.size(), 0, comp, r);
         if (!drawing) thumbsDirty = true;
     }

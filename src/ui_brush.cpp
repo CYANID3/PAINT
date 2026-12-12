@@ -43,12 +43,15 @@ static void brushPreview(const Brush& b) {
     std::string key = brushLine(b) + ck;
     static std::string lastKey;
     if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else g_pv->speedOverride = .3f; }
-    static Uint64 lastT = 0;
-    bool due = SDL_GetTicks() - lastT >= 33;   // при перетаскивании ползунка — не чаще 30 раз в секунду
+    static Uint64 lastT = 0, cost = 0;
+    // При перетаскивании ползунка: не чаще 30 раз в секунду, а для тяжёлых (смешивающих) кистей —
+    // реже, по времени самой отрисовки: интерфейс остаётся свободным хотя бы 4/5 времени.
+    bool due = SDL_GetTicks() - lastT >= std::max<Uint64>(33, cost * 5);
     if (g_pv && key != lastKey && !due) app.uiAnimating = true;
     if (g_pv && key != lastKey && due) {
         lastKey = key;
         lastT = SDL_GetTicks();
+        struct Cost { Uint64 t0 = SDL_GetTicks(); Uint64& out; ~Cost() { out = SDL_GetTicks() - t0; } } costMeter{SDL_GetTicks(), cost};
         Canvas& c = *g_pv;
         c.newDoc(W, H, true);
         auto run = [&](const Brush& br, const float col[3], const std::vector<Pt>& pts) {
@@ -320,15 +323,7 @@ void brushesSection() {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImU32 lc = lerpCol(P.mut, P.ink, h2);
         if (h2 > 0) dl->AddRectFilled(pb, ImVec2(pb.x + cw, pb.y + ch), withA(P.fill, h2), 8 * S);
-        for (int side = 0; side < 4; ++side) {   // пунктирная рамка
-            ImVec2 p0 = side == 0 ? pb : side == 1 ? ImVec2(pb.x + cw, pb.y) : side == 2 ? ImVec2(pb.x + cw, pb.y + ch) : ImVec2(pb.x, pb.y + ch);
-            ImVec2 p1 = side == 0 ? ImVec2(pb.x + cw, pb.y) : side == 1 ? ImVec2(pb.x + cw, pb.y + ch) : side == 2 ? ImVec2(pb.x, pb.y + ch) : pb;
-            float len = std::hypot(p1.x - p0.x, p1.y - p0.y), d = 4 * S;
-            for (float t = 9 * S; t < len - 9 * S; t += 2 * d) {
-                float t2 = std::min(t + d, len - 9 * S);
-                dl->AddLine(ImVec2(p0.x + (p1.x - p0.x) * t / len, p0.y + (p1.y - p0.y) * t / len), ImVec2(p0.x + (p1.x - p0.x) * t2 / len, p0.y + (p1.y - p0.y) * t2 / len), withA(lc, .5f), 1.f);
-            }
-        }
+        dashRoundRect(dl, pb, ImVec2(pb.x + cw, pb.y + ch), 8 * S, withA(lc, .55f), 1.2f * S, 4 * S, 3.5f * S);   // пунктирная рамка
         drawIcon(dl, ImVec2(pb.x + cw / 2, pb.y + ch / 2), 18 * S, I_PLUS, lc);
         tip("Новая кисть или штамп, библиотека, наборы");
     }
