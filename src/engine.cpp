@@ -109,7 +109,7 @@ layout(location=0) in vec2 aP; uniform mat3 uM; uniform vec2 uDoc; uniform float
 void main(){ vD=mix(vec2(-uMargin), uDoc+vec2(uMargin), aP); vec3 s=uM*vec3(vD,1.0); gl_Position=vec4(s.xy,0.0,1.0); })";
 
 static const char* VIEW_FS = R"(#version 330 core
-in vec2 vD; out vec4 o; uniform sampler2D uComp; uniform vec2 uDoc; uniform float uZoom; uniform int uDark, uGray;
+in vec2 vD; out vec4 o; uniform sampler2D uComp, uSelV; uniform vec2 uDoc; uniform float uZoom; uniform int uDark, uGray, uHatch;
 void main(){
   vec2 q=max(max(-vD, vD-uDoc), vec2(0.0));
   if(q.x>0.0 || q.y>0.0){
@@ -128,6 +128,12 @@ void main(){
   vec3 chk=mix(vec3(1.0), vec3(0.89), k);
   vec3 r=c.rgb+chk*(1.0-c.a);
   if(uGray==1) r=vec3(dot(r, vec3(0.299,0.587,0.114)));
+  if(uHatch==1){   // вне выделения — косая штриховка, как в Procreate: видно, где рисовать нельзя
+    float out_=1.0-texture(uSelV, vD/uDoc).a;
+    float t=fract((gl_FragCoord.x+gl_FragCoord.y)/14.0);
+    float st=smoothstep(0.0,0.08,t)-smoothstep(0.42,0.5,t);
+    r*=1.0-out_*(0.04+0.10*st);
+  }
   o=vec4(r, 1.0);
 })";
 
@@ -1013,6 +1019,10 @@ void Canvas::drawView(const float m[9], int fbw, int fbh, float zoom, bool dark,
     glUniform1i(glGetUniformLocation(progView, "uDark"), dark ? 1 : 0);
     glUniform1i(glGetUniformLocation(progView, "uGray"), gray ? 1 : 0);
     glUniform1i(glGetUniformLocation(progView, "uComp"), 0);
+    bool hatch = selHatch && !sel.empty() && selTex.tex;
+    glUniform1i(glGetUniformLocation(progView, "uHatch"), hatch ? 1 : 0);
+    glUniform1i(glGetUniformLocation(progView, "uSelV"), 1);
+    bindTex(1, hatch ? selTex.tex : whiteTex);
     bindTex(0, comp.tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, zoom >= 2.f ? GL_NEAREST : GL_LINEAR);
     glBindVertexArray(vaoQuad);

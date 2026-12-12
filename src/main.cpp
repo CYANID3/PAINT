@@ -65,6 +65,7 @@ static const std::vector<Action> ACTS = {
     {"grid", "Сетка", "Ctrl+'", false, false, "Сетка"},
     {"persp", "Перспективная сетка", "P", false, false, "Перспектива"},
     {"gray", "Просмотр в оттенках серого", "Y", false, false, "Ч/б"},
+    {"selHatch", "Штриховка вне выделения", "", false, false, "Штриховка"},
     {"reference", "Референс в панели", "Shift+R", false, false, "Референс"},
     {"minimap", "Миникарта", "", false, false, "Миникарта"},
     {"canvasSize", "Размер холста", "Ctrl+Alt+C", false, false, "Холст"},
@@ -1176,6 +1177,7 @@ void runAction(const std::string& id) {
     else if (id == "symmetry") { if (cv.symY && !cv.symX) cv.symY = false; else cv.symX = !cv.symX; showToast(cv.symX ? "Симметрия включена: ось можно перетащить за кружок" : "Симметрия выключена"); }
     else if (id == "grid") app.grid = !app.grid;
     else if (id == "persp") { app.persp = app.persp ? 0 : 2; if (app.persp) { perspReset(); showToast("Перспектива: перетаскивайте точки схода. Прямые — по линиям (зажмите Z)"); } }
+    else if (id == "selHatch") { app.selHatch = !app.selHatch; saveSettings(); }
     else if (id == "gray") { app.gray = !app.gray; showToast(app.gray ? "Оттенки серого — проверка тона" : "Цветной просмотр"); }
     else if (id == "blurLayer") { std::string why; if (cv.canPaint(&why) && cv.filterBegin()) app.showBlur = true; else showToast(why); }
     else if (id == "library") openLibrary();
@@ -1338,6 +1340,67 @@ static void closeRadial(bool run) {
     app.radial.open = false;
     if (app.mode == M_RADIAL) app.mode = M_NONE;
     if (run && h >= 0 && h < (int)app.radialItems.size()) runItem(app.radialItems[h]);
+}
+
+// ── Кнопки мыши и пера: нажатие, двойное нажатие и удержание ──
+// Если на кнопке только «удержание» — срабатывает сразу, как раньше. Если назначено нажатие или двойное —
+// ждём: отпустили быстро — нажатие (или ждём второе), держат дольше 0,3 с или ведут пером — удержание.
+struct BtnPress { int trig = -1; double t0 = 0; float x = 0, y = 0; bool touching = false, second = false, holdFired = false; };
+static BtnPress g_bp;
+static int g_pendTrig = -1;
+static double g_pendT = 0;
+static float g_pendX = 0, g_pendY = 0;
+static int trigOf(Btn b) { return b == BP1 ? 0 : b == BP2 ? 1 : b == BR ? 2 : b == BM ? 3 : -1; }
+static const std::string& holdOf(int i) { return i == 0 ? app.penBtn1 : i == 1 ? app.penBtn2 : i == 2 ? app.mouseRight : app.mouseMiddle; }
+static bool isSet(const std::string& a) { return !a.empty() && a != "none"; }
+void openWheel(float x, float y, bool sticky);
+static void startHold(const std::string& what, float x, float y, bool touching) {
+    if (what == "radial") { openRadial(x, y); app.radial.sticky = false; }
+    else if (what == "wheel") openWheel(x, y, true);
+    else if (!touching) return;   // пипетка и рука — только при касании
+    else if (what == "pick") { app.mode = M_PICK; pickAt(x, y); }
+    else if (what == "hand") { app.mode = M_PAN; app.panX = x; app.panY = y; }
+}
+static void runBtnAction(const std::string& a, float x, float y) {
+    if (!isSet(a)) return;
+    if (a == "radial") { openRadial(x, y); app.radial.sticky = true; return; }
+    if (a == "wheel") { openWheel(x, y, true); return; }
+    if (a == "pickHere") { pickAt(x, y); showHud(x, y - 40, "Пипетка"); return; }
+    runAction(a);
+}
+// true — нажатие взято на распознавание (обычную обработку пропустить)
+static bool btnPress(Btn b, float x, float y, bool touching) {
+    int i = trigOf(b);
+    if (i < 0) return false;
+    if (g_bp.trig == i && !touching) return true;
+    if (g_bp.trig == i && touching) {   // кнопку зажали в воздухе, а потом коснулись — это удержание
+        g_bp.touching = true;
+        if (!g_bp.holdFired) { g_bp.holdFired = true; startHold(holdOf(i), x, y, true); }
+        return true;
+    }
+    if (!isSet(app.btnClick[i]) && !isSet(app.btnDbl[i])) return false;
+    bool second = g_pendTrig == i && now() - g_pendT < .3;
+    if (second) g_pendTrig = -1;
+    g_bp = BtnPress{i, now(), x, y, touching, second, false};
+    return true;
+}
+static bool btnRelease() {
+    if (g_bp.trig < 0) return false;
+    BtnPress p = g_bp;
+    g_bp.trig = -1;
+    if (p.holdFired) return false;   // удержание отпускается как обычно
+    if (p.second) { runBtnAction(app.btnDbl[p.trig], p.x, p.y); return true; }
+    if (!isSet(app.btnDbl[p.trig])) { runBtnAction(app.btnClick[p.trig], p.x, p.y); return true; }
+    g_pendTrig = p.trig; g_pendT = now(); g_pendX = p.x; g_pendY = p.y;
+    return true;
+}
+static void btnTick() {
+    if (g_bp.trig >= 0 && !g_bp.holdFired && !g_bp.second) {
+        bool moved = g_bp.touching && std::hypot(app.hx - g_bp.x, app.hy - g_bp.y) > 6;
+        if (now() - g_bp.t0 >= .3 || moved) { g_bp.holdFired = true; startHold(holdOf(g_bp.trig), g_bp.touching ? app.hx : g_bp.x, g_bp.touching ? app.hy : g_bp.y, g_bp.touching); }
+    }
+    if (g_pendTrig >= 0 && now() - g_pendT >= .3) { int i = g_pendTrig; g_pendTrig = -1; if (isSet(app.btnClick[i])) runBtnAction(app.btnClick[i], g_pendX, g_pendY); }
+    if (g_bp.trig >= 0 || g_pendTrig >= 0) app.uiAnimating = true;
 }
 
 void openWheel(float x, float y, bool sticky) {
@@ -1547,6 +1610,7 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         app.wheel.open = false;
         if (b == BL) return;
     }
+    if (app.radial.open && app.radial.sticky) { closeRadial(true); syncHold(); return; }   // меню, открытое щелчком: выбор пункта
     if (app.mode != M_NONE) return;
     if (app.place.active && b == BL) {   // размещение вставленной картинки
         Place& p = app.place;
@@ -1566,12 +1630,9 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
     app.hx = x; app.hy = y;
     if (b == BL && isAdj(t)) { app.mode = M_ADJ; adjStart(t, x, y); return; }
     if (t == "hand") { app.mode = M_PAN; app.panX = x; app.panY = y; return; }
-    if (b != BL) {   // назначаемые кнопки мыши и пера
-        const std::string& what = b == BR ? app.mouseRight : b == BM ? app.mouseMiddle : b == BP1 ? app.penBtn1 : app.penBtn2;
-        if (what == "radial") openRadial(x, y);
-        else if (what == "pick") { app.mode = M_PICK; pickAt(x, y); }
-        else if (what == "hand") { app.mode = M_PAN; app.panX = x; app.panY = y; }
-        else if (what == "wheel") openWheel(x, y, true);
+    if (b != BL) {   // назначаемые кнопки мыши и пера: нажатие, двойное, удержание
+        if (btnPress(b, x, y, true)) return;
+        startHold(holdOf(trigOf(b)), x, y, true);
         return;
     }
     if (t == "pick") { app.mode = M_PICK; pickAt(x, y); return; }
@@ -1694,6 +1755,7 @@ static void pointerMove(float x, float y, float p) {
 }
 
 static void pointerUp() {
+    if (btnRelease()) return;
     if (app.mode == M_PLACE) { app.place.drag = 0; app.mode = M_NONE; return; }
     if (app.mode == M_VP || app.mode == M_SYM) { app.mode = M_NONE; app.vpDrag = -1; return; }
     if (app.mode == M_SEL) {
@@ -1712,7 +1774,7 @@ static void pointerUp() {
         syncHold();
         return;
     }
-    if (app.mode == M_RADIAL) { closeRadial(true); syncHold(); return; }
+    if (app.mode == M_RADIAL) { if (!app.radial.sticky) { closeRadial(true); syncHold(); } return; }
     if (app.mode == M_WHEEL) { wheelPointer(2, 0, 0); app.mode = M_NONE; return; }
     if (app.mode == M_DRAW) { app.cv.endStroke(); app.lineOn = false; app.shapeLine = false; g_shapeSnapped = false; if (!app.brushes[app.cur].erase) addRecent(); }
     if (app.mode == M_GRAD) { gradUpdate(); app.cv.filterApply(); app.mode = M_NONE; return; }
@@ -1912,15 +1974,17 @@ int main(int argc, char** argv) {
                 break;
             }
             case SDL_EVENT_PEN_UP: pointerUp(); break;
-            case SDL_EVENT_PEN_BUTTON_DOWN:   // кнопка на пере без касания — радиальное меню
+            case SDL_EVENT_PEN_BUTTON_DOWN:   // кнопка на пере без касания: нажатие, двойное, удержание
+                if (app.mode == M_RADIAL && app.radial.sticky) { closeRadial(true); syncHold(); break; }
                 if (app.mode == M_NONE && !overUI() && (e.pbutton.button == 1 || e.pbutton.button == 2)) {
-                    const std::string& what = e.pbutton.button == 1 ? app.penBtn1 : app.penBtn2;
-                    if (what == "radial") openRadial(e.pbutton.x, e.pbutton.y);
-                    else if (what == "wheel") openWheel(e.pbutton.x, e.pbutton.y, true);
+                    Btn b = e.pbutton.button == 1 ? BP1 : BP2;
+                    app.hx = e.pbutton.x; app.hy = e.pbutton.y;
+                    if (!btnPress(b, e.pbutton.x, e.pbutton.y, false)) startHold(holdOf(trigOf(b)), e.pbutton.x, e.pbutton.y, false);
                 }
                 break;
             case SDL_EVENT_PEN_BUTTON_UP:
-                if (app.mode == M_RADIAL) { closeRadial(true); syncHold(); }
+                if (btnRelease()) break;
+                if (app.mode == M_RADIAL && !app.radial.sticky) { closeRadial(true); syncHold(); }
                 break;
             case SDL_EVENT_DROP_FILE: {
                 std::string p = e.drop.data ? e.drop.data : "";
@@ -1959,6 +2023,7 @@ int main(int argc, char** argv) {
 
         app.cv.update();
         holdTick();
+        btnTick();
         if (!selftest) { autosaveTick(); timelapseTick(); }
         int fbw, fbh;
         SDL_GetWindowSizeInPixels(app.win, &fbw, &fbh);
@@ -1972,6 +2037,7 @@ int main(int argc, char** argv) {
         float m[9] = {2 * c * zx / W, -2 * s * z / W, 2 * app.v.x / W - 1,
                       -2 * s * zx / H, -2 * c * z / H, 1 - 2 * app.v.y / H,
                       0, 0, 1};
+        app.cv.selHatch = app.selHatch;
         app.cv.drawView(m, fbw, fbh, app.v.z, app.dark, app.gray);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (selftest) {

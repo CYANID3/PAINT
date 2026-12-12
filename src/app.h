@@ -24,6 +24,7 @@ enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_
 
 struct Radial {
     bool open = false;
+    bool sticky = false;   // открыто щелчком: остаётся, пока не выберут пункт
     float cx = 0, cy = 0;
     int hover = -1;
 };
@@ -162,7 +163,8 @@ struct App {
     // градиент
     int gradMode = 0;                             // 0 линейный, 1 круговой, 2 зеркальный
     bool gradToClear = false;                     // к прозрачному вместо второго цвета
-    bool selFill = true;                          // кисть выделения: замкнутый контур выделяет и внутри
+    bool selFill = true;
+    bool selHatch = true;                         // штриховка вне выделения                          // кисть выделения: замкнутый контур выделяет и внутри
     float gradOp = 1;
     float gradA[2] = {0, 0}, gradB[2] = {0, 0};
     std::map<std::string, bool> panelCollapsed;
@@ -173,7 +175,8 @@ struct App {
     bool showStartup = true;    // показывать стартовое окно при запуске
     int exportFmt = 0, jpgQ = 92;
     bool exportBg = false;
-    std::string mouseRight = "radial", mouseMiddle = "hand", penBtn1 = "radial", penBtn2 = "hand";   // залить прозрачное белым (для PNG/TGA/PSD)
+    std::string mouseRight = "radial", mouseMiddle = "hand", penBtn1 = "radial", penBtn2 = "hand";   // удержание
+    std::string btnClick[4] = {"none", "none", "none", "none"}, btnDbl[4] = {"none", "none", "none", "none"};   // перо 1, перо 2, правая, средняя: нажатие и двойное   // залить прозрачное белым (для PNG/TGA/PSD)
     float titleH = 0;
     bool uiAnimating = false;   // интерфейс что-то двигает — рисовать кадры без пауз   // высота своей строки заголовка (в точках окна)
 };

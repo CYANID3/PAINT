@@ -121,7 +121,8 @@ struct Canvas {
     void strokeLine(Pt a, Pt b);   // заменить текущий мазок прямой линией
     void strokePath(const std::vector<Pt>& pts);   // заменить текущий мазок ломаной (ровные фигуры)
     bool selStroke = false;        // кисть рисует выделение, а не краску
-    bool selFillInside = true;     // кисть выделения: замкнутый контур выделяет и всё внутри
+    bool selFillInside = true;
+    bool selHatch = true;          // штриховать холст вне выделения     // кисть выделения: замкнутый контур выделяет и всё внутри
     void selFillHoles(const Rect& r);
     void endStroke();
     void cancelStroke();

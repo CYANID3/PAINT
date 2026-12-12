@@ -921,6 +921,7 @@ static void viewMenu() {
         ImGui::Unindent(34 * S);
     }
     menuRow("gray", I_GRAY, "Оттенки серого", app.gray);
+    menuRow("selHatch", I_SELECT, "Штриховка вне выделения", app.selHatch);
     menuRow("reference", I_IMAGE, "Референс в панели", !app.panelCollapsed["ref"]);
     menuRow("minimap", I_MAP, "Миникарта", app.showMap);
     menuSep();
@@ -2409,6 +2410,24 @@ static void mouseRow(const char* title, const char* desc, std::string* v) {
     rowEnd();
 }
 
+static const char* kClickOpts[] = {"none", "radial", "wheel", "pickHere", "eraser", "undo", "redo", "swap", "selNone", "fit", "flip"};
+static const char* kClickNames[] = {"Ничего", "Радиальное меню", "Цветовой круг", "Взять цвет под пером", "Ластик ↔ кисть", "Отменить", "Вернуть",
+                                    "Поменять цвета", "Снять выделение", "Вписать холст", "Отразить вид"};
+static void clickRow(const char* title, const char* desc, std::string* v) {
+    const int n = (int)(sizeof kClickOpts / sizeof *kClickOpts);
+    row(title, desc, 200 * S);
+    int cur = 0;
+    for (int i = 0; i < n; ++i) if (*v == kClickOpts[i]) cur = i;
+    ImGui::SetNextItemWidth(200 * S);
+    ImGui::PushID(title);
+    if (comboBegin("##c", kClickNames[cur])) {
+        for (int i = 0; i < n; ++i) if (ImGui::Selectable(kClickNames[i], i == cur)) { *v = kClickOpts[i]; saveSettings(); }
+        ImGui::EndCombo();
+    }
+    ImGui::PopID();
+    rowEnd();
+}
+
 static void generalPage() {
     cardTitle("Внешний вид");
     cardBegin("look");
@@ -2525,13 +2544,20 @@ static void penPage() {
     rowEnd();
     cardEnd();
 
-    cardTitle("Кнопки");
-    cardBegin("buttons");
-    mouseRow("Правая кнопка мыши", "Пока зажата.", &app.mouseRight);
-    mouseRow("Средняя кнопка мыши", "Колесо, пока зажато.", &app.mouseMiddle);
-    mouseRow("Нижняя кнопка пера", "Работает и без касания. Не срабатывает — назначьте ей «Windows Ink» в драйвере.", &app.penBtn1);
-    mouseRow("Верхняя кнопка пера", "Вторая кнопка на корпусе.", &app.penBtn2);
-    cardEnd();
+    static const char* trigName[4] = {"Нижняя кнопка пера", "Верхняя кнопка пера", "Правая кнопка мыши", "Средняя кнопка мыши"};
+    static const char* trigDesc[4] = {"Работает и без касания. Не срабатывает — назначьте ей «Windows Ink» в драйвере планшета.", "Вторая кнопка на корпусе пера.", "", "Колесо мыши."};
+    std::string* holdV[4] = {&app.penBtn1, &app.penBtn2, &app.mouseRight, &app.mouseMiddle};
+    for (int i = 0; i < 4; ++i) {
+        cardTitle(trigName[i]);
+        if (trigDesc[i][0]) hint(trigDesc[i]);
+        ImGui::PushID(i);
+        cardBegin("btn");
+        clickRow("Нажатие", "Быстро нажать и отпустить.", &app.btnClick[i]);
+        clickRow("Двойное нажатие", "Два быстрых нажатия подряд.", &app.btnDbl[i]);
+        mouseRow("Удержание", "Пока кнопка зажата. Если нажатие и двойное не назначены — срабатывает сразу.", holdV[i]);
+        cardEnd();
+        ImGui::PopID();
+    }
 }
 
 static const char* actionGroup(const std::string& id) {

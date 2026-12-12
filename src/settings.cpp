@@ -203,6 +203,7 @@ void loadSettings() {
         else if (k == "gradMode") app.gradMode = std::clamp(std::atoi(v.c_str()), 0, 2);
         else if (k == "gradToClear") app.gradToClear = v == "1";
         else if (k == "selFill") app.selFill = v == "1";
+        else if (k == "selHatch") app.selHatch = v == "1";
         else if (k == "gridSize") { f(app.gridSize); app.gridSize = std::clamp(app.gridSize, 4.f, 1000.f); }
         else if (k == "wandTol") { f(app.wandTol); app.wandTol = std::clamp(app.wandTol, 0.f, 1.f); }
         else if (k == "wandAll") app.wandAll = v == "1";
@@ -216,6 +217,8 @@ void loadSettings() {
         else if (k == "mouseMiddle") app.mouseMiddle = v;
         else if (k == "penBtn1") app.penBtn1 = v;
         else if (k == "penBtn2") app.penBtn2 = v;
+        else if (k.size() == 9 && k.rfind("btnClick", 0) == 0 && k[8] >= '0' && k[8] <= '3') app.btnClick[k[8] - '0'] = v;
+        else if (k.size() == 7 && k.rfind("btnDbl", 0) == 0 && k[6] >= '0' && k[6] <= '3') app.btnDbl[k[6] - '0'] = v;
         else if (k == "exportFmt") app.exportFmt = std::clamp(std::atoi(v.c_str()), 0, 4);
         else if (k == "jpgQ") app.jpgQ = std::clamp(std::atoi(v.c_str()), 1, 100);
         else if (k == "radial") { app.radialItems.clear(); for (auto& s : split(v, '|')) if (!s.empty()) app.radialItems.push_back(s); }
@@ -295,7 +298,7 @@ void saveSettings() {
     o += "refPath=" + app.refPath + "\n";
     std::snprintf(buf, sizeof buf, "color2=%g %g %g\nbrushSet=", app.color2[0], app.color2[1], app.color2[2]);
     o += buf + app.brushSet + "\n";
-    std::snprintf(buf, sizeof buf, "quickShape=%d\nholdPick=%d\nholdDelay=%g\ngradMode=%d\ngradToClear=%d\nselFill=%d\n", app.quickShape, app.holdPick, app.holdDelay, app.gradMode, app.gradToClear, app.selFill);
+    std::snprintf(buf, sizeof buf, "quickShape=%d\nholdPick=%d\nholdDelay=%g\ngradMode=%d\ngradToClear=%d\nselFill=%d\nselHatch=%d\n", app.quickShape, app.holdPick, app.holdDelay, app.gradMode, app.gradToClear, app.selFill, app.selHatch);
     o += buf;
     o += std::string("showMap=") + (app.showMap ? "1" : "0") + "\n";
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,
@@ -306,6 +309,7 @@ void saveSettings() {
     std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;
     o += "mouseRight=" + app.mouseRight + "\nmouseMiddle=" + app.mouseMiddle + "\npenBtn1=" + app.penBtn1 + "\npenBtn2=" + app.penBtn2 + "\n";
+    for (int i = 0; i < 4; ++i) o += "btnClick" + std::to_string(i) + "=" + app.btnClick[i] + "\nbtnDbl" + std::to_string(i) + "=" + app.btnDbl[i] + "\n";
     o += "exportFmt=" + std::to_string(app.exportFmt) + "\njpgQ=" + std::to_string(app.jpgQ) + "\n";
     o += "radial=";
     for (auto& r : app.radialItems) o += r + "|";
