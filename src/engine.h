@@ -2,6 +2,7 @@
 // Холст: слои и папки на GPU, движок кисти, выделение, композитинг, история, файлы.
 #include "gl.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -64,6 +65,8 @@ struct Brush {
     float speedSize = 0; // скорость: >0 — быстрый штрих тоньше (тушь), <0 — толще
     float grain = 0;     // зерно бумаги в мазке: 0 — гладко, 1 — сильно
     float grainScale = 1;
+    bool pixel = false;  // пиксель-арт: чёткие квадратные пиксели без сглаживания, по сетке
+    bool pxRound = false; // пиксельное перо: круг из пикселей вместо квадрата
 };
 
 struct TipTex { GLuint mask = 0, color = 0; };
@@ -85,8 +88,21 @@ struct AdjP {
     float hue = 0, sat = 0, light = 0, contrast = 0;   // оттенок −0.5..0.5 оборота, остальное −1..1
     float black = 0, white = 1, gamma = 1;             // уровни
     bool invert = false;
-    bool identity() const { return hue == 0 && sat == 0 && light == 0 && contrast == 0 && black == 0 && white == 1 && gamma == 1 && !invert; }
+    // Кривые: 0 — общая, 1–3 — R, G, B. Точки по возрастанию x, концы на x = 0 и x = 1.
+    enum { kMaxPts = 12 };
+    float cx[4][kMaxPts] = {}, cy[4][kMaxPts] = {};
+    int cn[4] = {2, 2, 2, 2};
+    float bal[3][3] = {};   // цветовой баланс: тени / средние / света × (голубой–красный, пурпурный–зелёный, жёлтый–синий), −1..1
+    AdjP() { for (int c = 0; c < 4; ++c) { cx[c][1] = cy[c][1] = 1; } }
+    bool curvesId() const {
+        for (int c = 0; c < 4; ++c) for (int i = 0; i < cn[c]; ++i) if (std::fabs(cx[c][i] - cy[c][i]) > 1e-4f) return false;
+        return true;
+    }
+    bool balId() const { for (auto& t : bal) for (float v : t) if (v != 0) return false; return true; }
+    bool lutId() const { return curvesId() && balId(); }
+    bool identity() const { return hue == 0 && sat == 0 && light == 0 && contrast == 0 && black == 0 && white == 1 && gamma == 1 && !invert && lutId(); }
 };
+float curveEval(const float* xs, const float* ys, int n, float x);   // монотонная кубическая кривая через точки
 
 struct UndoE {
     enum { PX, ADD, DEL, MOVE, GROUP, ORDER, RESIZE } t = PX;
@@ -137,6 +153,11 @@ struct Canvas {
     void cancelStroke();
     bool symX = false, symY = false;   // симметрия: зеркало по вертикальной / горизонтальной оси
     float symCx = 0, symCy = 0;
+    bool crisp = false;        // чёткий масштаб: пиксели без размытия уже со 100%
+    bool pxPerfect = true;     // пиксель-арт: убирать «двойные» пиксели на углах линии
+    int symRad = 0;            // радиальная симметрия: число лучей (3–12), 0 — выключена
+    bool symKaleido = true;    // калейдоскоп: в каждом луче ещё и зеркальная копия
+    bool symOn() const { return symX || symY || symRad > 0; }
 
     // слои
     Layer& active() { return *layers[ai]; }
@@ -187,6 +208,8 @@ struct Canvas {
     // фильтры с предпросмотром (размытие слоя)
     bool filterBegin();
     void blurPreview(float radius);
+    void sharpenPreview(float radius, float amount);   // нерезкая маска: радиус в px, сила 0..3
+    void noisePreview(float amount, bool mono);        // шум: сила 0..1, mono — без цветных крапинок
     void filterApply();
     void filterCancel();
     bool filtering() const { return fltId != 0; }
@@ -244,6 +267,13 @@ private:
     std::vector<Tex> levels;   // по паре на уровень вложенности
     Tex selTex;
     GLuint whiteTex = 0, grainTex = 0;
+    Tex lutTex; AdjP lutFor; bool lutReady = false;
+    struct PxQ { int x, y; float p; };
+    std::vector<PxQ> pxq;                 // пиксели мазка, ещё не нарисованные (ждём, не уберёт ли их pixel-perfect)
+    void pxPush(int x, int y, float pr);
+    void pxEmit(const PxQ& q);
+    void pxFlush();   // таблица кривых и баланса для коррекции
+    void fltCommit(LayerP L, const std::vector<float>& a, const Rect& r);   // результат фильтра по области r → в слой (с выделением)
     GLuint progThumb = 0, progDab = 0, progLayer = 0, progView = 0, progCopy = 0;
     GLuint vaoQuad = 0, vboQuad = 0, vaoDab = 0, vboDab = 0;
     bool fullDirty = true, thumbsDirty = true;

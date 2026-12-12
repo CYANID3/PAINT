@@ -28,8 +28,8 @@ void main(){ o=texture(uSrc,vUV); })";
 // обтравочная маска, непрозрачность, режим наложения.
 static const char* LAYER_FS = R"(#version 330 core
 in vec2 vUV; out vec4 o;
-uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex;
-uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn;
+uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex, uLut;
+uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn, uLutOn;
 uniform float uSOp, uLOp, uGrain, uGrainScale; uniform vec2 uDocSize;
 uniform vec4 uA1, uA2;   // оттенок, насыщенность, светлота, контраст | чёрная точка, белая точка, гамма, инверсия
 float lum(vec3 c){ return dot(c, vec3(0.3,0.59,0.11)); }
@@ -47,6 +47,7 @@ vec4 adjust(vec4 L){
   vec3 c=L.rgb/L.a;
   c=clamp((c-uA2.x)/max(uA2.y-uA2.x,1e-3),0.0,1.0);
   c=pow(c, vec3(1.0/max(uA2.z,0.01)));
+  if(uLutOn==1){ vec3 u=(c*255.0+0.5)/256.0; c=vec3(texture(uLut,vec2(u.r,0.5)).r, texture(uLut,vec2(u.g,0.5)).g, texture(uLut,vec2(u.b,0.5)).b); }
   vec3 h=rgb2hsv(c); h.x=fract(h.x+uA1.x+1.0); h.y=clamp(h.y*(1.0+uA1.y),0.0,1.0); c=hsv2rgb(h);
   c = uA1.z>0.0 ? mix(c,vec3(1.0),uA1.z) : c*(1.0+uA1.z);
   c=clamp((c-0.5)*(uA1.w>0.0 ? 1.0/max(1.0-uA1.w,0.02) : 1.0+uA1.w)+0.5,0.0,1.0);
@@ -91,17 +92,26 @@ void main(){ vec4 acc=vec4(0.0); for(int i=0;i<6;i++) for(int j=0;j<6;j++){ vec2
 
 static const char* DAB_VS = R"(#version 330 core
 layout(location=0) in vec2 aP; layout(location=1) in vec4 aD; layout(location=2) in float aR;
-uniform vec2 uSize; uniform float uRatio; out vec2 vC; flat out float vA;
-void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR);
+uniform vec2 uSize; uniform float uRatio; uniform int uPix; out vec2 vC; flat out float vA; flat out vec3 vD;
+void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR); vD=aD.xyz;
   vec2 q=vec2(vC.x, vC.y*uRatio);   // сплющенный отпечаток — плоское перо
   vec2 o=vec2(q.x*c-q.y*s, q.x*s+q.y*c);
+  if(uPix==1) o=vC*(1.0+3.0/max(aD.z,1.0));   // пиксели: квадрат без поворота, с запасом под привязку к сетке
   vec2 p=aD.xy+o*aD.z*0.5; vA=aD.w; gl_Position=vec4(p/uSize*2.0-1.0,0.0,1.0); })";
 
 static const char* DAB_FS = R"(#version 330 core
-in vec2 vC; flat in float vA; out vec4 o;
-uniform vec3 uCol; uniform float uHard; uniform int uTip, uKeep; uniform sampler2D uTipTex, uTipCol;
+in vec2 vC; flat in float vA; flat in vec3 vD; out vec4 o;
+uniform vec3 uCol; uniform float uHard; uniform int uTip, uKeep, uPix, uPixRound; uniform sampler2D uTipTex, uTipCol;
 void main(){
   float a;
+  if(uPix==1){   // пиксель-арт: пиксель целиком или ничего — без сглаживания
+    float n=max(1.0, floor(vD.z+0.5));
+    vec2 c=(mod(n,2.0)==1.0) ? floor(vD.xy)+0.5 : floor(vD.xy+0.5);
+    vec2 d=gl_FragCoord.xy-c;
+    if(uPixRound==1){ float r=n*0.5-0.25; if(dot(d,d)>r*r+0.001) discard; }
+    else if(abs(d.x)>n*0.5-0.01 || abs(d.y)>n*0.5-0.01) discard;
+    o=vec4(uCol*vA, vA); return;
+  }
   if(uTip==1 && uKeep==1){ o=texture(uTipCol, vC*0.5+0.5)*vA; return; }
   if(uTip==1){ a=texture(uTipTex, vC*0.5+0.5).a; }
   else { float d=length(vC); float fw=max(fwidth(d)*1.2, 0.0001); float e=min(uHard, 1.0-fw); a=1.0-smoothstep(e,1.0,d);
@@ -409,13 +419,43 @@ void Canvas::orderCommit(UndoE&& e) {
     touched();
 }
 
+// ---------------------------------------------------------------- кривые
+// Монотонная кубическая интерполяция (Фритч — Карлсон): кривая проходит через точки и не даёт «волн».
+float curveEval(const float* xs, const float* ys, int n, float x) {
+    if (n < 2) return x;
+    if (x <= xs[0]) return ys[0];
+    if (x >= xs[n - 1]) return ys[n - 1];
+    float d[AdjP::kMaxPts], m[AdjP::kMaxPts];
+    for (int i = 0; i + 1 < n; ++i) d[i] = (ys[i + 1] - ys[i]) / std::max(1e-5f, xs[i + 1] - xs[i]);
+    m[0] = d[0]; m[n - 1] = d[n - 2];
+    for (int i = 1; i + 1 < n; ++i) m[i] = (d[i - 1] * d[i] <= 0) ? 0 : (d[i - 1] + d[i]) / 2;
+    for (int i = 0; i + 1 < n; ++i) {
+        if (d[i] == 0) { m[i] = m[i + 1] = 0; continue; }
+        float a = m[i] / d[i], b = m[i + 1] / d[i], h = a * a + b * b;
+        if (h > 9) { float t = 3 / std::sqrt(h); m[i] = t * a * d[i]; m[i + 1] = t * b * d[i]; }
+    }
+    int k = 0;
+    while (k + 2 < n && x > xs[k + 1]) ++k;
+    float hh = xs[k + 1] - xs[k], t = (x - xs[k]) / std::max(1e-5f, hh), t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * ys[k] + (t3 - 2 * t2 + t) * hh * m[k] + (-2 * t3 + 3 * t2) * ys[k + 1] + (t3 - t2) * hh * m[k + 1];
+}
+
 // ---------------------------------------------------------------- кисть
 void Canvas::emit(float x, float y, float s, float a, float rot) {
-    float xs[4] = {x}, ys[4] = {y}, rs[4] = {rot};
+    float xs[24] = {x}, ys[24] = {y}, rs[24] = {rot};
     int n = 1;
-    if (symX) { xs[n] = 2 * symCx - x; ys[n] = y; rs[n] = 3.14159265f - rot; ++n; }
-    if (symY) { xs[n] = x; ys[n] = 2 * symCy - y; rs[n] = -rot; ++n; }
-    if (symX && symY) { xs[n] = 2 * symCx - x; ys[n] = 2 * symCy - y; rs[n] = rot + 3.14159265f; ++n; }
+    if (symRad >= 2) {   // лучи вокруг центра; калейдоскоп — с отражением внутри каждого луча
+        int N = std::min(symRad, 12);
+        float dx = x - symCx, dy = y - symCy;
+        n = 0;
+        for (int k = 0; k < N; ++k) {
+            float t = k * 6.2831853f / N, c = std::cos(t), sn = std::sin(t);
+            xs[n] = symCx + dx * c - dy * sn; ys[n] = symCy + dx * sn + dy * c; rs[n] = rot + t; ++n;
+            if (symKaleido) { xs[n] = symCx - dx * c - dy * sn; ys[n] = symCy - dx * sn + dy * c; rs[n] = 3.14159265f - rot + t; ++n; }
+        }
+    } else if (symX) { xs[n] = 2 * symCx - x; ys[n] = y; rs[n] = 3.14159265f - rot; ++n; }
+    if (symRad < 2 && symY) { xs[n] = x; ys[n] = 2 * symCy - y; rs[n] = -rot; ++n; }
+    if (symRad < 2 && symX && symY) { xs[n] = 2 * symCx - x; ys[n] = 2 * symCy - y; rs[n] = rot + 3.14159265f; ++n; }
     for (int i = 0; i < n; ++i) {
         float r = s * .7072f + 2;   // с запасом на поворот квадрата
         box.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
@@ -434,6 +474,7 @@ float Canvas::dabSize(float pr) const {
 }
 
 void Canvas::dab(float x, float y, float pr) {
+    if (sb.pixel && !selStroke) { pxPush((int)std::floor(x), (int)std::floor(y), pr); return; }
     float s = dabSize(pr);
     float pp = std::pow(std::clamp(pr, 0.f, 1.f), std::clamp(sb.pcurve, .2f, 5.f));
     float a = std::clamp(sb.flow * (sb.po ? pp : 1.f), 0.f, 1.f);
@@ -677,7 +718,41 @@ static std::vector<uint8_t> toBytes(const std::vector<float>& f, int W, const Re
     return o;
 }
 
+// Пиксель-арт: линия по пикселям (Брезенхем), каждый пиксель — один раз.
+void Canvas::pxPush(int x, int y, float pr) {
+    if (!pxq.empty() && pxq.back().x == x && pxq.back().y == y) return;
+    pxq.push_back({x, y, pr});
+    size_t n = pxq.size();
+    if (pxPerfect && n >= 3) {   // «уголок» из трёх пикселей: средний лишний — линия станет ровной
+        const PxQ &a = pxq[n - 3], &b = pxq[n - 2], &c = pxq[n - 1];
+        if ((c.x == b.x || c.y == b.y) && (b.x == a.x || b.y == a.y) && c.x != a.x && c.y != a.y) pxq.erase(pxq.begin() + (n - 2));
+    }
+    while (pxq.size() > 2) { pxEmit(pxq.front()); pxq.erase(pxq.begin()); }
+}
+void Canvas::pxEmit(const PxQ& q) {
+    float pp = std::pow(std::clamp(q.p, 0.f, 1.f), std::clamp(sb.pcurve, .2f, 5.f));
+    float a = std::clamp(sb.flow * (sb.po ? pp : 1.f), 0.f, 1.f);
+    float n = std::max(1.f, std::round(dabSize(q.p)));
+    if (a > 0) emit(q.x + .5f, q.y + .5f, n, a, 0);
+}
+void Canvas::pxFlush() { for (auto& q : pxq) pxEmit(q); pxq.clear(); }
+
 void Canvas::seg(Pt to) {
+    if (sb.pixel && !selStroke) {
+        int x0 = (int)std::floor(last.x), y0 = (int)std::floor(last.y), x1 = (int)std::floor(to.x), y1 = (int)std::floor(to.y);
+        int dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
+        int steps = std::max(dx, -dy), k = 0;
+        for (int guard = 0; guard < 200000; ++guard) {
+            pxPush(x0, y0, last.p + (to.p - last.p) * (steps ? (float)k / steps : 1.f));
+            if (x0 == x1 && y0 == y1) break;
+            int e2 = 2 * err;
+            if (e2 >= dy) { err += dy; x0 += sx; }
+            if (e2 <= dx) { err += dx; y0 += sy; }
+            ++k;
+        }
+        last = to;
+        return;
+    }
     float dx = to.x - last.x, dy = to.y - last.y, d = std::hypot(dx, dy);
     if (d < 1e-4f) { last = to; return; }
     if (sb.single) { last = to; return; }
@@ -763,6 +838,7 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     if (sb.kind != K_NORMAL) { serase = false; stip = TipTex{}; sb.single = false; }
     std::memcpy(scol, col, sizeof scol);
     last = sm = raw = p; acc = 0; box = FRect{}; dir = 0;
+    pxq.clear();
     target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
     cpu = sb.kind != K_NORMAL;
     if (cpu) {
@@ -822,6 +898,7 @@ void Canvas::strokePath(const std::vector<Pt>& pts) {
     }
     if (box.set) dirty.add(box.x0, box.y0, box.x1, box.y1);
     box = FRect{};
+    pxq.clear();
     last = pts[0]; acc = 0;
     dab(pts[0].x, pts[0].y, pts[0].p);
     for (size_t i = 1; i < pts.size(); ++i) seg(pts[i]);
@@ -863,6 +940,8 @@ void Canvas::flushDabs() {
     glUniform3f(glGetUniformLocation(progDab, "uCol"), scol[0], scol[1], scol[2]);
     glUniform1f(glGetUniformLocation(progDab, "uHard"), std::clamp(sb.hard, 0.f, .99f));
     glUniform1f(glGetUniformLocation(progDab, "uRatio"), std::clamp(sb.ratio, .1f, 1.f));
+    glUniform1i(glGetUniformLocation(progDab, "uPix"), sb.pixel ? 1 : 0);
+    glUniform1i(glGetUniformLocation(progDab, "uPixRound"), sb.pxRound ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uTip"), stip.mask ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uKeep"), (sb.keep && stip.color && !serase) ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uTipTex"), 0);
@@ -894,6 +973,7 @@ static std::vector<uint8_t> subRect(const std::vector<uint8_t>& full, int W, con
 void Canvas::endStroke() {
     if (!drawing) return;
     if (sb.stab > 0) seg(raw);
+    if (sb.pixel) pxFlush();
     flushDabs();
     drawing = false;
     if (selStroke) {
@@ -933,7 +1013,7 @@ void Canvas::endStroke() {
 
 void Canvas::cancelStroke() {
     if (!drawing) return;
-    pending.clear(); drawing = false;
+    pending.clear(); pxq.clear(); drawing = false;
     if (selStroke) { selStroke = false; sel = selOrig; selOrig.clear(); selRefresh(true); return; }
     if (cpu) {
         cpu = false;
@@ -974,6 +1054,27 @@ void Canvas::layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStrok
     glUniform4f(U("uA2"), adj.black, adj.white, adj.gamma, adj.invert ? 1.f : 0.f);
     glUniform1f(U("uSOp"), sb.op);
     glUniform1i(U("uGrainTex"), 5);
+    bool lutOn = adjust && !adj.lutId();
+    if (lutOn && (!lutReady || std::memcmp(&lutFor, &adj, sizeof adj) != 0)) {   // таблица кривых и баланса: 256 значений на канал
+        uint8_t lut[256 * 4];
+        for (int i = 0; i < 256; ++i) {
+            float v = i / 255.f;
+            float ws = (1 - v) * (1 - v), wh = v * v, wm = 2 * v * (1 - v);   // доли теней, средних, светов
+            for (int c = 0; c < 3; ++c) {
+                float o = curveEval(adj.cx[c + 1], adj.cy[c + 1], adj.cn[c + 1], curveEval(adj.cx[0], adj.cy[0], adj.cn[0], v));
+                o += (ws * adj.bal[0][c] + wm * adj.bal[1][c] + wh * adj.bal[2][c]) * .35f;
+                lut[i * 4 + c] = (uint8_t)std::lround(std::clamp(o, 0.f, 1.f) * 255);
+            }
+            lut[i * 4 + 3] = 255;
+        }
+        if (!lutTex.tex) lutTex = makeTex(256, 1, false, lut);
+        else { glBindTexture(GL_TEXTURE_2D, lutTex.tex); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA, GL_UNSIGNED_BYTE, lut); }
+        lutFor = adj; lutReady = true;
+        target(dst);   // makeTex переключает буфер кадра — вернуть свой
+    }
+    glUniform1i(U("uLut"), 6);
+    glUniform1i(U("uLutOn"), lutOn ? 1 : 0);
+    bindTex(6, lutOn ? lutTex.tex : whiteTex);
     glUniform1f(U("uGrain"), withStroke && sb.kind == K_NORMAL ? std::clamp(sb.grain, 0.f, 1.f) : 0.f);
     glUniform1f(U("uGrainScale"), std::clamp(sb.grainScale, .1f, 8.f));
     glUniform2f(U("uDocSize"), (float)w, (float)h);
@@ -1091,7 +1192,7 @@ void Canvas::drawView(const float m[9], int fbw, int fbh, float zoom, bool dark,
     glUniform1i(glGetUniformLocation(progView, "uSelV"), 1);
     bindTex(1, hatch ? selTex.tex : whiteTex);
     bindTex(0, comp.tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, zoom >= 2.f ? GL_NEAREST : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, zoom >= (crisp ? 1.01f : 2.f) ? GL_NEAREST : GL_LINEAR);
     glBindVertexArray(vaoQuad);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glDisable(GL_BLEND);
@@ -1822,20 +1923,86 @@ void Canvas::blurPreview(float radius) {
         float sigma = radius / 2;   // радиус ≈ 2σ
         int bx = std::max(1, (int)std::lround(std::sqrt(12 * sigma * sigma / 3 + 1) / 2));
         for (int k = 0; k < 3; ++k) { boxPass(a, tmp, W, H, bx, true); boxPass(a, tmp, W, H, bx, false); }
-        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
-            size_t gi = size_t(y + r.y0) * w + (x + r.x0);
-            float k = sel.empty() ? 1.f : sel[gi] / 255.f;
-            if (k <= 0) continue;
-            uint8_t* d = &out[gi * 4];
-            const float* b = &a[(size_t(y) * W + x) * 4];
-            float n[4];
-            for (int c = 0; c < 4; ++c) n[c] = d[c] * (1 - k) + b[c] * k;
-            if (L->lockA) { float oa = d[3]; if (n[3] > .01f) { for (int c = 0; c < 3; ++c) n[c] *= oa / n[3]; n[3] = oa; } else n[0] = n[1] = n[2] = n[3] = 0; }
-            for (int c = 0; c < 4; ++c) d[c] = (uint8_t)std::lround(std::clamp(n[c], 0.f, 255.f));
-        }
+        fltCommit(L, a, r);
+        return;
     }
     write(L->t, Rect{0, 0, w, h}, out);
     fullDirty = true;
+}
+
+// Результат фильтра (premultiplied, float, по области r) смешивается со снимком слоя: с выделением и закреплённой прозрачностью.
+void Canvas::fltCommit(LayerP L, const std::vector<float>& a, const Rect& r) {
+    std::vector<uint8_t> out = fltBefore;
+    int W = r.w(), H = r.h();
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+        size_t gi = size_t(y + r.y0) * w + (x + r.x0);
+        float k = sel.empty() ? 1.f : sel[gi] / 255.f;
+        if (k <= 0) continue;
+        uint8_t* d = &out[gi * 4];
+        const float* b = &a[(size_t(y) * W + x) * 4];
+        float n[4];
+        for (int c = 0; c < 4; ++c) n[c] = d[c] * (1 - k) + b[c] * k;
+        if (L->lockA) { float oa = d[3]; if (n[3] > .01f) { for (int c = 0; c < 3; ++c) n[c] *= oa / n[3]; n[3] = oa; } else n[0] = n[1] = n[2] = n[3] = 0; }
+        n[3] = std::clamp(n[3], 0.f, 255.f);
+        for (int c = 0; c < 3; ++c) n[c] = std::clamp(n[c], 0.f, n[3]);   // premultiplied: цвет не ярче своей непрозрачности
+        for (int c = 0; c < 4; ++c) d[c] = (uint8_t)std::lround(n[c]);
+    }
+    write(L->t, Rect{0, 0, w, h}, out);
+    fullDirty = true;
+}
+
+// Резкость — нерезкая маска: к пикселю добавляется его отличие от размытой копии. Прозрачность не трогаем — без ореолов по краю.
+void Canvas::sharpenPreview(float radius, float amount) {
+    if (!fltId) return;
+    LayerP L = byId(fltId);
+    if (!L) { fltId = 0; return; }
+    int pad = (int)std::ceil(radius * 1.6f) + 2;
+    Rect r = sel.empty() ? Rect{0, 0, w, h} : Rect{std::max(0, selBox.x0 - pad), std::max(0, selBox.y0 - pad), std::min(w, selBox.x1 + pad), std::min(h, selBox.y1 + pad)};
+    if (r.empty()) return;
+    int W = r.w(), H = r.h();
+    std::vector<float> a(size_t(W) * H * 4), b, tmp(a.size());
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W * 4; ++x) a[size_t(y) * W * 4 + x] = fltBefore[(size_t(y + r.y0) * w + r.x0) * 4 + x];
+    if (amount > 0 && radius >= .3f) {
+        b = a;
+        float sigma = std::max(.3f, radius / 2);
+        int bx = std::max(1, (int)std::lround(std::sqrt(12 * sigma * sigma / 3 + 1) / 2));
+        for (int k = 0; k < 3; ++k) { boxPass(b, tmp, W, H, bx, true); boxPass(b, tmp, W, H, bx, false); }
+        for (size_t i = 0; i < a.size(); i += 4) {
+            float al = a[i + 3], bl = b[i + 3];
+            if (al <= 0) continue;
+            for (int c = 0; c < 3; ++c) {   // сравниваем чистые цвета, чтобы прозрачный край не темнел
+                float o = a[i + c] / al, bb = bl > 0 ? b[i + c] / bl : o;
+                a[i + c] = std::clamp(o + amount * (o - bb), 0.f, 1.f) * al;
+            }
+        }
+    }
+    fltCommit(L, a, r);
+}
+
+// Шум: одинаковый при каждом просмотре (зерно от координат), только там, где есть краска.
+void Canvas::noisePreview(float amount, bool mono) {
+    if (!fltId) return;
+    LayerP L = byId(fltId);
+    if (!L) { fltId = 0; return; }
+    Rect r = sel.empty() ? Rect{0, 0, w, h} : selBox;
+    if (r.empty()) return;
+    int W = r.w(), H = r.h();
+    std::vector<float> a(size_t(W) * H * 4);
+    auto hash = [](uint32_t x) { x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x; };
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+        size_t gi = size_t(y + r.y0) * w + (x + r.x0);
+        const uint8_t* s0 = &fltBefore[gi * 4];
+        float* d = &a[(size_t(y) * W + x) * 4];
+        float al = s0[3];
+        for (int c = 0; c < 4; ++c) d[c] = s0[c];
+        if (al <= 0 || amount <= 0) continue;
+        for (int c = 0; c < 3; ++c) {
+            uint32_t h = hash((uint32_t)gi * 3 + (mono ? 0 : c) + 0x9e3779b9U);
+            float n = ((h & 0xffff) + ((h >> 16) & 0xffff)) / 65535.f - 1;   // −1..1, ближе к нулю (сумма двух равномерных)
+            d[c] = std::clamp(d[c] / al + n * amount * .5f, 0.f, 1.f) * al;
+        }
+    }
+    fltCommit(L, a, r);
 }
 
 // Градиент поверх слоя (с выделением и закреплённой прозрачностью), считается из снимка слоя до начала.

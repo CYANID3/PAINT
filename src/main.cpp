@@ -77,7 +77,10 @@ static const std::vector<Action> ACTS = {
     {"imageSize", "Размер изображения", "Ctrl+Alt+I", false, false, "Размер"},
     {"crop", "Обрезать по выделению", "", false, false, "Обрезать"},
     {"adjust", "Коррекция цвета слоя", "Ctrl+U", false, false, "Коррекция"},
+    {"navigator", "Навигатор (отдельное окно)", "N", false, false, "Навигатор"},
     {"blurLayer", "Размыть слой", "", false, false, "Размыть слой"},
+    {"sharpenLayer", "Резкость слоя", "", false, false, "Резкость"},
+    {"noiseLayer", "Шум на слое", "", false, false, "Шум"},
     {"library", "Библиотека кистей", "", false, false, "Библиотека"},
     {"flipH", "Отразить слой по горизонтали", "", false, false, "Отразить слой"},
     {"flipV", "Отразить слой по вертикали", "", false, false, "Отразить ↕"},
@@ -179,7 +182,9 @@ void selectBrush(int i) {
 void toggleEraser() {
     if (app.brushes[app.cur].erase && app.tool == "draw") { selectBrush(app.prev); return; }
     int e = -1;
-    for (int i = 0; i < (int)app.brushes.size(); ++i) if (app.brushes[i].erase) { e = i; break; }
+    bool px = app.brushes[app.cur].pixel;   // с пиксельного пера — пиксельный ластик
+    for (int i = 0; i < (int)app.brushes.size(); ++i) if (app.brushes[i].erase && app.brushes[i].pixel == px) { e = i; break; }
+    if (e < 0) for (int i = 0; i < (int)app.brushes.size(); ++i) if (app.brushes[i].erase) { e = i; break; }
     if (e < 0) { app.brushes.push_back(defaultBrushes()[4]); e = (int)app.brushes.size() - 1; }
     selectBrush(e);
 }
@@ -395,7 +400,7 @@ static bool placeBegin(const uint8_t* img, int w, int h, const std::string& name
     placeCommit();
     Place& p = app.place;
     p.rgba.assign(img, img + size_t(w) * h * 4);
-    p.w = w; p.h = h; p.name = name; p.flip = false; p.drag = 0; p.rot = 0; p.kind = 0; p.layerId = 0; p.before.clear();
+    p.w = w; p.h = h; p.name = name; p.flip = false; p.drag = 0; p.rot = 0; p.kind = 0; p.layerId = 0; p.before.clear(); p.warp = 0; p.wp.clear();
     Tex t = makeTex(w, h, false, p.rgba.data());
     glDeleteFramebuffers(1, &t.fbo);
     p.tex = t.tex;
@@ -553,11 +558,140 @@ void placeFitCanvas() {
     p.cx = app.cv.w * .5f; p.cy = app.cv.h * .5f;
 }
 
+static void placeFinish(const Rect& r, const std::vector<uint8_t>& out, LayerP target);
+
+// ---------------------------------------------------------------- искажение: перспектива и сетка
+// Углы рамки в координатах холста: 0 — левый верхний, дальше по часовой.
+static void placeDocCorners(float q[8]) {
+    Place& p = app.place;
+    float hw = p.w * p.sc / 2, hh = p.h * p.sc / 2, cr = std::cos(p.rot), sr = std::sin(p.rot);
+    float lx[4] = {-hw, hw, hw, -hw}, ly[4] = {-hh, -hh, hh, hh};
+    for (int i = 0; i < 4; ++i) { q[i * 2] = p.cx + lx[i] * cr - ly[i] * sr; q[i * 2 + 1] = p.cy + lx[i] * sr + ly[i] * cr; }
+}
+
+// Перспектива: проективное отображение единичного квадрата на четырёхугольник (Хекберт).
+static void homoMap(const float* q, float u, float v, float& x, float& y) {
+    float x0 = q[0], y0 = q[1], x1 = q[2], y1 = q[3], x2 = q[4], y2 = q[5], x3 = q[6], y3 = q[7];
+    float sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
+    float a, b, c, d, e, f, g, h;
+    if (std::fabs(sx) < 1e-6f && std::fabs(sy) < 1e-6f) { a = x1 - x0; b = x3 - x0; c = x0; d = y1 - y0; e = y3 - y0; f = y0; g = h = 0; }
+    else {
+        float dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, den = dx1 * dy2 - dx2 * dy1;
+        if (std::fabs(den) < 1e-9f) den = 1e-9f;
+        g = (sx * dy2 - dx2 * sy) / den; h = (dx1 * sy - sx * dy1) / den;
+        a = x1 - x0 + g * x1; b = x3 - x0 + h * x3; c = x0;
+        d = y1 - y0 + g * y1; e = y3 - y0 + h * y3; f = y0;
+    }
+    float w = g * u + h * v + 1;
+    if (std::fabs(w) < 1e-6f) w = 1e-6f;
+    x = (a * u + b * v + c) / w; y = (d * u + e * v + f) / w;
+}
+
+// Сетка: поверхность Безье 4×4 (как «Деформация» в Photoshop): углы лежат на картинке, остальные точки тянут её, как магниты.
+static void bezMap(const float* P, float u, float v, float& x, float& y) {
+    float bu[4] = {(1 - u) * (1 - u) * (1 - u), 3 * u * (1 - u) * (1 - u), 3 * u * u * (1 - u), u * u * u};
+    float bv[4] = {(1 - v) * (1 - v) * (1 - v), 3 * v * (1 - v) * (1 - v), 3 * v * v * (1 - v), v * v * v};
+    x = y = 0;
+    for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) { float k = bu[i] * bv[j]; x += P[(j * 4 + i) * 2] * k; y += P[(j * 4 + i) * 2 + 1] * k; }
+}
+
+void placeMap(float u, float v, float& x, float& y) {
+    Place& p = app.place;
+    if (p.warp == 1 && p.wp.size() == 8) { homoMap(p.wp.data(), u, v, x, y); return; }
+    if (p.warp == 2 && p.wp.size() == 32) { bezMap(p.wp.data(), u, v, x, y); return; }
+    float q[8]; placeDocCorners(q);
+    float tx = q[0] + (q[2] - q[0]) * u, ty = q[1] + (q[3] - q[1]) * u, bx = q[6] + (q[4] - q[6]) * u, by = q[7] + (q[5] - q[7]) * u;
+    x = tx + (bx - tx) * v; y = ty + (by - ty) * v;
+}
+
+void placeSetWarp(int mode) {
+    Place& p = app.place;
+    if (!p.active || mode == p.warp) return;
+    if (mode == 0) { p.warp = 0; p.wp.clear(); return; }   // «Свободно» — обратно к рамке без искажения
+    std::vector<float> np;
+    if (mode == 1) {   // углы — с текущей картинки
+        np.resize(8);
+        float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+        for (int i = 0; i < 4; ++i) placeMap(uv[i][0], uv[i][1], np[i * 2], np[i * 2 + 1]);
+    } else {           // сетка — точки ровно по третям текущего вида
+        np.resize(32);
+        for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) placeMap(i / 3.f, j / 3.f, np[(j * 4 + i) * 2], np[(j * 4 + i) * 2 + 1]);
+    }
+    p.wp = std::move(np);
+    p.warp = mode;
+}
+
+// Искажённая картинка: мелкая сетка треугольников, в каждом — координаты картинки по барицентрам; 3×3 пробы на пиксель — ровные края.
+static bool warpRaster(Rect& r, std::vector<uint8_t>& out) {
+    Place& p = app.place;
+    Canvas& cv = app.cv;
+    const int N = 48;
+    std::vector<float> gx((N + 1) * (N + 1)), gy(gx.size());
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int j = 0; j <= N; ++j) for (int i = 0; i <= N; ++i) {
+        float x, y; placeMap(i / (float)N, j / (float)N, x, y);
+        gx[j * (N + 1) + i] = x; gy[j * (N + 1) + i] = y;
+        x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x); y1 = std::max(y1, y);
+    }
+    r = Rect{std::max(0, (int)std::floor(x0)), std::max(0, (int)std::floor(y0)), std::min(cv.w, (int)std::ceil(x1) + 1), std::min(cv.h, (int)std::ceil(y1) + 1)};
+    if (r.empty()) return false;
+    std::vector<float> src(size_t(p.w) * p.h * 4);   // premultiplied
+    for (size_t i = 0; i < size_t(p.w) * p.h; ++i) {
+        float a = p.rgba[i * 4 + 3] / 255.f;
+        for (int k = 0; k < 3; ++k) src[i * 4 + k] = p.rgba[i * 4 + k] * a;
+        src[i * 4 + 3] = p.rgba[i * 4 + 3];
+    }
+    auto at = [&](int x, int y, int k) { return (x < 0 || y < 0 || x >= p.w || y >= p.h) ? 0.f : src[(size_t(y) * p.w + x) * 4 + k]; };
+    const int SUB = 3;
+    int W = r.w(), H = r.h();
+    std::vector<float> acc(size_t(W) * H * 4, 0.f);
+    std::vector<uint8_t> hit(size_t(W) * H * SUB * SUB, 0);   // проба уже закрашена (треугольники не наслаиваются)
+    auto tri = [&](float ax, float ay, float au, float av, float bx, float by, float bu, float bv, float cx, float cy, float cu, float cv2) {
+        float den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if (std::fabs(den) < 1e-9f) return;
+        int tx0 = std::max(r.x0, (int)std::floor(std::min({ax, bx, cx}))), tx1 = std::min(r.x1 - 1, (int)std::ceil(std::max({ax, bx, cx})));
+        int ty0 = std::max(r.y0, (int)std::floor(std::min({ay, by, cy}))), ty1 = std::min(r.y1 - 1, (int)std::ceil(std::max({ay, by, cy})));
+        for (int y = ty0; y <= ty1; ++y) for (int x = tx0; x <= tx1; ++x) for (int sj = 0; sj < SUB; ++sj) for (int si = 0; si < SUB; ++si) {
+            float px = x + (si + .5f) / SUB, py = y + (sj + .5f) / SUB;
+            float l1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / den, l2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / den, l3 = 1 - l1 - l2;
+            if (l1 < -1e-5f || l2 < -1e-5f || l3 < -1e-5f) continue;
+            size_t hi = (size_t(y - r.y0) * W + (x - r.x0)) * SUB * SUB + sj * SUB + si;
+            if (hit[hi]) continue;
+            hit[hi] = 1;
+            float u = (l1 * au + l2 * bu + l3 * cu) * p.w, v = (l1 * av + l2 * bv + l3 * cv2) * p.h;
+            if (p.flip) u = p.w - u;
+            u -= .5f; v -= .5f;
+            int ux = (int)std::floor(u), vy = (int)std::floor(v);
+            float fx = u - ux, fy = v - vy;
+            float* o = &acc[(size_t(y - r.y0) * W + (x - r.x0)) * 4];
+            for (int k = 0; k < 4; ++k)
+                o[k] += (at(ux, vy, k) * (1 - fx) + at(ux + 1, vy, k) * fx) * (1 - fy) + (at(ux, vy + 1, k) * (1 - fx) + at(ux + 1, vy + 1, k) * fx) * fy;
+        }
+    };
+    for (int j = 0; j < N; ++j) for (int i = 0; i < N; ++i) {
+        int a = j * (N + 1) + i, b = a + 1, c = a + N + 1, d = c + 1;
+        float ua = i / (float)N, ub = (i + 1) / (float)N, va = j / (float)N, vb = (j + 1) / (float)N;
+        tri(gx[a], gy[a], ua, va, gx[b], gy[b], ub, va, gx[d], gy[d], ub, vb);
+        tri(gx[a], gy[a], ua, va, gx[d], gy[d], ub, vb, gx[c], gy[c], ua, vb);
+    }
+    out.assign(size_t(W) * H * 4, 0);
+    for (size_t i = 0; i < acc.size(); ++i) out[i] = (uint8_t)std::clamp(std::lround(acc[i] / (SUB * SUB)), 0L, 255L);
+    return true;
+}
+
 // Растеризуем с поворотом: усреднение при уменьшении, билинейно при увеличении.
 void placeCommit() {
     Place& p = app.place;
     if (!p.active) return;
     Canvas& cv = app.cv;
+    if (p.warp) {   // искажённая: отдельная растеризация, дальше — как обычно
+        LayerP target = p.kind == 1 ? layerById(p.layerId) : nullptr;
+        if (p.kind == 1 && !target) { placeCancel(); return; }
+        Rect r; std::vector<uint8_t> out;
+        if (!warpRaster(r, out)) { if (p.kind == 1) showToast("Рамка за пределами холста — отменено"); placeCancel(); return; }
+        placeFinish(r, out, target);
+        return;
+    }
     float hw = p.w * p.sc / 2, hh = p.h * p.sc / 2;
     float cr = std::cos(p.rot), sr = std::sin(p.rot);
     float ex = std::fabs(hw * cr) + std::fabs(hh * sr), ey = std::fabs(hw * sr) + std::fabs(hh * cr);
@@ -598,6 +732,14 @@ void placeCommit() {
         uint8_t* o = &out[(size_t(y - y0) * r.w() + (x - x0)) * 4];
         for (int k = 0; k < 4; ++k) o[k] = (uint8_t)std::clamp(std::lround(acc[k] / (sub * sub)), 0L, 255L);
     }
+    placeFinish(r, out, target);
+}
+
+// Готовые пиксели рамки — в слой (трансформация) или новым слоем (вставка).
+static void placeFinish(const Rect& r, const std::vector<uint8_t>& out, LayerP target) {
+    Place& p = app.place;
+    Canvas& cv = app.cv;
+    int x0 = r.x0, y0 = r.y0, x1 = r.x1, y1 = r.y1;
     if (p.kind == 1) {   // обратно в тот же слой, поверх оставшегося
         Rect full{0, 0, cv.w, cv.h};
         std::vector<uint8_t> cur = cv.read(target->t, full);
@@ -691,6 +833,8 @@ void openFileDialog(int kind) {
     static const SDL_DialogFileFilter fBrush[] = {{"Набор кистей Molbert", "molbrush"}};
     static const SDL_DialogFileFilter fAvi[] = {{"Видео AVI", "avi"}};
     static const SDL_DialogFileFilter fAbr[] = {{"Кисти Photoshop", "abr"}};
+    static const SDL_DialogFileFilter fPal[] = {{"Палитры GIMP и Adobe", "gpl;ase"}};
+    static const SDL_DialogFileFilter fGpl[] = {{"Палитра GIMP", "gpl"}};
     static SDL_DialogFileFilter fExp[1];
     void* ud = (void*)(intptr_t)kind;
     switch (kind) {
@@ -698,6 +842,8 @@ void openFileDialog(int kind) {
     case 8: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fBrush, 1, nullptr); break;
     case 9: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fBrush, 1, nullptr, false); break;
     case 11: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fAbr, 1, nullptr, false); break;
+    case 12: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fPal, 1, nullptr, false); break;
+    case 13: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fGpl, 1, nullptr); break;
     case 10: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fAvi, 1, nullptr); break;
     case 1: case 4: case 5: case 6: case 7: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fImg, 1, nullptr, false); break;
     case 2: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fProj, 1, app.docPath.empty() ? nullptr : app.docPath.c_str()); break;
@@ -741,6 +887,21 @@ void openPath(const std::string& p) {
             r.erase(std::remove(r.begin(), r.end(), p), r.end());
         }
     }
+}
+
+// Палитра из файла: новой вкладкой (одноимённая — заменяется).
+void importPalette(const std::string& p) {
+    Palette pl; std::string err;
+    if (!loadPaletteFile(p, pl, err)) { showToast(err); return; }
+    app.palette();
+    int at = -1;
+    for (size_t i = 0; i < app.pals.size(); ++i) if (app.pals[i].name == pl.name) at = (int)i;
+    for (char& c : pl.name) if (c == '|' || c == '\n' || c == '\r') c = ' ';
+    size_t n = pl.colors.size();
+    if (at >= 0) app.pals[at] = std::move(pl); else { app.pals.push_back(std::move(pl)); at = (int)app.pals.size() - 1; }
+    app.palIdx = at;
+    saveSettings();
+    showToast("Палитра «" + app.pals[at].name + "»: " + std::to_string(n) + " цв.");
 }
 
 static bool saveBrushes(const std::string& path);
@@ -789,6 +950,8 @@ static bool processDialogs() {
         case 8: if (!hasExt(p, ".molbrush")) p += ".molbrush"; showToast(saveBrushes(p) ? "Набор кистей сохранён" : "Не удалось сохранить"); break;
         case 9: loadBrushes(p); break;
         case 11: importAbr(p); break;
+        case 12: importPalette(p); break;
+        case 13: if (!hasExt(p, ".gpl")) p += ".gpl"; showToast(savePaletteGpl(p, app.pals[app.palIdx]) ? "Палитра сохранена" : "Не удалось сохранить палитру"); break;
         case 10: if (!hasExt(p, ".avi")) p += ".avi"; saveTimelapse(p); break;
         case 4: loadTipFromImage(p, 0); break;
         case 5: loadTipFromImage(p, 1); break;
@@ -1255,7 +1418,8 @@ void runAction(const std::string& id) {
     else if (id == "copy") copySelection(false);
     else if (id == "cut") copySelection(true);
     else if (id == "transform") transformBegin();
-    else if (id == "symmetry") { if (cv.symY && !cv.symX) cv.symY = false; else cv.symX = !cv.symX; showToast(cv.symX ? "Симметрия включена: ось можно перетащить за кружок" : "Симметрия выключена"); }
+    else if (id == "navigator") navToggle();
+    else if (id == "symmetry") { if (cv.symOn()) { cv.symX = cv.symY = false; cv.symRad = 0; } else cv.symX = true; showToast(cv.symOn() ? "Симметрия включена: ось можно перетащить за кружок" : "Симметрия выключена"); }
     else if (id == "grid") app.grid = !app.grid;
     else if (id == "persp") { app.persp = app.persp ? 0 : 2; if (app.persp) { perspReset(); showToast("Перспектива: перетаскивайте точки схода. Прямые — по линиям (зажмите Z)"); } }
     else if (id == "selGrow" || id == "selShrink" || id == "selFeather") {
@@ -1269,7 +1433,12 @@ void runAction(const std::string& id) {
     }
     else if (id == "selHatch") { app.selHatch = !app.selHatch; saveSettings(); }
     else if (id == "gray") { app.gray = !app.gray; showToast(app.gray ? "Оттенки серого — проверка тона" : "Цветной просмотр"); }
-    else if (id == "blurLayer") { std::string why; if (cv.canPaint(&why) && cv.filterBegin()) app.showBlur = true; else showToast(why); }
+    else if (id == "blurLayer" || id == "sharpenLayer" || id == "noiseLayer") {
+        std::string why;
+        if (app.showBlur && cv.filtering()) cv.filterCancel();   // другой фильтр — с чистого снимка
+        if (cv.canPaint(&why) && cv.filterBegin()) { app.showBlur = true; app.fltKind = id == "blurLayer" ? 0 : id == "sharpenLayer" ? 1 : 2; }
+        else showToast(why);
+    }
     else if (id == "library") openLibrary();
     else if (id == "minimap") { app.showMap = !app.showMap; saveSettings(); }
     else if (id == "reference") { bool c = app.panelCollapsed["ref"]; app.panelCollapsed["ref"] = !c; if (c && app.zen) runAction("zen"); saveSettings(); }
@@ -1384,7 +1553,10 @@ static void fireKey(const std::string& k, bool repeat) {
     if (!a) {   // своя клавиша кисти
         if (repeat || app.cv.drawing) return;
         for (int i = 0; i < (int)app.brushes.size(); ++i)
-            if (app.brushes[i].key == k) { if (app.place.active) placeCommit(); selectBrush(i); showHud(app.hx, app.hy - 30, app.brushes[i].name); return; }
+            if (app.brushes[i].key == k) {
+                if (app.place.active) placeCommit();
+                selectBrush(i); showHud(app.hx, app.hy - 30, app.brushes[i].name); return;
+            }
         return;
     }
     if (a->hold) return;
@@ -1790,7 +1962,7 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         Place& p = app.place;
         int hit = placeHit(x, y);
         if (hit == 0) { placeCommit(); return; }
-        p.drag = hit; p.mx0 = x; p.my0 = y; p.cx0 = p.cx; p.cy0 = p.cy; p.sc0 = p.sc; p.rot0 = p.rot;
+        p.drag = hit; p.mx0 = x; p.my0 = y; p.cx0 = p.cx; p.cy0 = p.cy; p.sc0 = p.sc; p.rot0 = p.rot; p.wp0 = p.wp;
         float csx, csy; docToScreen(p.cx, p.cy, csx, csy);
         p.d0 = std::max(1.f, std::hypot(x - csx, y - csy));
         p.a0 = std::atan2(y - csy, x - csx);
@@ -1798,7 +1970,7 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         return;
     }
     if (b == BL && app.persp) { int v = vpHit(x, y); if (v >= 0) { app.vpDrag = v; app.mode = M_VP; return; } }
-    if (b == BL && (app.cv.symX || app.cv.symY) && symHit(x, y)) { app.mode = M_SYM; return; }
+    if (b == BL && app.cv.symOn() && symHit(x, y)) { app.mode = M_SYM; return; }
     syncHold();
     std::string t = curTool();
     app.hx = x; app.hy = y;
@@ -1888,7 +2060,12 @@ static void pointerMove(float x, float y, float p) {
     case M_WHEEL: wheelPointer(1, x, y); break;
     case M_PLACE: {
         Place& p = app.place;
-        if (p.drag == 1) {
+        if (p.warp && (p.drag == 1 || p.drag >= 10)) {   // искажение: тянем одну точку или всё сразу
+            float ax, ay, bx, by; screenToDoc(p.mx0, p.my0, ax, ay); screenToDoc(x, y, bx, by);
+            p.wp = p.wp0;
+            if (p.drag == 1) for (size_t i = 0; i + 1 < p.wp.size(); i += 2) { p.wp[i] += bx - ax; p.wp[i + 1] += by - ay; }
+            else { size_t k = size_t(p.drag - 10) * 2; if (k + 1 < p.wp.size()) { p.wp[k] += bx - ax; p.wp[k + 1] += by - ay; } }
+        } else if (p.drag == 1) {
             float ax, ay, bx, by; screenToDoc(p.mx0, p.my0, ax, ay); screenToDoc(x, y, bx, by);
             p.cx = p.cx0 + bx - ax; p.cy = p.cy0 + by - ay;
         } else if (p.drag == 6) {   // поворот; с Shift — шагами по 15°
@@ -1912,7 +2089,7 @@ static void pointerMove(float x, float y, float p) {
         break;
     }
     case M_VP: { float px, py; screenToDoc(x, y, px, py); app.vp[app.vpDrag][0] = px; app.vp[app.vpDrag][1] = py; break; }
-    case M_SYM: { float px, py; screenToDoc(x, y, px, py); if (app.cv.symX) app.cv.symCx = std::round(px); if (app.cv.symY) app.cv.symCy = std::round(py); break; }
+    case M_SYM: { float px, py; screenToDoc(x, y, px, py); bool r = app.cv.symRad > 0; if (app.cv.symX || r) app.cv.symCx = std::round(px); if (app.cv.symY || r) app.cv.symCy = std::round(py); break; }
     case M_DRAW: {
         float px, py; screenToDoc(x, y, px, py);
         float mv = std::hypot(x - app.lastMx, y - app.lastMy);
@@ -2045,6 +2222,14 @@ static ImFont* loadFont(const std::vector<const char*>& paths, float size) {
     return nullptr;
 }
 
+// Шрифт интерфейса в текущий контекст ImGui (главное окно, окно навигатора).
+ImFont* loadUiFont(bool bold) {
+    if (bold) return loadFont({"C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                               "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"}, 15.f);
+    return loadFont({"C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                     "/usr/share/fonts/TTF/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"}, 15.f);
+}
+
 int main(int argc, char** argv) {
     SDL_SetHint(SDL_HINT_APP_NAME, "Molbert");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -2053,6 +2238,7 @@ int main(int argc, char** argv) {
     app.prefDir = pref ? pref : "";
     SDL_free(pref);
     loadSettings();
+    app.cv.symKaleido = app.symKaleido;
 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -2087,11 +2273,9 @@ int main(int argc, char** argv) {
     io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;   // клавиши — для рисования
     float scale = SDL_GetWindowDisplayScale(app.win);
     if (scale <= 0) scale = 1;
-    ImFont* body = loadFont({"C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                             "/usr/share/fonts/TTF/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"}, 15.f);
+    ImFont* body = loadUiFont(false);
     if (!body) io.Fonts->AddFontDefault();
-    g_bold = loadFont({"C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                       "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"}, 15.f);
+    g_bold = loadUiFont(true);
     setupStyle(scale * app.uiScale);
     ImGui_ImplSDL3_InitForOpenGL(app.win, gl);
     ImGui_ImplOpenGL3_Init("#version 330 core");
@@ -2106,6 +2290,7 @@ int main(int argc, char** argv) {
     if (argc > 1) openPath(argv[1]);
     if (getenv("MOLBERT_SELFTEST")) app.showStart = false;
     if (const char* rp = getenv("MOLBERT_REF")) refLoad(rp);   // для проверки окна-референса
+    if (const char* pp = getenv("MOLBERT_PAL")) importPalette(pp);   // для проверки импорта палитр
     if (const char* ap = getenv("MOLBERT_ABR")) importAbr(ap);   // для проверки импорта кистей Photoshop
     else if (!app.refPath.empty()) {   // референс с прошлого раза
         SDL_PathInfo pi;
@@ -2114,6 +2299,7 @@ int main(int argc, char** argv) {
         app.panelCollapsed["ref"] = col;
     }
     fitView();
+    if (app.navOpen && !getenv("MOLBERT_SELFTEST")) navOpen();   // навигатор был открыт — на прежнее место
 
     bool vs = app.vsync, dark = app.dark;
     float uis = app.uiScale;
@@ -2132,6 +2318,7 @@ int main(int argc, char** argv) {
         bool hadEvent = got;
         while (got) {
             busy = 3;
+            if (navEvent(e)) { got = SDL_PollEvent(&e); continue; }   // событие окна навигатора
             ImGui_ImplSDL3_ProcessEvent(&e);
             switch (e.type) {
             case SDL_EVENT_QUIT: requestQuit(); break;
@@ -2200,6 +2387,7 @@ int main(int argc, char** argv) {
                 std::string p = e.drop.data ? e.drop.data : "";
                 if (isProject(p)) guardAction("openPath:" + p);
                 else if (hasExt(p, ".abr")) importAbr(p);
+                else if (hasExt(p, ".gpl") || hasExt(p, ".ase")) importPalette(p);
                 else if (!p.empty() && (refHit(e.drop.x, e.drop.y) || refHit(app.hx, app.hy))) refLoad(p);
                 else if (!p.empty() && !placeFromFile(p)) showToast("Не удалось открыть картинку");
                 break;
@@ -2271,6 +2459,7 @@ int main(int argc, char** argv) {
                       -2 * s * zx / H, -2 * c * z / H, 1 - 2 * app.v.y / H,
                       0, 0, 1};
         app.cv.selHatch = app.selHatch;
+        app.cv.crisp = app.crispZoom; app.cv.pxPerfect = app.pxPerfect;
         app.cv.drawView(m, fbw, fbh, app.v.z, app.dark, app.gray);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (selftest) {
@@ -2338,6 +2527,22 @@ int main(int argc, char** argv) {
                     app.cv.endStroke();
                 };
                 auto brushIdx = [](const char* n) { for (int i = 0; i < (int)app.brushes.size(); ++i) if (app.brushes[i].name == n) return i; return 0; };
+                if (ui == "warpPersp" || ui == "warpMesh" || ui == "warpPerspDone" || ui == "warpMeshDone") {   // картинка в перспективу / изгиб сеткой
+                    app.cv.selectLayer(1);   // клетчатая картинка: видно, как ложится перспектива
+                    float c1[3] = {.9f, .3f, .25f}, c2[3] = {.98f, .85f, .3f};
+                    for (int j = 0; j < 4; ++j) for (int i = 0; i < 6; ++i) {
+                        app.cv.selRect(600 + i * 200.f, 400 + j * 200.f, 800 + i * 200.f, 600 + j * 200.f, 0, false);
+                        app.cv.fill(700 + i * 200, 500 + j * 200, (i + j) % 2 ? c1 : c2, 1.f, 0, 0, 1);
+                    }
+                    app.cv.selNone();
+                    transformBegin();
+                    Place& p = app.place;
+                    bool mesh = ui.find("Mesh") != std::string::npos;
+                    placeSetWarp(mesh ? 2 : 1);
+                    if (!mesh && p.wp.size() == 8) { p.wp[0] += 180; p.wp[1] += 120; p.wp[6] += 120; p.wp[7] -= 60; }
+                    if (mesh && p.wp.size() == 32) { p.wp[5 * 2 + 1] -= 200; p.wp[6 * 2 + 1] -= 200; p.wp[9 * 2 + 1] += 150; p.wp[10 * 2 + 1] += 150; }
+                    if (ui.find("Done") != std::string::npos) placeCommit();
+                }
                 if (ui == "sel" || ui == "transform" || ui == "transformDone") {
                     app.tool = "select";
                     app.cv.selRect(300, 250, 1100, 900, 0, false);
@@ -2400,6 +2605,16 @@ int main(int argc, char** argv) {
                     SDL_Log("layers: %d, folder depth ok=%d", (int)cv.layers.size(), cv.layers[cv.ai]->depth == 1);
                     cv.undo(); cv.redo();
                 }
+                if (ui == "kaleido") {   // калейдоскоп на 8 лучей: дуга и линия повторяются по кругу
+                    app.cv.symRad = 8; app.cv.symKaleido = true; app.symRays = 8;
+                    float ink[3] = {.15f, .25f, .6f}; setColor(ink);
+                    Brush b = app.brushes[0]; b.size = 14;
+                    app.cv.beginStroke(b, {1300, 700, 1}, app.color, TipTex{});
+                    for (int i = 1; i <= 80; ++i) { float t = i / 80.f; app.cv.moveStroke({1300 + 350 * t, 700 - 200 * std::sin(t * 3.14159f), 1}); }
+                    app.cv.endStroke();
+                    line(0, 1350, 800, 1750, 800);
+                    app.testViewMenu = true;
+                }
                 if (ui == "guides") {
                     app.grid = true; app.persp = 2; perspReset(); app.cv.symX = true;
                     app.perspSnap = true;
@@ -2424,6 +2639,8 @@ int main(int argc, char** argv) {
                     app.cv.liqDab(1900, 1100, 250, 0, 1, 150, 0);
                     app.cv.liqEnd();
                 }
+                if (const char* doc = getenv("MOLBERT_DOC")) app.cv.openImageAsDoc(doc);   // своя картинка для проверки фильтров
+                auto testLayer = [&] { if (!getenv("MOLBERT_DOC")) app.cv.selectLayer(2); };
                 if (ui == "oldMask") {   // файл из версии с масками слоёв: маска должна впечататься в слой
                     const char* f = getenv("MOLBERT_LOAD");
                     SDL_Log("oldMask: load=%d", f && app.cv.loadProject(f) ? 1 : 0);
@@ -2434,6 +2651,15 @@ int main(int argc, char** argv) {
                 if (ui == "layersPanel") app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true;
                 if (ui == "library") runAction("library");
                 if (ui == "blur") { app.cv.selectLayer(2); runAction("blurLayer"); }
+                if (ui == "sharpen") { testLayer(); runAction("sharpenLayer"); }
+                if (ui == "noise") { testLayer(); runAction("noiseLayer"); }
+                if (ui == "curves" || ui == "balance") {   // S-кривая и тёплый баланс с предпросмотром
+                    testLayer(); runAction("adjust");
+                    AdjP& a = app.cv.adj;
+                    a.cn[0] = 4; a.cx[0][1] = .25f; a.cy[0][1] = .15f; a.cx[0][2] = .75f; a.cy[0][2] = .88f; a.cx[0][3] = 1; a.cy[0][3] = 1;
+                    a.bal[0][2] = .6f; a.bal[2][0] = .5f; a.bal[2][2] = -.5f;
+                    app.adjTabTest = ui == "curves" ? 1 : 2;
+                }
                 if (ui == "imgmenu") requestImageMenu();   // откроется внутри кадра интерфейса
                 if (ui == "timelapse") {
                     for (int i = 0; i < 12; ++i) {
@@ -2513,6 +2739,27 @@ int main(int argc, char** argv) {
                     loadBrushes(std::string(selftest) + ".molbrush");
                     SDL_Log("brushes: saved=%d before=%d after=%d last=%s tip=%d", ok, (int)n0, (int)app.brushes.size(), app.brushes.back().name.c_str(), !app.brushes.back().tip.empty());
                 }
+                if (ui == "pixelPanel") { app.panelCollapsed["color"] = true; app.brushSet = "Линии"; selectBrush(brushIdx("Пиксель")); }
+                if (ui == "pixel") {   // пиксель-арт: линия в 1 пиксель (pixel-perfect), круглое перо 3 px, сетка и курсор на 1000%
+                    app.cv.selectLayer(1);
+                    int pi = brushIdx("Пиксель"); selectBrush(pi);
+                    Brush b = app.brushes[pi];
+                    float ink[3] = {.1f, .1f, .15f}; setColor(ink);
+                    app.cv.beginStroke(b, {100.3f, 100.6f, 1}, app.color, TipTex{});
+                    for (int i = 1; i <= 120; ++i) app.cv.moveStroke({100.3f + i * .5f, 100.6f + 25 * std::sin(i * .05f), 1});
+                    app.cv.endStroke();
+                    b.size = 3; b.pxRound = true;
+                    float red[3] = {.9f, .25f, .2f}; setColor(red);
+                    app.cv.beginStroke(b, {100.5f, 140.5f, 1}, app.color, TipTex{});
+                    for (int i = 1; i <= 60; ++i) app.cv.moveStroke({100.5f + i, 140.5f - i * .4f, 1});
+                    app.cv.endStroke();
+                    app.v.z = 10; app.v.r = 0; app.v.f = false;
+                    float sx, sy; toScreen(130, 120, sx, sy); app.v.x += app.winW * .4f - sx; app.v.y += app.winH * .5f - sy;
+                    app.hx = app.winW * .4f + 3; app.hy = app.winH * .5f + 3; app.hover = true;
+                }
+                if (ui == "viewMenu") { app.grid = true; app.persp = 2; perspReset(); app.cv.symRad = 8; app.testViewMenu = true; }
+                if (ui == "popPal" || ui == "popNewBrush" || ui == "popBrush") app.testPop = ui == "popPal" ? "pal" : ui == "popNewBrush" ? "newbrush" : "brushctx";
+                if (ui == "nav" || ui == "navOwn") { navOpen(); navSetModeForTest(ui == "nav" ? 0 : 1, ui == "navOwn"); app.v.z *= 2.5f; }
                 if (ui == "radialAll") {   // все действия сразу — проверить значки
                     app.radialItems = {"fit", "flip", "rot0", "zoomIn", "zoomOut", "lUp", "open", "save", "import", "bigger", "opMore", "zen"};
                     openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 0;
@@ -2535,11 +2782,19 @@ int main(int argc, char** argv) {
             }
         }
         SDL_GL_SwapWindow(app.win);
+        if (selftest && frame == 8 && navIsOpen()) {   // самопроверка навигатора: его кадр рядом со снимком
+            std::vector<uint8_t> np; int nw = 0, nh = 0;
+            navFrame(&np, &nw, &nh);
+            stbi_flip_vertically_on_write(1);
+            stbi_write_png((std::string(selftest) + ".nav.png").c_str(), nw, nh, 4, np.data(), nw * 4);
+            stbi_flip_vertically_on_write(0);
+        } else navFrame();
         updateTitle();
         busy--;
         if (now() - lastSave > 30) { saveSettings(); lastSave = now(); }
         flushSettings();
     }
+    navClose(false);   // место окна навигатора запомнится, откроется при следующем запуске
     saveSettingsNow();
     for (int i = 0; i < 400 && g_workers > 0; ++i) SDL_Delay(50);   // дописать фоновые файлы
     removeAutosave();   // обычный выход: восстанавливать нечего

@@ -4,7 +4,33 @@
 // Превью кисти рисует тот же движок, что и холст: маленький отдельный холст, настоящий мазок с нажимом.
 // Перерисовывается только когда меняются настройки кисти или цвет.
 static Canvas* g_pv = nullptr;
+// Пиксельное перо: волна из чётких квадратиков — увеличенно, как будет на сетке.
+static void pixelPreview(const Brush& b) {
+    float w = ImGui::GetContentRegionAvail().x, h = 62 * S;
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), app.dark ? COLRGB(0x1C, 0x1C, 0x1E) : COLRGB(0xFA, 0xFA, 0xFC), 10 * S);
+    float cell = std::clamp(3.f * S + b.size * S, 3.f * S, 12.f * S);
+    int n = std::max(1, (int)std::round(b.size));
+    ImU32 col = b.erase ? P.mut : ImGui::ColorConvertFloat4ToU32(ImVec4(app.color[0], app.color[1], app.color[2], b.op));
+    int cols = (int)((w - 24 * S) / cell), rows = (int)((h - 12 * S) / cell);
+    float ox = a.x + (w - cols * cell) / 2, oy = a.y + (h - rows * cell) / 2;
+    int lastY = -1;
+    for (int i = 0; i < cols; ++i) {   // волна по Брезенхему: в каждом столбце — один ряд
+        int y = (int)std::lround((rows - n) * (.5f + .4f * std::sin(i * 6.2831853f / std::max(1, cols - 1))));
+        int y0 = lastY < 0 ? y : std::min(y, lastY + 1), y1 = lastY < 0 ? y : std::max(y, lastY - 1);
+        if (app.pxPerfect) y0 = y1 = y;
+        for (int yy = std::min(y0, y1); yy <= std::max(y0, y1); ++yy)
+            for (int k = 0; k < n && yy + k < rows; ++k) for (int m = 0; m < std::min(n, 3); ++m)
+                if (i + m < cols && !(b.pxRound && n >= 3 && (k == 0 || k == n - 1) && (m == 0 || m == std::min(n, 3) - 1)))
+                    dl->AddRectFilled(ImVec2(ox + (i + m) * cell, oy + (yy + k) * cell), ImVec2(ox + (i + m + 1) * cell, oy + (yy + k + 1) * cell), col);
+        lastY = y;
+    }
+    ImGui::Dummy(ImVec2(w, h));
+}
+
 static void brushPreview(const Brush& b) {
+    if (b.pixel) { pixelPreview(b); return; }
     float w = ImGui::GetContentRegionAvail().x, h = 62 * S;
     ImVec2 a(std::floor(ImGui::GetCursorScreenPos().x), std::floor(ImGui::GetCursorScreenPos().y));
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -131,6 +157,7 @@ static void selectOptions() {
 }
 
 Icon brushKindIcon(const Brush& b) {
+    if (b.pixel && !b.erase) return I_PIXEL;
     if (b.erase) return I_ERASER;
     if (b.kind == K_MIX) return I_OPACITY;
     if (b.kind == K_PAINT) return I_PALETTE;
@@ -201,19 +228,26 @@ static void brushCell(int i, float w, float h) {
     std::string k = brushKey(i);
     if (!k.empty()) dl->AddText(ImGui::GetFont(), fs * .9f, ImVec2(a.x + 7 * S, a.y + h - fs - 4 * S), P.mut, k.c_str());
     if (hov) tip((b.name + (k.empty() ? "" : "  —  клавиша " + k) + "\nПравая кнопка: переименовать, клавиша, набор, копия, удалить").c_str());
+    if (app.testPop == "brushctx" && i == app.cur) { ImGui::OpenPopup("ctx"); app.testPop.clear(); }
     if (ImGui::BeginPopupContextItem("ctx")) {
-        if (ImGui::MenuItem("Переименовать…")) { g_renameBrush = i; std::snprintf(g_brushName, sizeof g_brushName, "%s", b.name.c_str()); }
-        if (ImGui::MenuItem("Назначить клавишу…")) { app.capture = "brush#" + std::to_string(i); app.capturePend.clear(); showToast("Нажмите клавишу для кисти «" + b.name + "». Esc — отмена, Backspace — убрать"); }
-        if (ImGui::BeginMenu("Перенести в набор")) {
-            for (auto& st : brushSets()) if (st != b.set && ImGui::MenuItem(st.c_str())) { b.set = st; saveSettings(); }
-            ImGui::EndMenu();
+        windowShadow();
+        popHeader(b.name.c_str());
+        if (popItem(I_PICKPEN, "Переименовать…")) { g_renameBrush = i; std::snprintf(g_brushName, sizeof g_brushName, "%s", b.name.c_str()); ImGui::CloseCurrentPopup(); }
+        if (popItem(I_KEYS, "Назначить клавишу…", k.c_str())) { app.capture = "brush#" + std::to_string(i); app.capturePend.clear(); showToast("Нажмите клавишу для кисти «" + b.name + "». Esc — отмена, Backspace — убрать"); ImGui::CloseCurrentPopup(); }
+        if (popItem(I_COPY, "Копия")) { Brush c = b; c.name += " 2"; c.key.clear(); app.brushes.insert(app.brushes.begin() + i + 1, c); selectBrush(i + 1); saveSettings(); ImGui::CloseCurrentPopup(); }
+        auto sets = brushSets();
+        if (sets.size() > 1) {
+            popSep();
+            popHeader("Перенести в набор");
+            for (auto& st : sets) if (st != b.set && popItem(I_FOLDER, st.c_str())) { b.set = st; saveSettings(); ImGui::CloseCurrentPopup(); }
         }
-        if (ImGui::MenuItem("Копия")) { Brush c = b; c.name += " 2"; c.key.clear(); app.brushes.insert(app.brushes.begin() + i + 1, c); selectBrush(i + 1); saveSettings(); }
-        if (ImGui::MenuItem("Удалить", nullptr, false, app.brushes.size() > 1)) {
+        popSep();
+        if (popItem(I_TRASH, "Удалить", nullptr, false, app.brushes.size() > 1)) {
             app.brushes.erase(app.brushes.begin() + i);
             app.cur = std::clamp(app.cur >= i ? app.cur - 1 : app.cur, 0, (int)app.brushes.size() - 1);
             if (app.prev >= (int)app.brushes.size() || app.brushes[app.prev].erase) app.prev = 0;
             saveSettings();
+            ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
@@ -296,26 +330,30 @@ void brushesSection() {
         tip("Новая кисть или штамп, библиотека, наборы");
     }
     ImGui::PopStyleVar();
+    if (app.testPop == "newbrush") { ImGui::OpenPopup("##newbrush"); app.testPop.clear(); }
     if (ImGui::BeginPopup("##newbrush")) {
         windowShadow();
-        if (ImGui::MenuItem("Копия текущей")) { Brush c = app.brushes[app.cur]; c.name += " 2"; c.key.clear(); c.set = app.brushSet; app.brushes.push_back(c); selectBrush((int)app.brushes.size() - 1); saveSettings(); }
-        if (ImGui::MenuItem("Кисть из картинки…")) openFileDialog(5);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Форма отпечатка — из вашей картинки: тёмное = краска. Рисует текущим цветом.");
-        if (ImGui::MenuItem("Штамп из картинки…")) openFileDialog(6);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Картинка ставится как есть, в своих цветах. Один клик — один отпечаток.");
-        ImGui::Separator();
-        if (ImGui::MenuItem("Новый набор")) {
+        popHeader("Новая кисть");
+        if (popItem(I_COPY, "Копия текущей")) { Brush c = app.brushes[app.cur]; c.name += " 2"; c.key.clear(); c.set = app.brushSet; app.brushes.push_back(c); selectBrush((int)app.brushes.size() - 1); saveSettings(); ImGui::CloseCurrentPopup(); }
+        if (popItem(I_IMAGE, "Кисть из картинки…")) { openFileDialog(5); ImGui::CloseCurrentPopup(); }
+        tip("Форма отпечатка — из вашей картинки: тёмное = краска. Рисует текущим цветом.");
+        if (popItem(I_STAR, "Штамп из картинки…")) { openFileDialog(6); ImGui::CloseCurrentPopup(); }
+        tip("Картинка ставится как есть, в своих цветах. Один клик — один отпечаток.");
+        popSep();
+        popHeader("Наборы");
+        if (popItem(I_FOLDERPLUS, "Новый набор")) {
             std::string nm = "Набор";
             for (int k = 2; std::find(sets.begin(), sets.end(), nm) != sets.end(); ++k) nm = "Набор " + std::to_string(k);
             Brush c = app.brushes[app.cur]; c.name += " 2"; c.key.clear(); c.set = nm;
             app.brushes.push_back(c); app.brushSet = nm; selectBrush((int)app.brushes.size() - 1); saveSettings();
             showToast("Набор «" + nm + "» создан. Переносите в него кисти правой кнопкой");
+            ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem("Библиотека стандартных кистей…")) g_showLibrary = true;
-        if (ImGui::MenuItem("Загрузить набор из файла…")) openFileDialog(9);
-        if (ImGui::MenuItem("Импорт кистей Photoshop (.abr)…")) openFileDialog(11);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Кисти-отпечатки из Photoshop станут новым набором.\nМожно и просто перетащить .abr в окно.");
-        if (ImGui::MenuItem("Сохранить кисти в файл…")) exportBrushes();
+        if (popItem(I_LAYERS, "Библиотека кистей…")) { g_showLibrary = true; ImGui::CloseCurrentPopup(); }
+        if (popItem(I_FOLDER, "Загрузить набор из файла…")) { openFileDialog(9); ImGui::CloseCurrentPopup(); }
+        if (popItem(I_IMPORT, "Импорт кистей Photoshop (.abr)…")) { openFileDialog(11); ImGui::CloseCurrentPopup(); }
+        tip("Кисти-отпечатки из Photoshop станут новым набором.\nМожно и просто перетащить .abr в окно.");
+        if (popItem(I_SAVE, "Сохранить кисти в файл…")) { exportBrushes(); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
     if (g_renameBrush >= 0) { ImGui::OpenPopup("##rename"); }
@@ -512,6 +550,22 @@ void brushSection() {
     grpBegin("bp");
     brushPreview(b);
     ImGui::Dummy(ImVec2(0, 2 * S));
+    if (b.pixel) {   // пиксель-арт: свои настройки
+        float sz = std::round(b.size);
+        if (slider("Размер", &sz, 1, 32, "%.0f px", sz, "Сторона пера в пикселях холста")) { b.size = std::max(1.f, std::round(sz)); saveSettings(); }
+        if (slider("Непрозрачность", &b.op, .05f, 1, "%.0f%%", b.op * 100, "Прозрачность всей линии")) saveSettings();
+        hairline();
+        if (toggle("Pixel-perfect углы", &app.pxPerfect, "Убирает «двойные» пиксели на изгибах линии —\nлиния в один пиксель получается ровной лесенкой.")) saveSettings();
+        if (toggle("Сетка пикселей", &app.pxGrid, "Тонкая сетка по пикселям при масштабе от 600%")) saveSettings();
+        if (toggle("Чёткий масштаб", &app.crispZoom, "При увеличении пиксели остаются квадратами, без размытия")) saveSettings();
+        caption("Форма пера");
+        static const char* shp[2] = {"Квадрат", "Круг"};
+        int sh = b.pxRound ? 1 : 0;
+        if (segmented("pxshape", shp, 2, &sh, ImGui::GetContentRegionAvail().x)) { b.pxRound = sh == 1; saveSettings(); }
+        hint(b.erase ? "Стирает целыми пикселями." : "Ластик в этом режиме тоже стирает по пикселю: клавиша E — «Пикс. ластик».");
+        grpEnd();
+        return;
+    }
     bsMain(b);
     bsEdge(b);
     if (b.kind == K_SELPEN && toggle("Выделять внутри контура", &app.selFill, "Обвели замкнутый контур — выделится и всё внутри него.\nВыключено — только сама линия, как в SAI.")) saveSettings();

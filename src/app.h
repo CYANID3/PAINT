@@ -1,10 +1,12 @@
 #pragma once
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <array>
 #include <map>
 #include <string>
 #include <vector>
 #include "engine.h"
+#include "palette.h"
 
 struct View {
     float x = 0, y = 0, z = 1, r = 0;   // сдвиг (экранные точки), масштаб, поворот в градусах
@@ -42,7 +44,9 @@ struct Place {
     int kind = 0;                   // 0 вставка новым слоем, 1 трансформация слоя
     int layerId = 0;
     std::vector<uint8_t> before;    // трансформация: слой до начала (premultiplied, весь холст)
-    int drag = 0;                   // 0 нет, 1 перенос, 2..5 угол, 6 поворот
+    int drag = 0;                   // 0 нет, 1 перенос, 2..5 угол, 6 поворот, 10+k — точка искажения
+    int warp = 0;                   // 0 свободно (сдвиг, размер, поворот), 1 перспектива (4 угла), 2 сетка (16 точек)
+    std::vector<float> wp, wp0;     // точки искажения в координатах холста (x, y), wp0 — на начало перетаскивания
     float mx0 = 0, my0 = 0, cx0 = 0, cy0 = 0, sc0 = 1, d0 = 1, a0 = 0, rot0 = 0;
 };
 
@@ -71,7 +75,13 @@ struct App {
     float color2[3] = {1, 1, 1};                  // второй цвет (как фон в SAI), X — поменять местами
     std::string brushSet = "Основные";           // открытая вкладка набора кистей
     std::vector<std::array<float, 3>> recent;
-    std::vector<std::array<float, 3>> palette;   // свои цвета пользователя
+    std::vector<Palette> pals;                    // палитры пользователя; первая — «Мои цвета»
+    int palIdx = 0;                               // открытая палитра
+    std::vector<std::array<float, 3>>& palette() {
+        if (pals.empty()) pals.push_back({"Мои цвета", {}});
+        palIdx = std::clamp(palIdx, 0, (int)pals.size() - 1);
+        return pals[palIdx].colors;
+    }
     float curve = 1.f;
     float fillTol = .12f, fillOp = 1.f;
     int fillSrc = 1;   // границы заливки: 0 — этот слой, 1 — весь рисунок
@@ -173,6 +183,15 @@ struct App {
     int gradMode = 0;                             // 0 линейный, 1 круговой, 2 зеркальный
     bool gradToClear = false;                     // к прозрачному вместо второго цвета
     bool selFill = true;
+    int fltKind = 0;                              // фильтр в окне: 0 размытие, 1 резкость, 2 шум
+    int adjTabTest = -1;                          // самопроверка: открыть вкладку коррекции
+    int navX = 0, navY = 0, navW = 0, navH = 0;   // окно навигатора: где стояло
+    bool navOpen = false;                         // было открыто — откроется при запуске
+    std::string testPop;                          // самопроверка: какое меню открыть (pal, newbrush, brushctx)
+    bool testViewMenu = false;                    // самопроверка: открыть меню «Вид»
+    bool pxPerfect = true, pxGrid = true, crispZoom = true;   // пиксель-арт: углы без «двойных» пикселей, сетка с 600%, чёткий масштаб
+    int symRays = 6;                              // лучей в радиальной симметрии
+    bool symKaleido = true;                       // калейдоскоп: лучи с отражением
     float selEdge = 8;                            // на сколько пикселей расширять, сужать, растушёвывать выделение
     bool selHatch = true;                         // штриховка вне выделения                          // кисть выделения: замкнутый контур выделяет и внутри
     float gradOp = 1;
@@ -210,7 +229,16 @@ void showHud(float x, float y, const std::string& s);
 std::string adjText(const std::string& t);
 TipTex tipTexture(const std::string& name);
 void loadTipFromImage(const std::string& path, int mode);   // 0 форма текущей кисти, 1 новая кисть, 2 новый штамп
-void openFileDialog(int kind);   // 0 открыть, 1 импорт слоя, 2 сохранить проект, 3 экспорт png, 4 форма кисти, 5 новая кисть, 6 новый штамп
+void openFileDialog(int kind);   // 0 открыть, 1 импорт слоя, 2 сохранить проект, 3 экспорт png, 4 форма кисти, 5 новая кисть, 6 новый штамп, 12/13 импорт/экспорт палитры
+void importPalette(const std::string& path);
+// навигатор — отдельное окно (navigator.cpp)
+void navOpen();
+void navClose(bool remember);
+void navToggle();
+bool navIsOpen();
+bool navEvent(const SDL_Event& e);
+void navFrame(std::vector<uint8_t>* snap = nullptr, int* sw = nullptr, int* sh = nullptr);
+void navSetModeForTest(int m, bool flip);   // .gpl / .ase → новая палитра
 void openPath(const std::string& p);
 void guardAction(const std::string& a);   // quit / new / open / openPath:<путь> — спросит про сохранение
 void runPending(const std::string& a);
@@ -240,6 +268,8 @@ bool placeFromClipboard();
 void placeCommit();
 void placeCancel();
 void placeFitCanvas();
+void placeSetWarp(int mode);                         // перейти в режим искажения (точки — из текущей рамки)
+void placeMap(float u, float v, float& x, float& y); // точка картинки (0..1) → холст, с учётом искажения
 void saveProject(bool as);
 void updateTitle();
 const char* comboHuman(const std::string& c);
@@ -261,7 +291,7 @@ std::vector<std::string> defaultRadial();
 
 // ui.cpp: геометрия меню (общая для рисования и попаданий)
 int radialHit(float x, float y);                    // номер пункта или -1
-int placeHit(float x, float y);                     // 0 мимо, 1 внутри, 2..5 угол, 6 поворот
+int placeHit(float x, float y);                     // 0 мимо, 1 внутри, 2..5 угол, 6 поворот, 10+k — точка искажения
 int vpHit(float x, float y);                        // точка схода под курсором или -1
 bool symHit(float x, float y);                      // ручка оси симметрии
 bool refHit(float x, float y);                      // курсор над окном-референсом

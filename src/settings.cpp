@@ -30,6 +30,8 @@ std::vector<Brush> defaultBrushes() {
     { Brush& b = mk(L, "Тушь", 16, 1, .95f, .85f, .05f, 7, true, true); b.minSize = .2f; b.ratio = .6f; b.angle = 30; b.speedSize = .45f; }
     { Brush& b = mk(L, "Каллиграфия", 26, 1, 1, .95f, .03f, 6, true, false); b.minSize = .6f; b.ratio = .18f; b.angle = 35; }
     { Brush& b = mk(L, "Ластик-перо", 8, 1, 1, .9f, .04f, 3, true, false); b.erase = true; }
+    { Brush& b = mk(L, "Пиксель", 1, 1, 1, 1, .05f, 0, false, false); b.pixel = true; b.key = "7"; }                    // пиксель-арт: чёткие пиксели по сетке
+    { Brush& b = mk(L, "Пикс. ластик", 1, 1, 1, 1, .05f, 0, false, false); b.pixel = true; b.erase = true; }
     const char* A = "Художественные";
     { Brush& b = mk(A, "Акварель", 50, 1, .45f, .2f, .06f, 2, true, true); b.kind = K_PAINT; b.mix = .65f; b.persist = .85f; }
     { Brush& b = mk(A, "Масло", 40, 1, .9f, .65f, .05f, 2, true, true); b.kind = K_PAINT; b.mix = .55f; b.persist = .8f; }
@@ -65,9 +67,9 @@ std::vector<LibBrush> libraryBrushes() {
 
 std::string brushLine(const Brush& b) {
     char buf[700];
-    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d\t%s\t%g\t%g\t%g\t%g\t%g\t%g", b.name.c_str(), b.size, b.op,
+    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d\t%s\t%g\t%g\t%g\t%g\t%g\t%g\t%d\t%d", b.name.c_str(), b.size, b.op,
                   b.flow, b.hard, b.sp, b.stab, b.ps, b.po, b.erase, b.tip.c_str(), b.angle, b.jitter, b.scatter, b.follow, b.keep, b.single,
-                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str(), b.minSize, b.ratio, b.grain, b.grainScale, b.pcurve, b.speedSize);
+                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str(), b.minSize, b.ratio, b.grain, b.grainScale, b.pcurve, b.speedSize, b.pixel, b.pxRound);
     return buf;
 }
 
@@ -95,6 +97,7 @@ bool parseBrushLine(const std::string& v, Brush& b) {
     if (p.size() > 24) { b.minSize = std::clamp((float)std::atof(p[23].c_str()), 0.f, 1.f); b.ratio = std::clamp((float)std::atof(p[24].c_str()), .1f, 1.f); }
     if (p.size() > 28) { b.pcurve = std::clamp((float)std::atof(p[27].c_str()), .2f, 5.f); b.speedSize = std::clamp((float)std::atof(p[28].c_str()), -1.f, 1.f); }
     if (p.size() > 26) { b.grain = std::clamp((float)std::atof(p[25].c_str()), 0.f, 1.f); b.grainScale = std::clamp((float)std::atof(p[26].c_str()), .1f, 8.f); }
+    if (p.size() > 30) { b.pixel = p[29] == "1"; b.pxRound = p[30] == "1"; }
     if (b.set.empty()) b.set = "Основные";
     if (b.size < 1) b.size = 1;
     if (b.sp < .01f) b.sp = .01f;
@@ -146,9 +149,10 @@ void loadSettings() {
     app.panelCollapsed = {{"ref", true}};
     g_explicitBinds.clear();
     app.recent = {{.11f, .11f, .13f}, {1, 1, 1}, {1, .35f, .21f}, {.18f, .44f, .93f}, {.95f, .76f, .31f}, {.23f, .62f, .36f}};
+    app.pals.clear(); app.palIdx = 0;
     size_t n = 0;
     char* data = (char*)SDL_LoadFile(path().c_str(), &n);
-    if (!data) { fixBindConflicts(); return; }
+    if (!data) { app.palette(); fixBindConflicts(); return; }
     std::string all(data, n);
     SDL_free(data);
     std::vector<Brush> br;
@@ -177,10 +181,16 @@ void loadSettings() {
         else if (k == "fillOp") { f(app.fillOp); app.fillOp = std::clamp(app.fillOp, .01f, 1.f); }
         else if (k == "fillAll") app.fillSrc = std::clamp(std::atoi(v.c_str()), 0, 1);
         else if (k == "fillGrow") app.fillGrow = std::clamp(std::atoi(v.c_str()), 0, 4);
-        else if (k == "palette") {
-            app.palette.clear();
-            for (auto& s : split(v, ';')) { std::array<float, 3> c{}; if (std::sscanf(s.c_str(), "%f %f %f", &c[0], &c[1], &c[2]) == 3) app.palette.push_back(c); }
+        else if (k == "palette" || k == "palset") {   // palette= — старый формат (одна палитра), palset=имя|цвета
+            Palette pl;
+            std::string cols = v;
+            if (k == "palset") { size_t bar = v.find('|'); pl.name = v.substr(0, bar); cols = bar == std::string::npos ? "" : v.substr(bar + 1); }
+            else pl.name = "Мои цвета";
+            for (auto& s : split(cols, ';')) { std::array<float, 3> c{}; if (std::sscanf(s.c_str(), "%f %f %f", &c[0], &c[1], &c[2]) == 3) pl.colors.push_back(c); }
+            if (pl.name.empty()) pl.name = "Палитра";
+            app.pals.push_back(std::move(pl));
         }
+        else if (k == "palIdx") app.palIdx = std::atoi(v.c_str());
         else if (k == "dark") app.dark = v == "1";
         else if (k == "vsync") app.vsync = v == "1";
         else if (k == "newW") app.newW = std::atoi(v.c_str());
@@ -208,6 +218,13 @@ void loadSettings() {
         else if (k == "gradToClear") app.gradToClear = v == "1";
         else if (k == "selFill") app.selFill = v == "1";
         else if (k == "selHatch") app.selHatch = v == "1";
+        else if (k == "nav") std::sscanf(v.c_str(), "%d %d %d %d", &app.navX, &app.navY, &app.navW, &app.navH);
+        else if (k == "navOpen") app.navOpen = v == "1";
+        else if (k == "pxPerfect") app.pxPerfect = v == "1";
+        else if (k == "pxGrid") app.pxGrid = v == "1";
+        else if (k == "crispZoom") app.crispZoom = v == "1";
+        else if (k == "symRays") app.symRays = std::clamp(std::atoi(v.c_str()), 3, 12);
+        else if (k == "symKaleido") app.symKaleido = v == "1";
         else if (k == "selEdge") app.selEdge = std::clamp((float)std::atof(v.c_str()), 1.f, 300.f);
         else if (k == "liqMode") app.liqMode = std::clamp(std::atoi(v.c_str()), 0, 3);
         else if (k == "liqSize") app.liqSize = std::clamp((float)std::atof(v.c_str()), 5.f, 2000.f);
@@ -277,6 +294,13 @@ void loadSettings() {
             for (auto& d : def) if (d.key == x.key && d.name != x.name) x.key.clear();
         }
     }
+    if (brushVer < 13) {   // пиксель-арт: «Пиксель» и «Пикс. ластик» в наборе «Линии»
+        for (auto& d : defaultBrushes()) if (d.pixel && std::none_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == d.name; })) {
+            Brush c = d;
+            if (std::any_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.key == c.key; })) c.key.clear();
+            app.brushes.push_back(c);
+        }
+    }
     if (brushVer < 12) {   // тушь и G-перо: тоньше на быстром штрихе, как настоящие
         auto def = defaultBrushes();
         for (auto& x : app.brushes) for (auto& d : def)
@@ -297,6 +321,7 @@ void loadSettings() {
             app.brushes.push_back(d);
     }
     if (app.brushes.empty()) app.brushes = defaultBrushes();
+    app.palette();   // хотя бы одна палитра есть всегда
     fixBindConflicts();
     if (app.radialItems.size() < 2) app.radialItems = defaultRadial();
     if (app.cur < 0 || app.cur >= (int)app.brushes.size()) app.cur = 0;
@@ -322,15 +347,21 @@ void saveSettingsNow() {
     std::snprintf(buf, sizeof buf, "cur=%d\nprev=%d\ncolor=%g %g %g\ncurve=%g\ndark=%d\nvsync=%d\nnewW=%d\nnewH=%d\n", app.cur, app.prev,
                   app.color[0], app.color[1], app.color[2], app.curve, app.dark, app.vsync, app.newW, app.newH);
     o += buf;
-    o += "palette=";
-    for (auto& c : app.palette) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
-    o += "\n";
+    for (auto& pl : app.pals) {
+        o += "palset=" + pl.name + "|";
+        for (auto& c : pl.colors) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
+        o += "\n";
+    }
+    o += "palIdx=" + std::to_string(app.palIdx) + "\n";
     o += "recent=";
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=12\n";
+    o += "brushVer=13\n";
     o += "selEdge=" + std::to_string(app.selEdge) + "\n";
+    o += "nav=" + std::to_string(app.navX) + " " + std::to_string(app.navY) + " " + std::to_string(app.navW) + " " + std::to_string(app.navH) + "\nnavOpen=" + std::string(app.navOpen ? "1" : "0") + "\n";
+    o += std::string("pxPerfect=") + (app.pxPerfect ? "1" : "0") + "\npxGrid=" + (app.pxGrid ? "1" : "0") + "\ncrispZoom=" + (app.crispZoom ? "1" : "0") + "\n";
+    o += "symRays=" + std::to_string(app.symRays) + "\nsymKaleido=" + std::string(app.symKaleido ? "1" : "0") + "\n";
     o += "liqMode=" + std::to_string(app.liqMode) + "\nliqSize=" + std::to_string(app.liqSize) + "\nliqStrength=" + std::to_string(app.liqStrength) + "\n";
     std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
                   app.wheelRecent, app.radialLabels);
