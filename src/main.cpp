@@ -1858,6 +1858,33 @@ int main(int argc, char** argv) {
                     zig(si, 1325);
                     selectBrush(mi);
                 }
+                if (ui == "pigment") {   // жёлтое и синее пятна; смешивание по границе, краской — жёлтым по синему
+                    Canvas& cv = app.cv;
+                    cv.selectLayer(1); cv.clearLayer();
+                    cv.layers[2]->vis = false; cv.touched();
+                    Brush b = app.brushes[0]; b.size = 420; b.stab = 0; b.hard = .9f; b.kind = K_NORMAL;
+                    float yel[3] = {.98f, .85f, .1f}, blue[3] = {.1f, .3f, .9f}, red[3] = {.9f, .12f, .12f}, white[3] = {1, 1, 1};
+                    cv.beginStroke(b, {600, 700, 1}, yel, TipTex{}); cv.moveStroke({620, 710, 1}); cv.endStroke();
+                    cv.beginStroke(b, {950, 700, 1}, blue, TipTex{}); cv.moveStroke({970, 710, 1}); cv.endStroke();
+                    cv.beginStroke(b, {1500, 700, 1}, red, TipTex{}); cv.moveStroke({1520, 710, 1}); cv.endStroke();
+                    cv.beginStroke(b, {1850, 700, 1}, yel, TipTex{}); cv.moveStroke({1870, 710, 1}); cv.endStroke();
+                    int mi = brushIdx("Смешивание"), pi = brushIdx("Краска");
+                    selectBrush(mi); Brush mb = app.brushes[mi]; mb.stab = 0;
+                    cv.beginStroke(mb, {670, 540, .8f}, app.color, TipTex{});
+                    for (int i = 1; i <= 600; ++i) { float t = i / 600.f; cv.moveStroke({670 + 220 * (0.5f + 0.5f * std::sin(t * 6.28f * 6)), 540 + t * 320, .8f}); }
+                    cv.endStroke();
+                    cv.beginStroke(mb, {1570, 540, .8f}, app.color, TipTex{});
+                    for (int i = 1; i <= 600; ++i) { float t = i / 600.f; cv.moveStroke({1570 + 220 * (0.5f + 0.5f * std::sin(t * 6.28f * 6)), 540 + t * 320, .8f}); }
+                    cv.endStroke();
+                    Brush pb = app.brushes[pi]; pb.stab = 0; pb.size = 60;
+                    cv.beginStroke(pb, {500, 1150, 1}, yel, TipTex{}); for (int i = 1; i <= 100; ++i) cv.moveStroke({500 + i * 9.f, 1150, 1}); cv.endStroke();
+                    cv.beginStroke(pb, {500, 1250, 1}, blue, TipTex{}); for (int i = 1; i <= 100; ++i) cv.moveStroke({500 + i * 9.f, 1250, 1}); cv.endStroke();
+                    cv.beginStroke(pb, {700, 1050, 1}, yel, TipTex{}); for (int i = 1; i <= 50; ++i) cv.moveStroke({700, 1050 + i * 6.f, 1}); cv.endStroke();
+                    cv.beginStroke(pb, {1500, 1080, 1}, white, TipTex{}); for (int i = 1; i <= 80; ++i) cv.moveStroke({1500 + i * 6.f, 1080, 1}); cv.endStroke();
+                    cv.beginStroke(pb, {1500, 1180, 1}, red, TipTex{}); for (int i = 1; i <= 80; ++i) cv.moveStroke({1500 + i * 6.f, 1180, 1}); cv.endStroke();
+                    cv.beginStroke(pb, {1700, 1000, 1}, white, TipTex{}); for (int i = 1; i <= 50; ++i) cv.moveStroke({1700, 1000 + i * 6.f, 1}); cv.endStroke();
+                    selectBrush(pi);
+                }
                 if (ui == "brushes") {
                     size_t n0 = app.brushes.size();
                     bool ok = saveBrushes(std::string(selftest) + ".molbrush");

@@ -390,7 +390,31 @@ void Canvas::dab(float x, float y, float pr) {
 
 // Смешивающая кисть, палец и размытие: работают прямо с пикселями слоя в памяти.
 // Пиксели мазка — в float, чтобы слабое смешивание не «застревало» на округлении до 8 бит.
+// ---------------------------------------------------------------- смешивание как у настоящих красок
+// Модель Кубелки — Мунка по каналам: цвет пигмента описывается поглощением/рассеянием K/S,
+// смесь — это смесь K/S, а не среднее RGB. Поэтому синий + жёлтый дают зелёный, красный + жёлтый — оранжевый.
+// Рабочее пространство «KSA»: (K/S·a, K/S·a, K/S·a, a), a — доля пигмента (0..1); смешивание — линейно в нём.
+static float g_lin[256];
+static float g_srgb[4097];
+static void initPigmentLUT() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    for (int i = 0; i < 256; ++i) { float v = i / 255.f; g_lin[i] = v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f); }
+    for (int i = 0; i <= 4096; ++i) { float v = i / 4096.f; g_srgb[i] = 255 * (v <= .0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - .055f); }
+}
+static inline float toLin(float s) { return g_lin[std::clamp((int)(s + .5f), 0, 255)]; }
+static inline float toSrgb(float l) {   // с интерполяцией: в тёмных тонах шаг таблицы заметен
+    float f = std::clamp(l, 0.f, 1.f) * 4096;
+    int i = std::min((int)f, 4095);
+    float t = f - i;
+    return g_srgb[i] * (1 - t) + g_srgb[i + 1] * t;
+}
+static inline float ksOf(float R) { R = std::clamp(R, .001f, 1.f); return (1 - R) * (1 - R) / (2 * R); }
+static inline float rOf(float k) { return 1 + k - std::sqrt(k * k + 2 * k); }
+
 void Canvas::cpuDab(float x, float y, float s, float a) {
+    initPigmentLUT();
     float rad = s * .5f;
     if (rad < .75f) rad = .75f;
     int x0 = std::max(0, (int)std::floor(x - rad)), x1 = std::min(w, (int)std::ceil(x + rad));
@@ -417,16 +441,39 @@ void Canvas::cpuDab(float x, float y, float s, float a) {
         for (int c = 0; c < 3; ++c) d[c] = std::min(d[c], d[3]);   // premultiplied: цвет не ярче альфы
     };
     auto px = [&](int X, int Y) { return &fbuf[(size_t(Y) * w + X) * 4]; };
-    // размытая копия области под кистью (два прохода «коробкой»): основа смешивания и размытия
-    std::vector<float> blurBuf;
+    // Рабочее пространство: «как краски» (KSA) или обычное (premultiplied RGB 0..255).
+    bool pig = sb.pigment && sb.kind != K_BLUR;
+    auto enc = [&](const float* p, float* o) {
+        if (!pig) { for (int c = 0; c < 4; ++c) o[c] = p[c]; return; }
+        float al = p[3] / 255;
+        if (al <= 1e-4f) { o[0] = o[1] = o[2] = o[3] = 0; return; }
+        for (int c = 0; c < 3; ++c) o[c] = ksOf(toLin(p[c] / al)) * al;
+        o[3] = al;
+    };
+    auto dec = [&](const float* q, float* o) {
+        if (!pig) { for (int c = 0; c < 4; ++c) o[c] = q[c]; return; }
+        float al = q[3];
+        if (al <= 1e-4f) { o[0] = o[1] = o[2] = o[3] = 0; return; }
+        for (int c = 0; c < 3; ++c) o[c] = toSrgb(rOf(std::max(0.f, q[c] / al))) * al;
+        o[3] = al * 255;
+    };
+    float brushP[4] = {scol[0] * 255, scol[1] * 255, scol[2] * 255, 255}, brushW[4];
+    enc(brushP, brushW);
+    // область под кистью (с запасом на размытие) в рабочем пространстве, и её размытая копия
+    std::vector<float> reg, blurBuf;
     int bx0 = 0, by0 = 0, bw = 0, bh = 0;
-    auto blurRegion = [&](int rb) {
+    auto loadRegion = [&](int rb) {
         bx0 = std::max(0, x0 - rb); int bx1 = std::min(w, x1 + rb); by0 = std::max(0, y0 - rb); int by1 = std::min(h, y1 + rb);
         bw = bx1 - bx0; bh = by1 - by0;
-        std::vector<float> t1(size_t(bw) * bh * 4);
-        blurBuf.assign(t1.size(), 0.f);
-        for (int py = 0; py < bh; ++py) {   // по горизонтали
-            const float* row = px(bx0, py + by0);
+        reg.resize(size_t(bw) * bh * 4);
+        for (int py = 0; py < bh; ++py) for (int qx = 0; qx < bw; ++qx) enc(px(bx0 + qx, by0 + py), &reg[(size_t(py) * bw + qx) * 4]);
+    };
+    auto regAt = [&](int qx, int py) { return &reg[(size_t(py - by0) * bw + (qx - bx0)) * 4]; };
+    auto blurRegion = [&](int rb) {   // два прохода «коробкой»
+        std::vector<float> t1(reg.size());
+        blurBuf.assign(reg.size(), 0.f);
+        for (int py = 0; py < bh; ++py) {
+            const float* row = &reg[size_t(py) * bw * 4];
             for (int c = 0; c < 4; ++c) {
                 float sum = 0; int cnt = 0;
                 for (int k = 0; k <= std::min(rb, bw - 1); ++k) { sum += row[k * 4 + c]; ++cnt; }
@@ -438,7 +485,7 @@ void Canvas::cpuDab(float x, float y, float s, float a) {
                 }
             }
         }
-        for (int qx = 0; qx < bw; ++qx) for (int c = 0; c < 4; ++c) {   // по вертикали
+        for (int qx = 0; qx < bw; ++qx) for (int c = 0; c < 4; ++c) {
             float sum = 0; int cnt = 0;
             for (int k = 0; k <= std::min(rb, bh - 1); ++k) { sum += t1[(size_t(k) * bw + qx) * 4 + c]; ++cnt; }
             for (int py = 0; py < bh; ++py) {
@@ -456,10 +503,18 @@ void Canvas::cpuDab(float x, float y, float s, float a) {
         int v = std::clamp((int)(((py + .5f - y) / rad * .5f + .5f) * N), 0, N - 1);
         return (size_t(v) * N + u) * 4;
     };
+    // положить результат (в рабочем пространстве) на пиксель
+    auto apply = [&](int qx, int py, const float* D, const float* T, float m) {
+        float n[4], o[4];
+        for (int c = 0; c < 4; ++c) n[c] = D[c] * (1 - m) + T[c] * m;
+        dec(n, o);
+        put(px(qx, py), o);
+    };
     if (sb.kind == K_MIX) {
-        // Смешивание: краски под кистью сливаются (размытие) и немного тянутся за кистью (как пальцем).
-        // Своего цвета кисть не кладёт, если «Своя краска» = 0.
-        blurRegion(std::max(2, (int)(rad * .45f)));
+        // Смешивание: краски под кистью сливаются и немного тянутся за кистью. «Своя краска» — доля цвета кисти.
+        int rb = std::max(2, (int)(rad * .45f));
+        loadRegion(rb);
+        blurRegion(rb);
         float drag = std::clamp(sb.persist, 0.f, .97f) * .6f;
         if (!hasCarried) {
             for (int v = 0; v < N; ++v) for (int u = 0; u < N; ++u) {
@@ -471,25 +526,53 @@ void Canvas::cpuDab(float x, float y, float s, float a) {
             hasCarried = true;
         }
         float q = std::clamp(sb.mix, 0.f, 1.f);
-        float own[4] = {scol[0] * 255, scol[1] * 255, scol[2] * 255, 255};
         for (int py = y0; py < y1; ++py) for (int qx = x0; qx < x1; ++qx) {
-            size_t i = size_t(py) * w + qx;
-            float m = maskAt(qx, py) * a * selAt(i);
+            float m = maskAt(qx, py) * a * selAt(size_t(py) * w + qx);
             if (m <= 0) continue;
-            float* d = px(qx, py);
             const float* B = blurAt(qx, py);
             float* P = &patch[cellOf(qx, py)];
-            float n[4];
+            float T[4];
             for (int c = 0; c < 4; ++c) {
-                float T = B[c] * (1 - drag) + P[c] * drag;
-                T = T * (1 - q) + own[c] * q;
-                n[c] = d[c] * (1 - m) + T * m;
+                T[c] = B[c] * (1 - drag) + P[c] * drag;
+                T[c] = T[c] * (1 - q) + brushW[c] * q;
                 P[c] = P[c] * .8f + B[c] * .2f;
             }
-            put(d, n);
+            apply(qx, py, regAt(qx, py), T, m);
+        }
+    } else if (sb.kind == K_PAINT) {
+        // Краска: кладёт свой цвет и смешивается с краской на холсте как пигменты;
+        // кисть подхватывает краску холста, поэтому цвет в мазке постепенно меняется.
+        loadRegion(0);
+        double acc[4] = {0, 0, 0, 0}, ws = 0;
+        int st = std::max(1, (int)(rad / 14));
+        for (int py = y0; py < y1; py += st) for (int qx = x0; qx < x1; qx += st) {
+            float m = maskAt(qx, py);
+            if (m <= 0) continue;
+            const float* R = regAt(qx, py);
+            for (int c = 0; c < 4; ++c) acc[c] += R[c] * m;
+            ws += m;
+        }
+        if (!hasCarried) { for (int c = 0; c < 4; ++c) carried[c] = brushW[c]; hasCarried = true; }
+        float pick = std::clamp(sb.mix, 0.f, 1.f) * .5f, refill = 1 - std::clamp(sb.persist, 0.f, .98f);
+        if (ws > 0) for (int c = 0; c < 4; ++c) {
+            float avg = (float)(acc[c] / ws);
+            carried[c] = carried[c] * (1 - pick) + avg * pick;            // подхватили краску холста
+            carried[c] = carried[c] * (1 - refill * .15f) + brushW[c] * refill * .15f;   // и немного своей из «запаса»
+        }
+        float T[4];
+        for (int c = 0; c < 4; ++c) T[c] = carried[c];
+        if (pig && T[3] < .999f) {   // краска кисти всегда плотная: подтягиваем пигмент до полной плотности
+            float k = 1 / std::max(T[3], 1e-3f);
+            for (int c = 0; c < 4; ++c) T[c] *= k;
+        }
+        for (int py = y0; py < y1; ++py) for (int qx = x0; qx < x1; ++qx) {
+            float m = maskAt(qx, py) * a * selAt(size_t(py) * w + qx);
+            if (m <= 0) continue;
+            apply(qx, py, regAt(qx, py), T, m);
         }
     } else if (sb.kind == K_SMUDGE) {
-        auto sample = [&](float fx, float fy, float out[4]) {   // билинейно, за краем — прозрачно
+        loadRegion(1);
+        auto sampleW = [&](float fx, float fy, float out[4]) {   // билинейно, за краем — прозрачно
             fx -= .5f; fy -= .5f;
             int ix = (int)std::floor(fx), iy = (int)std::floor(fy);
             float tx = fx - ix, ty = fy - iy;
@@ -498,39 +581,36 @@ void Canvas::cpuDab(float x, float y, float s, float a) {
                 int X = ix + i, Y = iy + j;
                 if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
                 float wt = (i ? tx : 1 - tx) * (j ? ty : 1 - ty);
-                const float* d = px(X, Y);
-                for (int c = 0; c < 4; ++c) out[c] += d[c] * wt;
+                float e[4];
+                if (X >= bx0 && Y >= by0 && X < bx0 + bw && Y < by0 + bh) { const float* r = regAt(X, Y); for (int c = 0; c < 4; ++c) e[c] = r[c]; }
+                else enc(px(X, Y), e);
+                for (int c = 0; c < 4; ++c) out[c] += e[c] * wt;
             }
         };
         if (!hasCarried) {   // первый отпечаток только набирает краску
             for (int v = 0; v < N; ++v) for (int u = 0; u < N; ++u)
-                sample(x + ((u + .5f) / N * 2 - 1) * rad, y + ((v + .5f) / N * 2 - 1) * rad, &patch[(size_t(v) * N + u) * 4]);
+                sampleW(x + ((u + .5f) / N * 2 - 1) * rad, y + ((v + .5f) / N * 2 - 1) * rad, &patch[(size_t(v) * N + u) * 4]);
             hasCarried = true;
             return;
         }
         float str = std::clamp(sb.mix, 0.f, 1.f), keep = std::clamp(sb.persist, 0.f, .98f);
         for (int py = y0; py < y1; ++py) for (int qx = x0; qx < x1; ++qx) {
-            size_t i = size_t(py) * w + qx;
-            float m = maskAt(qx, py) * a * str * selAt(i);
+            float m = maskAt(qx, py) * a * str * selAt(size_t(py) * w + qx);
             if (m <= 0) continue;
-            float* d = px(qx, py);
             float* P = &patch[cellOf(qx, py)];
-            float D[4] = {d[0], d[1], d[2], d[3]}, n[4];
-            for (int c = 0; c < 4; ++c) n[c] = D[c] * (1 - m) + P[c] * m;
+            const float* D = regAt(qx, py);
+            float Pc[4] = {P[0], P[1], P[2], P[3]};
             for (int c = 0; c < 4; ++c) P[c] = P[c] * keep + D[c] * (1 - keep);
-            put(d, n);
+            apply(qx, py, D, Pc, m);
         }
     } else if (sb.kind == K_BLUR) {
-        blurRegion(std::max(1, (int)(rad * (.08f + .3f * std::clamp(sb.mix, 0.f, 1.f)))));
+        int rb = std::max(1, (int)(rad * (.08f + .3f * std::clamp(sb.mix, 0.f, 1.f))));
+        loadRegion(rb);
+        blurRegion(rb);
         for (int py = y0; py < y1; ++py) for (int qx = x0; qx < x1; ++qx) {
-            size_t i = size_t(py) * w + qx;
-            float m = maskAt(qx, py) * a * selAt(i);
+            float m = maskAt(qx, py) * a * selAt(size_t(py) * w + qx);
             if (m <= 0) continue;
-            float* d = px(qx, py);
-            const float* B = blurAt(qx, py);
-            float n[4];
-            for (int c = 0; c < 4; ++c) n[c] = d[c] * (1 - m) + B[c] * m;
-            put(d, n);
+            apply(qx, py, regAt(qx, py), blurAt(qx, py), m);
         }
     }
 }

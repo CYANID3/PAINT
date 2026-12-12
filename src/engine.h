@@ -36,7 +36,7 @@ struct Layer {
 };
 using LayerP = std::shared_ptr<Layer>;
 
-enum BrushKind { K_NORMAL, K_MIX, K_SMUDGE, K_BLUR, K_COUNT };
+enum BrushKind { K_NORMAL, K_MIX, K_SMUDGE, K_BLUR, K_PAINT, K_COUNT };
 
 struct Brush {
     std::string name = "Кисть";
@@ -54,6 +54,7 @@ struct Brush {
     float mix = .5f;     // смешивание: доля своей краски; палец и размытие: сила
     float persist = .6f; // как долго кисть «помнит» подхваченный цвет
     std::string key;     // своя клавиша кисти
+    bool pigment = true; // смешивать как настоящие краски (синий + жёлтый = зелёный)
 };
 
 struct TipTex { GLuint mask = 0, color = 0; };

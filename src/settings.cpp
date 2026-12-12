@@ -6,7 +6,7 @@
 #include <sstream>
 
 std::vector<Brush> defaultBrushes() {
-    std::vector<Brush> b(8);
+    std::vector<Brush> b(9);
     // Ручка — чёткая и непрозрачная; кисть — мягкая, набирается нажимом; маркер — ровный полупрозрачный.
     b[0].name = "Ручка";    b[0].size = 4;   b[0].op = 1;   b[0].flow = 1;   b[0].hard = .92f; b[0].sp = .05f; b[0].stab = 5; b[0].ps = true;  b[0].po = false;
     b[1].name = "Кисть";    b[1].size = 30;  b[1].op = 1;   b[1].flow = .12f; b[1].hard = .35f; b[1].sp = .12f; b[1].stab = 2; b[1].ps = true;  b[1].po = true;
@@ -18,8 +18,11 @@ std::vector<Brush> defaultBrushes() {
     b[5].name = "Смешивание"; b[5].size = 90; b[5].op = 1; b[5].flow = .6f;  b[5].hard = 0;    b[5].sp = .06f; b[5].stab = 2; b[5].ps = true;  b[5].po = true; b[5].kind = K_MIX;    b[5].mix = 0;    b[5].persist = .5f;
     b[6].name = "Палец";      b[6].size = 50; b[6].op = 1; b[6].flow = .95f; b[6].hard = .15f; b[6].sp = .04f; b[6].stab = 0; b[6].ps = true;  b[6].po = true; b[6].kind = K_SMUDGE; b[6].mix = .85f; b[6].persist = .9f;
     b[7].name = "Размытие";   b[7].size = 80; b[7].op = 1; b[7].flow = .6f;  b[7].hard = .1f;  b[7].sp = .08f; b[7].stab = 0; b[7].ps = false; b[7].po = true; b[7].kind = K_BLUR;   b[7].mix = .5f;
-    const char* keys[8] = {"1", "2", "3", "4", "", "5", "6", "7"};   // у ластика — E
-    for (int i = 0; i < 8; ++i) b[i].key = keys[i];
+    // «Краска» кладёт свой цвет и смешивается с краской холста как пигменты: жёлтый по синему — зелёный
+    b[8].name = "Краска"; b[8].size = 36; b[8].op = 1; b[8].flow = .85f; b[8].hard = .55f; b[8].sp = .05f; b[8].stab = 2; b[8].ps = true; b[8].po = true;
+    b[8].kind = K_PAINT; b[8].mix = .45f; b[8].persist = .7f;
+    const char* keys[9] = {"1", "2", "3", "4", "", "5", "6", "7", "8"};   // у ластика — E
+    for (int i = 0; i < 9; ++i) b[i].key = keys[i];
     return b;
 }
 
@@ -46,6 +49,13 @@ std::vector<LibBrush> libraryBrushes() {
       add("Смешивание", "Как «Акварель» в SAI: краска кисти смешивается с краской на холсте", b); }
     { Brush b = mk("Гуашь", 30, .85f, .6f, .05f, 2, true, true); b.kind = K_MIX; b.mix = .8f; b.persist = .35f;
       add("Смешивание", "Плотная краска, слегка подхватывает цвет под собой", b); }
+    add("Краски", "Кладёт цвет и смешивается с краской на холсте как настоящие краски: жёлтый по синему — зелёный", def[8]);
+    { Brush b = mk("Масло", 44, .9f, .65f, .05f, 2, true, true); b.kind = K_PAINT; b.mix = .6f; b.persist = .8f;
+      add("Краски", "Густая краска: сильно смешивается и тянет за собой цвета холста", b); }
+    { Brush b = mk("Акрил", 28, .95f, .8f, .05f, 2, true, false); b.kind = K_PAINT; b.mix = .2f; b.persist = .4f;
+      add("Краски", "Плотная, кроющая краска: смешивается мало, быстро возвращается к своему цвету", b); }
+    { Brush b = mk("Влажная кисть", 60, .45f, .2f, .05f, 2, true, true); b.kind = K_PAINT; b.mix = .7f; b.persist = .85f;
+      add("Краски", "Мягкая влажная кисть для перетекающих цветов", b); }
     add("Смешивание", "Сливает краски на холсте в плавный переход, своего цвета не кладёт", def[5]);
     add("Смешивание", "Размазывает краску, как пальцем", def[6]);
     add("Смешивание", "Смягчает и размывает под кистью", def[7]);
@@ -58,9 +68,9 @@ std::vector<LibBrush> libraryBrushes() {
 
 std::string brushLine(const Brush& b) {
     char buf[700];
-    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s", b.name.c_str(), b.size, b.op,
+    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d", b.name.c_str(), b.size, b.op,
                   b.flow, b.hard, b.sp, b.stab, b.ps, b.po, b.erase, b.tip.c_str(), b.angle, b.jitter, b.scatter, b.follow, b.keep, b.single,
-                  b.kind, b.mix, b.persist, b.key.c_str());
+                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment);
     return buf;
 }
 
@@ -83,6 +93,7 @@ bool parseBrushLine(const std::string& v, Brush& b) {
         b.mix = std::clamp((float)std::atof(p[18].c_str()), 0.f, 1.f); b.persist = std::clamp((float)std::atof(p[19].c_str()), 0.f, 1.f);
     }
     if (p.size() > 20) b.key = p[20];
+    if (p.size() > 21) b.pigment = p[21] == "1";
     if (b.size < 1) b.size = 1;
     if (b.sp < .01f) b.sp = .01f;
     return true;
@@ -245,6 +256,15 @@ void loadSettings() {
         int si = 0;
         for (auto& b : app.brushes) if (b.key.empty() && !b.erase && si < 3) b.key = spare[si++];
     }
+    if (brushVer < 5) {   // новая кисть «Краска» и смешивание как у настоящих красок
+        auto def = defaultBrushes();
+        if (std::none_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == def[8].name; })) {
+            Brush k = def[8];
+            for (auto& x : app.brushes) if (x.key == k.key) k.key.clear();
+            app.brushes.push_back(k);
+        }
+        for (auto& x : app.brushes) x.pigment = true;
+    }
     fixBindConflicts();
     if (app.radialItems.size() < 2) app.radialItems = defaultRadial();
     if (app.cur < 0 || app.cur >= (int)app.brushes.size()) app.cur = 0;
@@ -266,7 +286,7 @@ void saveSettings() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=4\n";
+    o += "brushVer=5\n";
     std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
                   app.wheelRecent, app.radialLabels);
     o += buf;

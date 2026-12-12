@@ -814,7 +814,13 @@ static void brushPreview(const Brush& b) {
     if (b.kind != K_NORMAL) {   // смешивающие: два пятна и что с ними делает кисть
         ImU32 c1 = IM_COL32(230, 60, 60, 255), c2 = IM_COL32(50, 110, 230, 255);
         float cy = a.y + h / 2, x0 = a.x + 14 * S, x1 = a.x + w - 14 * S, mid = (x0 + x1) / 2, r = h * .32f;
-        if (b.kind == K_MIX) {   // плавный переход между пятнами
+        if (b.kind == K_PAINT || (b.kind == K_MIX && b.pigment)) {   // как краски: синий и жёлтый дают зелёный
+            ImU32 y = IM_COL32(245, 205, 40, 255), bl = IM_COL32(40, 90, 210, 255), g = IM_COL32(40, 140, 70, 255);
+            dl->AddRectFilledMultiColor(ImVec2(x0 + r, cy - r), ImVec2(mid, cy + r), y, g, g, y);
+            dl->AddRectFilledMultiColor(ImVec2(mid, cy - r), ImVec2(x1 - r, cy + r), g, bl, bl, g);
+            dl->AddCircleFilled(ImVec2(x0 + r, cy), r, y, 24);
+            dl->AddCircleFilled(ImVec2(x1 - r, cy), r, bl, 24);
+        } else if (b.kind == K_MIX) {   // плавный переход между пятнами
             dl->AddRectFilledMultiColor(ImVec2(x0 + r, cy - r), ImVec2(mid, cy + r), c1, IM_COL32(140, 85, 145, 255), IM_COL32(140, 85, 145, 255), c1);
             dl->AddRectFilledMultiColor(ImVec2(mid, cy - r), ImVec2(x1 - r, cy + r), IM_COL32(140, 85, 145, 255), c2, c2, IM_COL32(140, 85, 145, 255));
             dl->AddCircleFilled(ImVec2(x0 + r, cy), r, c1, 24);
@@ -918,6 +924,7 @@ static void selectOptions() {
 static Icon brushKindIcon(const Brush& b) {
     if (b.erase) return I_ERASER;
     if (b.kind == K_MIX) return I_OPACITY;
+    if (b.kind == K_PAINT) return I_PALETTE;
     if (b.kind == K_SMUDGE) return I_SMUDGE;
     if (b.kind == K_BLUR) return I_BLUR;
     if (!b.tip.empty()) return b.keep ? I_IMAGE : I_STAR;
@@ -1047,10 +1054,11 @@ static void brushSection() {
         tip("Своя клавиша этой кисти — нажмите и введите");
     }
     {
-        const char* kinds[K_COUNT] = {"Рисует цветом", "Смешивает краски", "Размазывает (палец)", "Размывает"};
-        const char* kt[K_COUNT] = {"Обычная кисть: кладёт текущий цвет",
-                                   "Смешивает краски, которые уже на холсте: проведите по границе двух пятен — получится плавный переход",
-                                   "Тянет краску за собой, как пальцем", "Смягчает и размывает под кистью"};
+        const char* kinds[K_COUNT] = {"Рисует цветом", "Смешивает краски", "Размазывает (палец)", "Размывает", "Краска (смешивается)"};
+        const char* kt[K_COUNT] = {"Обычная кисть: кладёт текущий цвет поверх",
+                                   "Смешивает краски, которые уже на холсте: проведите по границе двух пятен — получится переход",
+                                   "Тянет краску за собой, как пальцем", "Смягчает и размывает под кистью",
+                                   "Кладёт свой цвет и смешивается с краской холста как настоящие краски: жёлтый по синему — зелёный"};
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Тип");
         ImGui::SameLine(60 * S);
@@ -1065,7 +1073,13 @@ static void brushSection() {
         tip(kt[b.kind]);
     }
     brushPreview(b);
-    if (b.kind == K_MIX) {
+    if (b.kind == K_MIX || b.kind == K_SMUDGE || b.kind == K_PAINT)
+        toggle("Смешивать как краски", &b.pigment, "Включено — цвета смешиваются как настоящие краски: синий + жёлтый = зелёный, красный + жёлтый = оранжевый.\n"
+                                                    "Выключено — как свет на экране: синий + жёлтый = серый.");
+    if (b.kind == K_PAINT) {
+        slider("Подхват краски", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Сколько краски с холста кисть набирает и смешивает со своей.\n0% — чистый цвет кисти.");
+        slider("Длина смешивания", &b.persist, 0, .98f, "%.0f%%", b.persist * 100, "Как долго подхваченная краска остаётся в кисти,\nпрежде чем вернётся её собственный цвет.");
+    } else if (b.kind == K_MIX) {
         slider("Память цвета", &b.persist, 0, .97f, "%.0f%%", b.persist * 100, "Как далеко кисть тянет подхваченную краску.\nМеньше — мягкое растушёвывание на месте, больше — длинные переходы.");
         slider("Своя краска", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Сколько текущего цвета добавлять к смешиванию.\n0% — только краски холста, как блендер.");
     } else if (b.kind == K_SMUDGE) {
