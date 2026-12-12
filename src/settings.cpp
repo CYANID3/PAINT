@@ -138,8 +138,8 @@ void loadSettings() {
     for (auto& a : actions()) app.binds[a.id] = a.def;
     app.brushes = defaultBrushes();
     app.radialItems = defaultRadial();
-    app.panelOrder = {"color", "brushes", "brush", "layers", "ref", "pen"};
-    app.panelCollapsed = {{"ref", true}, {"pen", true}};
+    app.panelOrder = {"color", "brushes", "brush", "layers", "ref"};
+    app.panelCollapsed = {{"ref", true}};
     g_explicitBinds.clear();
     app.recent = {{.11f, .11f, .13f}, {1, 1, 1}, {1, .35f, .21f}, {.18f, .44f, .93f}, {.95f, .76f, .31f}, {.23f, .62f, .36f}};
     size_t n = 0;
@@ -221,14 +221,14 @@ void loadSettings() {
         else if (k == "recentFile") { if (app.recentFiles.size() < 10) app.recentFiles.push_back(v); }
         else if (k == "panelOrder") {
             std::vector<std::string> o;
-            static const char* known[] = {"color", "brushes", "brush", "layers", "ref", "pen"};
+            static const char* known[] = {"color", "brushes", "brush", "layers", "ref"};   // «Перо» живёт в настройках
             for (auto& x : split(v, '|')) for (auto* kn : known) if (x == kn && std::find(o.begin(), o.end(), x) == o.end()) o.push_back(x);
             auto ins = [&](const char* id, const char* before) {   // новые разделы — на разумное место
                 if (std::find(o.begin(), o.end(), id) != o.end()) return;
                 auto it = std::find(o.begin(), o.end(), before);
                 o.insert(it, id);
             };
-            ins("brushes", "brush"); ins("ref", "pen");
+            ins("brushes", "brush");
             for (auto* kn : known) if (std::find(o.begin(), o.end(), kn) == o.end()) o.push_back(kn);
             app.panelOrder = o;
         } else if (k.rfind("collapsed.", 0) == 0) app.panelCollapsed[k.substr(10)] = v == "1";

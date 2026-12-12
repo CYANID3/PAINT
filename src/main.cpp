@@ -1431,30 +1431,62 @@ static bool fitShape(std::vector<Pt>& out, bool& isLine) {
             err += std::fabs(std::sqrt(u * u + v * v) - 1);
         }
         err /= P.size();
-        // многоугольник: углы по упрощённому контуру
-        std::vector<Pt> cl = P;
-        cl.push_back(P.front());
-        std::vector<int> keep = {0};
-        simplify(cl, 0, (int)cl.size() - 1, .08f * D, keep);
-        keep.push_back((int)cl.size() - 1);
-        std::sort(keep.begin(), keep.end());
-        int nv = (int)keep.size() - 1;
-        float perr = 0;
-        if (nv >= 3 && nv <= 6) {
-            for (size_t i = 0; i < cl.size(); ++i) {
+        // Многоугольник или овал? Ищем углы по кривизне: равномерно ведём точки по контуру и смотрим поворот
+        // направления на коротком окне. У круга поворот распределён ровно, у многоугольника — собран в углах.
+        const int N = 72, K = 3;
+        std::vector<Pt> rs;
+        {
+            std::vector<Pt> cl = P;
+            cl.push_back(P.front());
+            float per = 0;
+            for (size_t i = 1; i < cl.size(); ++i) per += std::hypot(cl[i].x - cl[i - 1].x, cl[i].y - cl[i - 1].y);
+            float step = per / N, acc = 0;
+            rs.push_back(cl[0]);
+            for (size_t i = 1; i < cl.size() && (int)rs.size() < N; ++i) {
+                float sl = std::hypot(cl[i].x - cl[i - 1].x, cl[i].y - cl[i - 1].y);
+                while (acc + sl >= step && (int)rs.size() < N) {
+                    float t = (step - acc) / std::max(1e-4f, sl);
+                    Pt q{cl[i - 1].x + (cl[i].x - cl[i - 1].x) * t, cl[i - 1].y + (cl[i].y - cl[i - 1].y) * t, pr};
+                    rs.push_back(q);
+                    sl -= step - acc; acc = 0;
+                    cl[i - 1] = q;
+                }
+                acc += sl;
+            }
+        }
+        int M = (int)rs.size();
+        std::vector<float> turn(M);
+        float base = 6.2831853f * 2 * K / M;   // средний поворот на окне у идеального круга
+        for (int i = 0; i < M; ++i) {
+            const Pt &p0 = rs[(i - K + M) % M], &p1 = rs[i], &p2 = rs[(i + K) % M];
+            float a1 = std::atan2(p1.y - p0.y, p1.x - p0.x), a2 = std::atan2(p2.y - p1.y, p2.x - p1.x);
+            float d = std::fabs(std::remainder(a2 - a1, 6.2831853f));
+            turn[i] = d - base;
+        }
+        std::vector<int> corners;
+        for (int i = 0; i < M; ++i) {
+            if (turn[i] < .55f) continue;   // ~32° сверх «кругового» поворота
+            bool mx = true;
+            for (int j = -K - 1; j <= K + 1 && mx; ++j) if (j && (turn[(i + j + M) % M] > turn[i] || (turn[(i + j + M) % M] == turn[i] && j < 0))) mx = false;
+            if (mx) corners.push_back(i);
+        }
+        int nv = (int)corners.size();
+        if (nv >= 3 && nv <= 5) {
+            float perr = 0;
+            for (int i = 0; i < M; ++i) {
                 float best = 1e9f;
-                for (int k = 0; k + 1 < (int)keep.size(); ++k) best = std::min(best, segDist(cl[i], cl[keep[k]], cl[keep[k + 1]]));
+                for (int k = 0; k < nv; ++k) best = std::min(best, segDist(rs[i], rs[corners[k]], rs[corners[(k + 1) % nv]]));
                 perr += best;
             }
-            perr /= cl.size() * D;
+            perr /= M * D;
+            if (perr < .045f) {
+                out.clear();
+                for (int k = 0; k < nv; ++k) out.push_back(rs[corners[k]]);
+                out.push_back(out.front());
+                return true;
+            }
         }
-        if (nv >= 3 && nv <= 6 && (perr < err * .35f || err > .12f)) {
-            out.clear();
-            for (int k = 0; k < nv; ++k) { Pt q = cl[keep[k]]; q.p = pr; out.push_back(q); }
-            out.push_back(out.front());
-            return true;
-        }
-        if (err > .2f) return false;
+        if (err > .3f) return false;   // слишком непохоже ни на что — оставляем как нарисовано
         out.clear();
         for (int i = 0; i <= 96; ++i) {
             float t = i * 6.2831853f / 96, u = std::cos(t) * ra, v = std::sin(t) * rb;
@@ -1478,6 +1510,8 @@ static bool g_shapeSnapped = false;
 static void holdTick() {
     if (app.mode != M_DRAW || app.lineOn || app.shapeDone) return;
     if (now() - app.lastMoveT < app.holdDelay) return;
+    int bk = app.brushes[app.cur].kind;
+    if (bk == K_SELPEN || bk == K_SELERASE) { app.shapeDone = true; return; }   // выделение кистью — без жестов удержания, паузы не портят мазок
     if (app.strokeLenScr < 4) {
         if (!app.holdPick || app.brushes[app.cur].single) { app.shapeDone = true; return; }
         app.cv.cancelStroke();

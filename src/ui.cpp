@@ -111,7 +111,7 @@ enum Icon { I_BRUSH, I_ERASER, I_PICK, I_HAND, I_UNDO, I_REDO, I_FILE, I_KEYS, I
             I_EYE, I_EYEOFF, I_SUN, I_RADIAL, I_PALETTE, I_EXPORT, I_SWAP, I_FIT, I_FLIP, I_ROTATE, I_ZOOMIN, I_ZOOMOUT, I_ZOOM,
             I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_SETTINGS, I_BUCKET, I_SELECT, I_ELLIPSE, I_LASSO, I_WAND,
             I_MOVE, I_SYM, I_GRID, I_PERSP, I_CROP, I_ADJUST, I_LOCK, I_ALPHA, I_CLIP, I_VIEW, I_SMUDGE, I_CUT, I_PASTE, I_FOLDERPLUS, I_OUT,
-            I_VIDEO, I_BLUR, I_STAR, I_PICKPEN, I_GRADIENT, I_SELBRUSH, I_CHEVRON, I_CHEVRIGHT, I_MORE, I_NONE };
+            I_VIDEO, I_BLUR, I_STAR, I_PICKPEN, I_GRADIENT, I_SELBRUSH, I_CHEVRON, I_CHEVRIGHT, I_MORE, I_FLIPV, I_CANVAS, I_MAP, I_ROTL, I_GRAY, I_MIRROR, I_NONE };
 
 // Чёткие иконки: SVG растеризуется под точный размер в пикселях и кэшируется.
 static std::map<int, GLuint> g_iconTex;
@@ -871,13 +871,12 @@ static void menuSep() { ImGui::Dummy(ImVec2(0, 2 * S)); ImVec2 a = ImGui::GetCur
 static void imageMenu() {
     windowShadow();
     bool sel = app.cv.hasSel();
-    menuRow("transform", I_MOVE, "Трансформировать…");
     menuRow("flipH", I_FLIP, "Отразить слой по горизонтали");
-    menuRow("flipV", I_FLIP, "Отразить слой по вертикали");
+    menuRow("flipV", I_FLIPV, "Отразить слой по вертикали");
     menuRow("adjust", I_ADJUST, "Коррекция цвета…");
     menuRow("blurLayer", I_BLUR, "Размыть слой…");
     menuSep();
-    menuRow("canvasSize", I_CROP, "Размер холста…");
+    menuRow("canvasSize", I_CANVAS, "Размер холста…");
     menuRow("imageSize", I_SIZE, "Размер изображения…");
     menuRow("crop", I_CROP, "Обрезать по выделению", false, sel);
 }
@@ -913,7 +912,7 @@ static void viewMenu() {
         ImGui::PopItemWidth();
         ImGui::Unindent(34 * S);
     }
-    menuRow("symmetry", I_SYM, "Зеркальное рисование", app.cv.symX || app.cv.symY);
+    menuRow("symmetry", I_MIRROR, "Зеркальное рисование", app.cv.symX || app.cv.symY);
     if (app.cv.symX || app.cv.symY) {
         ImGui::Indent(34 * S);
         if (chip("Слева-справа", app.cv.symX)) app.cv.symX = !app.cv.symX;
@@ -921,12 +920,12 @@ static void viewMenu() {
         if (chip("Сверху-снизу", app.cv.symY)) app.cv.symY = !app.cv.symY;
         ImGui::Unindent(34 * S);
     }
-    menuRow("gray", I_ADJUST, "Оттенки серого", app.gray);
+    menuRow("gray", I_GRAY, "Оттенки серого", app.gray);
     menuRow("reference", I_IMAGE, "Референс в панели", !app.panelCollapsed["ref"]);
-    menuRow("minimap", I_FIT, "Миникарта", app.showMap);
+    menuRow("minimap", I_MAP, "Миникарта", app.showMap);
     menuSep();
-    menuRow("flip", I_FLIP, "Отразить вид", app.v.f);
-    menuRow("rot0", I_ROTATE, "Сбросить поворот");
+    menuRow("flip", I_SWAP, "Отразить вид", app.v.f);
+    menuRow("rot0", I_ROTL, "Сбросить поворот");
     menuRow("fit", I_FIT, "Вписать холст");
 }
 
@@ -951,7 +950,6 @@ static void toolbar() {
         if (iconButton("select", si, t == "select", withKey("Выделение", "select") + "\nЛассо — " + comboHuman(app.binds["lasso"]) + ", палочка — " + comboHuman(app.binds["wand"]) +
                                                        "\nShift — добавить, Alt — вычесть")) app.tool = "select";
     }
-    if (iconButton("wheel", I_PALETTE, app.wheel.open, withKey("Цветовой круг", "holdColor") + " (зажать)")) openWheel(app.winW * .5f, app.winH * .5f, true);
     auto sep = [] { ImGui::Dummy(ImVec2(0, 3 * S)); ImVec2 a = ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x + 9 * S, a.y), ImVec2(a.x + 33 * S, a.y), P.ln, 1); ImGui::Dummy(ImVec2(0, 3 * S)); };
     sep();
@@ -961,7 +959,7 @@ static void toolbar() {
     if (iconButton("transform", I_MOVE, app.place.active && app.place.kind == 1, withKey("Трансформировать: двигать, размер, поворот", "transform"))) runAction("transform");
     {
         ImVec2 bp = ImGui::GetCursorScreenPos();
-        if (iconButton("image", I_CROP, ImGui::IsPopupOpen("##imgmenu"), "Изображение: размер, обрезка, коррекция, отражение")) ImGui::OpenPopup("##imgmenu");
+        if (iconButton("image", I_IMAGE, ImGui::IsPopupOpen("##imgmenu"), "Изображение: размер, обрезка, коррекция, отражение")) ImGui::OpenPopup("##imgmenu");
         ImGui::SetNextWindowPos(ImVec2(bp.x + 50 * S, bp.y), ImGuiCond_Appearing);
         if (ImGui::BeginPopup("##imgmenu")) { imageMenu(); ImGui::EndPopup(); }
         bp = ImGui::GetCursorScreenPos();
@@ -970,10 +968,8 @@ static void toolbar() {
         ImGui::SetNextWindowPos(ImVec2(bp.x + 50 * S, bp.y), ImGuiCond_Appearing);
         if (ImGui::BeginPopup("##viewmenu")) { viewMenu(); ImGui::EndPopup(); }
     }
-    if (iconButton("sym", I_SYM, app.cv.symX || app.cv.symY, withKey("Зеркальное рисование: рисуете слева — повторяется справа.\nОсь двигается за кружок, вид зеркала — в меню «Вид»", "symmetry"))) runAction("symmetry");
     sep();
     if (iconButton("file", I_FILE, app.showFile, "Файл: новый, открыть, сохранить")) app.showFile = !app.showFile;
-    if (iconButton("export", I_EXPORT, app.showExport, withKey("Экспорт в PNG, JPEG, PSD…", "export"))) app.showExport = !app.showExport;
     if (iconButton("settings", I_SETTINGS, app.showSettings, withKey("Настройки: тема, перо, мышь, клавиши, радиальное меню", "settings"))) app.showSettings = !app.showSettings;
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -1260,12 +1256,7 @@ static void selectOptions() {
     grpEnd();
     ImGui::Dummy(ImVec2(0, 2 * S));
     grpBegin("selact");
-    smallButtons({{"Всё", "selAll"}, {"Снять", "selNone"}}, 2);
-    smallButtons({{"Инверсия", "selInvert"}, {"Очистить", "lClear"}}, 2);
-    smallButtons({{"Копировать", "copy"}, {"Вырезать", "cut"}}, 2);
-    smallButtons({{"Вставить", "paste"}, {"Коррекция", "adjust"}}, 2);
-    smallButtons({{"Трансформировать", "transform"}}, 1);
-    smallButtons({{"Обрезать холст", "crop"}}, 1);
+    smallButtons({{"Выделить всё", "selAll"}}, 1);
     if (app.cv.hasSel()) { const Rect& r = app.cv.selBox; char b[64]; std::snprintf(b, sizeof b, "Выделено %d × %d", r.w(), r.h()); hint(b); }
     grpEnd();
 }
@@ -1570,22 +1561,7 @@ static void brushSection() {
     grpEnd();
 }
 
-static void penSection() {
-    grpBegin("pen");
-    slider("Чувствительность", &app.curve, .25f, 3.f, "%.2f", app.curve,
-           "Как сила нажима превращается в толщину и плотность.\nМеньше 1 — мягче: давить нужно слабее.\nБольше 1 — жёстче: тонкие линии получаются легче.");
-    caption("Нажим сейчас");
-    tip("Полоска показывает, что приходит от пера. Если не двигается — включите Windows Ink в драйвере планшета.");
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    float th = 6 * S;
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + th), P.fill, th);
-    float pv = anim(ImGui::GetID("##pv"), app.penIn ? std::pow(std::clamp(app.penP, 0.f, 1.f), app.curve) : 0.f, 30);
-    if (pv > 0) dl->AddRectFilled(a, ImVec2(a.x + std::max(th, w * pv), a.y + th), P.ac, th);
-    ImGui::Dummy(ImVec2(w, th + 2 * S));
-    grpEnd();
-}
+
 
 static int renameId = -1;
 static char renameBuf[128];
@@ -1878,8 +1854,9 @@ static void panel() {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * S, 6 * S));
     struct Sec { const char* id; const char* title; void (*fn)(); };
     static const Sec secs[] = {{"color", "Цвет", colorSection}, {"brushes", "Кисти", brushesSection}, {"brush", "Свойства кисти", brushSection},
-                               {"layers", "Слои", layerSection}, {"ref", "Референс", refSection}, {"pen", "Перо", penSection}};
+                               {"layers", "Слои", layerSection}, {"ref", "Референс", refSection}};
     auto& order = app.panelOrder;
+    order.erase(std::remove(order.begin(), order.end(), std::string("pen")), order.end());   // перо — в настройках, не дублируем
     bool dragging = !g_dragSec.empty();
     bool justStarted = dragging && !g_wasDragging;   // первый кадр: сразу на места, без «съезда» из развёрнутого вида
     g_wasDragging = dragging;
@@ -1984,6 +1961,31 @@ static void panel() {
         ImGui::PopClipRect();
     }
     ImGui::End();
+}
+
+
+// Плавающая панель выделения (как в Procreate): видно, что выделение активно, и его легко снять.
+static void selectionBar() {
+    if (!app.cv.hasSel() || app.place.active || app.zen) return;
+    bool wide = app.winW > 900 * S;
+    float cx = wide ? (70 * S + app.winW - (app.panelW + 24) * S) * .5f : app.winW * .5f;
+    ImGui::SetNextWindowPos(ImVec2(cx, app.winH - 52 * S), ImGuiCond_Always, ImVec2(.5f, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6 * S, 6 * S));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4 * S, 4 * S));
+    ImGui::Begin("##selbar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
+                                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    windowShadow();
+    struct B { const char* label; const char* act; Icon ic; };
+    static const B bs[] = {{"Снять", "selNone", I_SELECT}, {"Инверсия", "selInvert", I_SWAP}, {"Трансформ", "transform", I_MOVE}, {"Очистить", "lClear", I_TRASH}};
+    for (int i = 0; i < 4; ++i) {
+        if (i) ImGui::SameLine();
+        if (pushButton(bs[i].label, 0, bs[i].ic, i == 0)) runAction(bs[i].act);
+        std::string k = app.binds[bs[i].act];
+        if (!k.empty()) tip(comboHuman(k));
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(3);
 }
 
 static void statusBar() {
@@ -2445,8 +2447,8 @@ static void generalPage() {
     rowEnd();
     row("Боковая панель", "Вернуть исходный порядок разделов и развернуть их.", 150 * S);
     if (ImGui::Button("Сбросить панель", ImVec2(150 * S, 0))) {
-        app.panelOrder = {"color", "brushes", "brush", "layers", "ref", "pen"};
-        app.panelCollapsed = {{"ref", true}, {"pen", true}};
+        app.panelOrder = {"color", "brushes", "brush", "layers", "ref"};
+        app.panelCollapsed = {{"ref", true}};
         app.panelW = 300;
         saveSettings();
     }
@@ -3465,7 +3467,7 @@ static void libraryWindow() {
 
 void drawUI() {
     drawGuides();
-    if (!app.zen) { titleBar(); panel(); statusBar(); }
+    if (!app.zen) { titleBar(); panel(); statusBar(); selectionBar(); }
     minimap();
     toolbar();   // в режиме «только холст» остаётся одна левая панель
     fileWindow(true);
