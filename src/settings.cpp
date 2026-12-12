@@ -21,6 +21,8 @@ std::vector<Brush> defaultBrushes() {
     { Brush& b = mk(B, "Ластик", 40, 1, 1, .8f, .06f, 0, true, false); b.erase = true; }
     { Brush& b = mk(B, "Палец", 50, 1, .95f, .15f, .04f, 0, true, true); b.kind = K_SMUDGE; b.mix = .85f; b.persist = .9f; b.key = "5"; }
     { Brush& b = mk(B, "Размытие", 80, 1, .6f, .1f, .08f, 0, false, true); b.kind = K_BLUR; b.mix = .5f; b.key = "6"; }
+    { Brush& b = mk(B, "Выделение кистью", 40, 1, 1, .8f, .05f, 0, true, false); b.kind = K_SELPEN; }
+    { Brush& b = mk(B, "Ластик выделения", 40, 1, 1, .8f, .05f, 0, true, false); b.kind = K_SELERASE; }
     const char* L = "Линии";
     { Brush& b = mk(L, "Карандаш", 4, 1, .55f, .7f, .06f, 2, true, true); b.scatter = .12f; b.tip = "stamp_grain.png"; b.jitter = 1; }
     mk(L, "Бинарное перо", 3, 1, 1, 1, .04f, 3, true, false);
@@ -51,7 +53,7 @@ std::vector<Brush> defaultBrushes() {
 std::vector<LibBrush> libraryBrushes() {
     std::vector<LibBrush> v;
     for (auto& b : defaultBrushes()) {
-        const char* d = b.erase ? "Стирает" : b.kind == K_SMUDGE ? "Размазывает и смешивает краски, как пальцем"
+        const char* d = b.kind == K_SELPEN ? "Рисует выделение кистью" : b.kind == K_SELERASE ? "Стирает выделение кистью" : b.erase ? "Стирает" : b.kind == K_SMUDGE ? "Размазывает и смешивает краски, как пальцем"
                       : b.kind == K_BLUR ? "Размывает под кистью" : b.kind == K_PAINT ? "Краска смешивается с краской на холсте, как настоящая"
                       : !b.tip.empty() ? "Штамп или текстурная кисть" : "Рисует цветом";
         Brush c = b; c.key.clear();
@@ -195,6 +197,11 @@ void loadSettings() {
         else if (k == "refPath") app.refPath = v;
         else if (k == "showMap") app.showMap = v == "1";
         else if (k == "brushSet") app.brushSet = v;
+        else if (k == "quickShape") app.quickShape = v == "1";
+        else if (k == "holdPick") app.holdPick = v == "1";
+        else if (k == "holdDelay") { f(app.holdDelay); app.holdDelay = std::clamp(app.holdDelay, .2f, 2.f); }
+        else if (k == "gradMode") app.gradMode = std::clamp(std::atoi(v.c_str()), 0, 2);
+        else if (k == "gradToClear") app.gradToClear = v == "1";
         else if (k == "gridSize") { f(app.gridSize); app.gridSize = std::clamp(app.gridSize, 4.f, 1000.f); }
         else if (k == "wandTol") { f(app.wandTol); app.wandTol = std::clamp(app.wandTol, 0.f, 1.f); }
         else if (k == "wandAll") app.wandAll = v == "1";
@@ -241,6 +248,11 @@ void loadSettings() {
         }), app.brushes.end());
         for (auto& x : app.brushes) { if (x.kind == K_MIX || x.kind == K_PAINT) x.kind = K_SMUDGE; x.pigment = true; }
     }
+    if (brushVer >= 8 && brushVer < 9) {   // кисть выделения и её ластик
+        for (auto& d : defaultBrushes())
+            if ((d.kind == K_SELPEN || d.kind == K_SELERASE) && std::none_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == d.name; }))
+                app.brushes.push_back(d);
+    }
     if (brushVer < 8) {   // наборы кистей: добавляем недостающие стандартные, ключи — как у стандартных
         auto def = defaultBrushes();
         for (auto& d : def) {
@@ -275,13 +287,15 @@ void saveSettings() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=8\n";
+    o += "brushVer=9\n";
     std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
                   app.wheelRecent, app.radialLabels);
     o += buf;
     o += "refPath=" + app.refPath + "\n";
     std::snprintf(buf, sizeof buf, "color2=%g %g %g\nbrushSet=", app.color2[0], app.color2[1], app.color2[2]);
     o += buf + app.brushSet + "\n";
+    std::snprintf(buf, sizeof buf, "quickShape=%d\nholdPick=%d\nholdDelay=%g\ngradMode=%d\ngradToClear=%d\n", app.quickShape, app.holdPick, app.holdDelay, app.gradMode, app.gradToClear);
+    o += buf;
     o += std::string("showMap=") + (app.showMap ? "1" : "0") + "\n";
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,
                   app.autosaveMin, app.timelapse, app.perspSnap);

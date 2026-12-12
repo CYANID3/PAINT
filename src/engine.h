@@ -37,7 +37,7 @@ struct Layer {
 };
 using LayerP = std::shared_ptr<Layer>;
 
-enum BrushKind { K_NORMAL, K_MIX, K_SMUDGE, K_BLUR, K_PAINT, K_COUNT };
+enum BrushKind { K_NORMAL, K_MIX, K_SMUDGE, K_BLUR, K_PAINT, K_SELPEN, K_SELERASE, K_COUNT };
 
 struct Brush {
     std::string name = "Кисть";
@@ -119,6 +119,8 @@ struct Canvas {
     void beginStroke(const Brush& b, Pt p, const float col[3], TipTex tip);
     void moveStroke(Pt raw);
     void strokeLine(Pt a, Pt b);   // заменить текущий мазок прямой линией
+    void strokePath(const std::vector<Pt>& pts);   // заменить текущий мазок ломаной (ровные фигуры)
+    bool selStroke = false;        // кисть рисует выделение, а не краску
     void endStroke();
     void cancelStroke();
     bool symX = false, symY = false;   // симметрия: зеркало по вертикальной / горизонтальной оси
@@ -175,6 +177,8 @@ struct Canvas {
     void filterApply();
     void filterCancel();
     bool filtering() const { return fltId != 0; }
+    struct GradP { float x0, y0, x1, y1; int mode; float c1[4], c2[4]; float op; };   // mode: 0 линейный, 1 круговой, 2 зеркальный
+    void gradPreview(const GradP& g);
 
     // коррекция
     AdjP adj;
@@ -245,6 +249,10 @@ private:
     std::vector<float> patch;
     int patchN = 0;
     std::vector<uint8_t> fltBefore;   // слой до фильтра
+    std::vector<uint8_t> selOrig;     // выделение до мазка кистью выделения
+    uint64_t selSyncT = 0;
+    void selDab(float x, float y, float s, float a);
+    void selRefresh(bool full);
     int fltId = 0;
 
     void dab(float x, float y, float pr);
@@ -264,7 +272,7 @@ private:
     LayerP byId(int id);
     void freeAll();
     void reallocBuffers();
-    void setSel(std::vector<uint8_t>&& m, int mode);
+    void setSel(std::vector<uint8_t>&& m, int mode, bool makeTexture = true);
     bool flood(int sx, int sy, float tol, bool all, std::vector<uint8_t>& mask, Rect& bb);
     UndoE orderSnapshot();
     void orderCommit(UndoE&& e);

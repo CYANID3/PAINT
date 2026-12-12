@@ -20,7 +20,7 @@ struct Action {
     const char* shortLabel = nullptr;   // подпись в радиальном меню
 };
 
-enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM };
+enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM, M_GRAD };
 
 struct Radial {
     bool open = false;
@@ -151,6 +151,19 @@ struct App {
     int wheelRecent = 12;                         // сколько недавних цветов вокруг круга
     bool radialLabels = true;                     // подпись пункта в центре меню
     bool showMap = true;                          // миникарта в правом нижнем углу
+    // жесты удержания пера (как в Procreate)
+    bool quickShape = true;                       // задержать перо в конце линии — ровная фигура
+    bool holdPick = true;                         // задержать перо на месте — пипетка
+    float holdDelay = .5f;                        // сколько держать, секунд
+    std::vector<Pt> strokePts;                    // точки текущего мазка (координаты холста)
+    double lastMoveT = 0;
+    float lastMx = 0, lastMy = 0, strokeLenScr = 0;
+    bool shapeDone = false, shapeLine = false;
+    // градиент
+    int gradMode = 0;                             // 0 линейный, 1 круговой, 2 зеркальный
+    bool gradToClear = false;                     // к прозрачному вместо второго цвета
+    float gradOp = 1;
+    float gradA[2] = {0, 0}, gradB[2] = {0, 0};
     std::map<std::string, bool> panelCollapsed;
     bool showStart = true, showRadialSetup = false, showExport = false, showSettings = false;
     int settingsTab = -1;       // какую вкладку открыть (-1 — не менять)

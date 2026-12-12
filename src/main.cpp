@@ -30,6 +30,7 @@ static const std::vector<Action> ACTS = {
     {"lasso", "Лассо", "L", false, false, "Лассо"},
     {"wand", "Волшебная палочка", "W", false, false, "Палочка"},
     {"holdLine", "Прямая линия, пока зажата", "Z", true},
+    {"gradient", "Градиент", "Shift+G", false, false, "Градиент"},
     {"holdHand", "Рука, пока зажата", "Space", true},
     {"holdPick", "Пипетка, пока зажата", "Alt", true},
     {"holdColor", "Цветовой круг, пока зажат", "C", true},
@@ -1160,6 +1161,7 @@ void runAction(const std::string& id) {
     else if (id == "pick") app.tool = "pick";
     else if (id == "fill") app.tool = "fill";
     else if (id == "hand") app.tool = "hand";
+    else if (id == "gradient") app.tool = "gradient";
     else if (id == "select") { app.tool = "select"; if (app.selMode > 1) app.selMode = 0; }
     else if (id == "lasso") { app.tool = "select"; app.selMode = 2; }
     else if (id == "wand") { app.tool = "select"; app.selMode = 3; }
@@ -1273,6 +1275,7 @@ static void onKey(const SDL_KeyboardEvent& e) {
         return;
     }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_SEL) { app.mode = M_NONE; app.selPts.clear(); return; }
+    if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_GRAD) { app.cv.filterCancel(); app.mode = M_NONE; return; }
     if (e.down && app.place.active && !ImGui::GetIO().WantTextInput) {
         if (e.scancode == SDL_SCANCODE_ESCAPE) { placeCancel(); return; }
         if (e.scancode == SDL_SCANCODE_RETURN || e.scancode == SDL_SCANCODE_KP_ENTER) { placeCommit(); return; }
@@ -1379,6 +1382,131 @@ static void snapPoint(float& px, float& py) {
     px = app.snapX + app.snapDx * t; py = app.snapY + app.snapDy * t;
 }
 
+// ---------------------------------------------------------------- ровные фигуры (QuickShape)
+// Мазок, задержанный в конце, превращается в ровную фигуру: прямую, ломаную, окружность/эллипс или многоугольник.
+static float segDist(Pt p, Pt a, Pt b) {
+    float dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+    float t = l2 > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0.f, 1.f) : 0;
+    return std::hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+}
+static void simplify(const std::vector<Pt>& v, int i0, int i1, float eps, std::vector<int>& keep) {   // Дуглас — Пейкер
+    float dm = 0; int im = -1;
+    for (int i = i0 + 1; i < i1; ++i) { float d = segDist(v[i], v[i0], v[i1]); if (d > dm) { dm = d; im = i; } }
+    if (im >= 0 && dm > eps) { simplify(v, i0, im, eps, keep); keep.push_back(im); simplify(v, im, i1, eps, keep); }
+}
+static bool fitShape(std::vector<Pt>& out, bool& isLine) {
+    const auto& P = app.strokePts;
+    if (P.size() < 4) return false;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, L = 0, pr = 0;
+    for (size_t i = 0; i < P.size(); ++i) {
+        x0 = std::min(x0, P[i].x); y0 = std::min(y0, P[i].y); x1 = std::max(x1, P[i].x); y1 = std::max(y1, P[i].y);
+        if (i) L += std::hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
+        pr += P[i].p;
+    }
+    pr /= P.size();
+    float D = std::hypot(x1 - x0, y1 - y0);
+    if (D * app.v.z < 20) return false;
+    Pt a = P.front(), b = P.back();
+    a.p = b.p = pr;
+    float chord = std::hypot(b.x - a.x, b.y - a.y), dmax = 0;
+    for (auto& q : P) dmax = std::max(dmax, segDist(q, a, b));
+    isLine = false;
+    if (chord > .5f * L && dmax < std::max(4 / app.v.z, .06f * chord)) { out = {a, b}; isLine = true; return true; }   // прямая
+    bool closed = std::hypot(b.x - a.x, b.y - a.y) < .2f * L;
+    if (closed) {
+        float cx = 0, cy = 0;
+        for (auto& q : P) { cx += q.x; cy += q.y; }
+        cx /= P.size(); cy /= P.size();
+        float sxx = 0, syy = 0, sxy = 0;
+        for (auto& q : P) { float dx = q.x - cx, dy = q.y - cy; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+        sxx /= P.size(); syy /= P.size(); sxy /= P.size();
+        float tr = sxx + syy, det = sxx * syy - sxy * sxy, disc = std::sqrt(std::max(0.f, tr * tr / 4 - det));
+        float l1 = tr / 2 + disc, l2 = std::max(1e-3f, tr / 2 - disc);
+        float ang = .5f * std::atan2(2 * sxy, sxx - syy);
+        float ra = std::sqrt(2 * l1), rb = std::sqrt(2 * l2);
+        if (ra / rb < 1.15f) ra = rb = (ra + rb) / 2;   // почти круг — ровный круг
+        float ca = std::cos(ang), sa = std::sin(ang), err = 0;
+        for (auto& q : P) {
+            float dx = q.x - cx, dy = q.y - cy, u = (dx * ca + dy * sa) / ra, v = (-dx * sa + dy * ca) / rb;
+            err += std::fabs(std::sqrt(u * u + v * v) - 1);
+        }
+        err /= P.size();
+        // многоугольник: углы по упрощённому контуру
+        std::vector<Pt> cl = P;
+        cl.push_back(P.front());
+        std::vector<int> keep = {0};
+        simplify(cl, 0, (int)cl.size() - 1, .08f * D, keep);
+        keep.push_back((int)cl.size() - 1);
+        std::sort(keep.begin(), keep.end());
+        int nv = (int)keep.size() - 1;
+        float perr = 0;
+        if (nv >= 3 && nv <= 6) {
+            for (size_t i = 0; i < cl.size(); ++i) {
+                float best = 1e9f;
+                for (int k = 0; k + 1 < (int)keep.size(); ++k) best = std::min(best, segDist(cl[i], cl[keep[k]], cl[keep[k + 1]]));
+                perr += best;
+            }
+            perr /= cl.size() * D;
+        }
+        if (nv >= 3 && nv <= 6 && (perr < err * .35f || err > .12f)) {
+            out.clear();
+            for (int k = 0; k < nv; ++k) { Pt q = cl[keep[k]]; q.p = pr; out.push_back(q); }
+            out.push_back(out.front());
+            return true;
+        }
+        if (err > .2f) return false;
+        out.clear();
+        for (int i = 0; i <= 96; ++i) {
+            float t = i * 6.2831853f / 96, u = std::cos(t) * ra, v = std::sin(t) * rb;
+            out.push_back({cx + u * ca - v * sa, cy + u * sa + v * ca, pr});
+        }
+        return true;
+    }
+    std::vector<int> keep = {0};   // открытая ломаная
+    simplify(P, 0, (int)P.size() - 1, .05f * D, keep);
+    keep.push_back((int)P.size() - 1);
+    std::sort(keep.begin(), keep.end());
+    if (keep.size() > 6) return false;
+    out.clear();
+    for (int k : keep) { Pt q = P[k]; q.p = pr; out.push_back(q); }
+    return true;
+}
+
+static bool g_shapeSnapped = false;
+
+// Каждый кадр: перо задержано — пипетка (в начале) или ровная фигура (в конце линии).
+static void holdTick() {
+    if (app.mode != M_DRAW || app.lineOn || app.shapeDone) return;
+    if (now() - app.lastMoveT < app.holdDelay) return;
+    if (app.strokeLenScr < 4) {
+        if (!app.holdPick || app.brushes[app.cur].single) { app.shapeDone = true; return; }
+        app.cv.cancelStroke();
+        app.mode = M_PICK;
+        pickAt(app.hx, app.hy);
+        showHud(app.hx, app.hy - 40, "Пипетка");
+        return;
+    }
+    app.shapeDone = true;
+    if (!app.quickShape || app.brushes[app.cur].single) return;
+    std::vector<Pt> out;
+    bool line = false;
+    if (!fitShape(out, line)) return;
+    app.cv.strokePath(out);
+    g_shapeSnapped = true;
+    app.shapeLine = line;
+    if (line) app.lineA = out[0];
+    showHud(app.hx, app.hy - 40, line ? "Прямая" : out.size() > 20 ? "Овал" : "Фигура");
+}
+
+static void gradUpdate() {
+    Canvas::GradP g;
+    g.x0 = app.gradA[0]; g.y0 = app.gradA[1]; g.x1 = app.gradB[0]; g.y1 = app.gradB[1];
+    g.mode = app.gradMode; g.op = app.gradOp;
+    for (int i = 0; i < 3; ++i) { g.c1[i] = app.color[i] * 255; g.c2[i] = app.gradToClear ? 0 : app.color2[i] * 255; }
+    g.c1[3] = 255; g.c2[3] = app.gradToClear ? 0 : 255;
+    app.cv.gradPreview(g);
+}
+
 static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
     if (app.wheel.open) {   // цветовой круг перехватывает нажатия
         if (b == BL && wheelPointer(0, x, y)) { app.mode = M_WHEEL; return; }
@@ -1425,6 +1553,15 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         app.mode = M_SEL;
         return;
     }
+    if (t == "gradient") {
+        float px, py; screenToDoc(x, y, px, py);
+        std::string why;
+        if (!app.cv.canPaint(&why)) { showToast(why); return; }
+        if (!app.cv.filterBegin()) return;
+        app.gradA[0] = app.gradB[0] = px; app.gradA[1] = app.gradB[1] = py;
+        app.mode = M_GRAD;
+        return;
+    }
     if (t == "fill") {
         float px, py; screenToDoc(x, y, px, py);
         std::string why;
@@ -1441,8 +1578,12 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
     }
     float px, py; screenToDoc(x, y, px, py);
     std::string why;
-    if (!app.cv.canPaint(&why)) { showToast(why); return; }
+    bool selBrush = br.kind == K_SELPEN || br.kind == K_SELERASE;
+    if (!selBrush && !app.cv.canPaint(&why)) { showToast(why); return; }
     app.lineOn = t == "line";
+    app.strokePts.assign(1, Pt{px, py, p});
+    app.lastMoveT = now(); app.lastMx = x; app.lastMy = y; app.strokeLenScr = 0;
+    app.shapeDone = false; app.shapeLine = false;
     app.snapDir = (app.persp && (app.perspSnap || app.lineOn)) ? -1 : -2;
     app.snapX = px; app.snapY = py;
     app.lineA = {px, py, p};
@@ -1495,9 +1636,23 @@ static void pointerMove(float x, float y, float p) {
     case M_SYM: { float px, py; screenToDoc(x, y, px, py); if (app.cv.symX) app.cv.symCx = std::round(px); if (app.cv.symY) app.cv.symCy = std::round(py); break; }
     case M_DRAW: {
         float px, py; screenToDoc(x, y, px, py);
+        float mv = std::hypot(x - app.lastMx, y - app.lastMy);
+        if (mv > 3) { app.strokeLenScr += mv; app.lastMx = x; app.lastMy = y; app.lastMoveT = now(); }   // дрожание пера — не движение
+        if (g_shapeSnapped) {   // фигура выровнена: прямую можно дотянуть, остальное ждёт отпускания
+            if (app.shapeLine) app.cv.strokeLine(app.lineA, {px, py, app.lineA.p});
+            break;
+        }
         snapPoint(px, py);
+        app.strokePts.push_back({px, py, p});
         if (app.lineOn) app.cv.strokeLine(app.lineA, {px, py, p});
         else app.cv.moveStroke({px, py, p});
+        break;
+    }
+    case M_GRAD: {
+        float px, py; screenToDoc(x, y, px, py);
+        app.gradB[0] = px; app.gradB[1] = py;
+        static double lastG = 0;
+        if (now() - lastG > .03) { gradUpdate(); lastG = now(); }
         break;
     }
     }
@@ -1524,7 +1679,8 @@ static void pointerUp() {
     }
     if (app.mode == M_RADIAL) { closeRadial(true); syncHold(); return; }
     if (app.mode == M_WHEEL) { wheelPointer(2, 0, 0); app.mode = M_NONE; return; }
-    if (app.mode == M_DRAW) { app.cv.endStroke(); app.lineOn = false; if (!app.brushes[app.cur].erase) addRecent(); }
+    if (app.mode == M_DRAW) { app.cv.endStroke(); app.lineOn = false; app.shapeLine = false; g_shapeSnapped = false; if (!app.brushes[app.cur].erase) addRecent(); }
+    if (app.mode == M_GRAD) { gradUpdate(); app.cv.filterApply(); app.mode = M_NONE; return; }
     if (app.mode == M_ADJ) adjEnd();
     app.mode = M_NONE;
     syncHold();
@@ -1763,6 +1919,7 @@ int main(int argc, char** argv) {
         ImGui::Render();
 
         app.cv.update();
+        holdTick();
         if (!selftest) { autosaveTick(); timelapseTick(); }
         int fbw, fbh;
         SDL_GetWindowSizeInPixels(app.win, &fbw, &fbh);
@@ -1986,6 +2143,14 @@ int main(int argc, char** argv) {
                     cv.beginStroke(pb, {1500, 1180, 1}, red, TipTex{}); for (int i = 1; i <= 80; ++i) cv.moveStroke({1500 + i * 6.f, 1180, 1}); cv.endStroke();
                     cv.beginStroke(pb, {1700, 1000, 1}, white, TipTex{}); for (int i = 1; i <= 50; ++i) cv.moveStroke({1700, 1000 + i * 6.f, 1}); cv.endStroke();
                     selectBrush(pi);
+                }
+                if (ui == "gradient") {
+                    app.cv.selectLayer(1);
+                    bool ok = app.cv.filterBegin();
+                    app.gradA[0] = 100; app.gradA[1] = 800; app.gradB[0] = 2300; app.gradB[1] = 800;
+                    float red[3] = {.9f, .1f, .1f}; setColor(red);
+                    gradUpdate(); app.cv.filterApply();
+                    SDL_Log("gradient: begin=%d hist=%d", ok, (int)app.cv.hist.size());
                 }
                 if (ui == "brushes") {
                     size_t n0 = app.brushes.size();

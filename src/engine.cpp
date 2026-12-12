@@ -371,7 +371,8 @@ void Canvas::emit(float x, float y, float s, float a, float rot) {
         float r = s * .7072f + 2;   // с запасом на поворот квадрата
         box.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
         dirty.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
-        if (cpu) { cpuDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
+        if (selStroke) { selDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
+        else if (cpu) { cpuDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
         else pending.push_back({xs[i], ys[i], s, a, rs[i]});
     }
 }
@@ -638,8 +639,45 @@ void Canvas::seg(Pt to) {
     last = to;
 }
 
+// Кисть выделения: отпечатки добавляют (или стирают) выделение.
+void Canvas::selDab(float x, float y, float s, float a) {
+    float rad = std::max(.75f, s * .5f);
+    int x0 = std::max(0, (int)std::floor(x - rad)), x1 = std::min(w, (int)std::ceil(x + rad));
+    int y0 = std::max(0, (int)std::floor(y - rad)), y1 = std::min(h, (int)std::ceil(y + rad));
+    float hard = std::clamp(sb.hard, 0.f, .99f);
+    bool add = sb.kind == K_SELPEN;
+    for (int py = y0; py < y1; ++py) for (int px = x0; px < x1; ++px) {
+        float d = std::hypot(px + .5f - x, py + .5f - y) / rad;
+        if (d >= 1) continue;
+        float m = d <= hard ? 1.f : 1 - [&] { float t = (d - hard) / (1 - hard); return t * t * (3 - 2 * t); }();
+        m *= a;
+        uint8_t& v = sel[size_t(py) * w + px];
+        v = add ? (uint8_t)std::lround(v + (255 - v) * m) : (uint8_t)std::lround(v * (1 - m));
+    }
+}
+
+// Пересчитать рамку и границу выделения (во время мазка — не чаще пары раз в секунду).
+void Canvas::selRefresh(bool full) {
+    if (!full && SDL_GetTicks() - selSyncT < 120) return;
+    selSyncT = SDL_GetTicks();
+    std::vector<uint8_t> m = sel;
+    setSel(std::move(m), 0, full);   // во время мазка — только рамка и граница, текстура уже обновлена
+}
+
 void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex) {
-    if (drawing || !canPaint()) return;
+    if (drawing) return;
+    if (b.kind == K_SELPEN || b.kind == K_SELERASE) {   // кисть выделения: слой не трогаем
+        sb = b; stip = TipTex{}; serase = false;
+        selStroke = true;
+        if (sel.empty()) sel.assign(size_t(w) * h, 0);
+        if (!selTex.tex) { std::vector<uint8_t> rgba(size_t(w) * h * 4, 0); selTex = makeTex(w, h, false, rgba.data()); }
+        selOrig = sel;
+        last = sm = raw = p; acc = 0; box = FRect{}; upd = FRect{}; dir = 0; cpu = false;
+        drawing = true;
+        dab(p.x, p.y, p.p);
+        return;
+    }
+    if (!canPaint()) return;
     sb = b; serase = b.erase; stip = tipTex;
     if (sb.kind != K_NORMAL) { serase = false; stip = TipTex{}; sb.single = false; }
     std::memcpy(scol, col, sizeof scol);
@@ -670,9 +708,17 @@ void Canvas::moveStroke(Pt r) {
     seg(sm);
 }
 
-void Canvas::strokeLine(Pt a, Pt b) {
-    if (!drawing) return;
-    if (cpu) {   // смешивающие кисти: возвращаем исходные пиксели и проводим заново
+void Canvas::strokeLine(Pt a, Pt b) { strokePath({a, b}); }
+
+void Canvas::strokePath(const std::vector<Pt>& pts) {
+    if (!drawing || pts.empty()) return;
+    if (selStroke) {   // выделение — как было до мазка
+        if (box.set) {
+            Rect r = clampR(box);
+            for (int y = r.y0; y < r.y1; ++y) std::memcpy(&sel[size_t(y) * w + r.x0], &selOrig[size_t(y) * w + r.x0], r.w());
+            upd.add(box.x0, box.y0, box.x1, box.y1);
+        }
+    } else if (cpu) {   // смешивающие кисти: возвращаем исходные пиксели и проводим заново
         if (box.set) {
             Rect r = clampR(box);
             for (int y = r.y0; y < r.y1; ++y) for (int i = 0; i < r.w() * 4; ++i) fbuf[(size_t(y) * w + r.x0) * 4 + i] = corig[(size_t(y) * w + r.x0) * 4 + i];
@@ -686,13 +732,28 @@ void Canvas::strokeLine(Pt a, Pt b) {
     }
     if (box.set) dirty.add(box.x0, box.y0, box.x1, box.y1);
     box = FRect{};
-    last = a; acc = 0;
-    dab(a.x, a.y, a.p);
-    seg(b);
-    sm = raw = b;
+    last = pts[0]; acc = 0;
+    dab(pts[0].x, pts[0].y, pts[0].p);
+    for (size_t i = 1; i < pts.size(); ++i) seg(pts[i]);
+    sm = raw = pts.back();
 }
 
 void Canvas::flushDabs() {
+    if (selStroke) {
+        if (!upd.set) return;
+        Rect r = clampR(upd);
+        upd = FRect{};
+        if (r.empty()) return;
+        std::vector<uint8_t> rgba(size_t(r.w()) * r.h() * 4);
+        for (int y = r.y0; y < r.y1; ++y) for (int x = r.x0; x < r.x1; ++x) {
+            uint8_t v = sel[size_t(y) * w + x];
+            uint8_t* o = &rgba[(size_t(y - r.y0) * r.w() + (x - r.x0)) * 4];
+            o[0] = o[1] = o[2] = o[3] = v;
+        }
+        write(selTex, r, rgba);
+        selRefresh(false);
+        return;
+    }
     if (cpu) {
         if (!upd.set) return;
         Rect r = clampR(upd);
@@ -744,6 +805,7 @@ void Canvas::endStroke() {
     if (sb.stab > 0) seg(raw);
     flushDabs();
     drawing = false;
+    if (selStroke) { selStroke = false; selOrig.clear(); selRefresh(true); return; }
     Rect r = clampR(box);
     Layer& L = active();
     if (cpu) {
@@ -776,6 +838,7 @@ void Canvas::endStroke() {
 void Canvas::cancelStroke() {
     if (!drawing) return;
     pending.clear(); drawing = false;
+    if (selStroke) { selStroke = false; sel = selOrig; selOrig.clear(); selRefresh(true); return; }
     if (cpu) {
         cpu = false;
         write(active().t, Rect{0, 0, w, h}, corig);
@@ -1027,7 +1090,7 @@ long Canvas::fill(float fx, float fy, const float rgb[3], float tol, bool all, i
 }
 
 // ---------------------------------------------------------------- выделение
-void Canvas::setSel(std::vector<uint8_t>&& m, int mode) {
+void Canvas::setSel(std::vector<uint8_t>&& m, int mode, bool makeTexture) {
     const size_t N = size_t(w) * h;
     if (mode != 0 && !sel.empty()) {
         for (size_t i = 0; i < N; ++i) {
@@ -1046,13 +1109,18 @@ void Canvas::setSel(std::vector<uint8_t>&& m, int mode) {
         while (!row[b]) --b;
         x0 = std::min(x0, a); x1 = std::max(x1, b); y0 = std::min(y0, y); y1 = std::max(y1, y);
     }
-    if (x1 < 0) { selNone(); return; }
+    if (x1 < 0) {
+        if (!makeTexture) { sel = std::move(m); selEdges.clear(); selBox = {}; return; }   // кисть выделения ещё рисует
+        selNone(); return;
+    }
     sel = std::move(m);
     selBox = Rect{x0, y0, x1 + 1, y1 + 1};
-    std::vector<uint8_t> rgba(N * 4);
-    for (size_t i = 0; i < N; ++i) { uint8_t v = sel[i]; rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = rgba[i * 4 + 3] = v; }
-    freeTex(selTex);
-    selTex = makeTex(w, h, false, rgba.data());
+    if (makeTexture) {
+        std::vector<uint8_t> rgba(N * 4);
+        for (size_t i = 0; i < N; ++i) { uint8_t v = sel[i]; rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = rgba[i * 4 + 3] = v; }
+        freeTex(selTex);
+        selTex = makeTex(w, h, false, rgba.data());
+    }
     // граница: отрезки между пикселями внутри и снаружи
     selEdges.clear();
     auto in = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && sel[size_t(y) * w + x] >= 128; };
@@ -1535,6 +1603,38 @@ void Canvas::blurPreview(float radius) {
             for (int c = 0; c < 4; ++c) d[c] = (uint8_t)std::lround(std::clamp(n[c], 0.f, 255.f));
         }
     }
+    write(L->t, Rect{0, 0, w, h}, out);
+    fullDirty = true;
+}
+
+// Градиент поверх слоя (с выделением и закреплённой прозрачностью), считается из снимка слоя до начала.
+void Canvas::gradPreview(const GradP& g) {
+    if (!fltId) return;
+    LayerP L = byId(fltId);
+    if (!L) return;
+    std::vector<uint8_t> out(fltBefore.size());
+    float dx = g.x1 - g.x0, dy = g.y1 - g.y0, len2 = std::max(1e-3f, dx * dx + dy * dy), len = std::sqrt(len2);
+    bool lockA = L->lockA;
+    Pool::get().run(h, [&](int r0, int r1) {
+        for (int y = r0; y < r1; ++y) for (int x = 0; x < w; ++x) {
+            size_t i = size_t(y) * w + x;
+            const uint8_t* d = &fltBefore[i * 4];
+            uint8_t* o = &out[i * 4];
+            float k = g.op * (sel.empty() ? 1.f : sel[i] / 255.f);
+            if (k <= 0) { std::memcpy(o, d, 4); continue; }
+            float px = x + .5f - g.x0, py = y + .5f - g.y0, t;
+            if (g.mode == 1) t = std::sqrt(px * px + py * py) / len;
+            else if (g.mode == 2) t = std::fabs((px * dx + py * dy) / len2);
+            else t = (px * dx + py * dy) / len2;
+            t = std::clamp(t, 0.f, 1.f);
+            float c[4];
+            for (int q = 0; q < 4; ++q) c[q] = g.c1[q] * (1 - t) + g.c2[q] * t;   // premultiplied 0..255
+            float ca = c[3] / 255 * k, n[4];
+            for (int q = 0; q < 4; ++q) n[q] = c[q] * k + d[q] * (1 - ca);
+            if (lockA) { float oa = d[3]; if (n[3] > .5f) { for (int q = 0; q < 3; ++q) n[q] *= oa / n[3]; n[3] = oa; } else n[0] = n[1] = n[2] = n[3] = 0; }
+            for (int q = 0; q < 4; ++q) o[q] = (uint8_t)std::clamp(std::lround(n[q]), 0L, 255L);
+        }
+    });
     write(L->t, Rect{0, 0, w, h}, out);
     fullDirty = true;
 }

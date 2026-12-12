@@ -62,7 +62,7 @@ enum Icon { I_BRUSH, I_ERASER, I_PICK, I_HAND, I_UNDO, I_REDO, I_FILE, I_KEYS, I
             I_EYE, I_EYEOFF, I_SUN, I_RADIAL, I_PALETTE, I_EXPORT, I_SWAP, I_FIT, I_FLIP, I_ROTATE, I_ZOOMIN, I_ZOOMOUT, I_ZOOM,
             I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_SETTINGS, I_BUCKET, I_SELECT, I_ELLIPSE, I_LASSO, I_WAND,
             I_MOVE, I_SYM, I_GRID, I_PERSP, I_CROP, I_ADJUST, I_LOCK, I_ALPHA, I_CLIP, I_VIEW, I_SMUDGE, I_CUT, I_PASTE, I_FOLDERPLUS, I_OUT,
-            I_VIDEO, I_BLUR, I_STAR, I_PICKPEN, I_NONE };
+            I_VIDEO, I_BLUR, I_STAR, I_PICKPEN, I_GRADIENT, I_SELBRUSH, I_NONE };
 
 static Icon brushKindIcon(const Brush& b);
 static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
@@ -332,6 +332,19 @@ static void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
     case I_STAR: {
         for (int i = 0; i < 10; ++i) { float a = -PI / 2 + i * PI / 5, r = (i % 2) ? 4.f : 9.f; dl->PathLineTo(p(12 + std::cos(a) * r, 12.5f + std::sin(a) * r)); }
         dl->PathStroke(col, ImDrawFlags_Closed, t);
+        break;
+    }
+    case I_GRADIENT:   // квадрат с переходом штриховкой
+        dl->AddRect(p(3, 4), p(21, 20), col, 2 * k, 0, t);
+        for (int i = 0; i < 4; ++i) { float x = 6 + i * 3.6f; float h = 1.2f + i * .9f; dl->AddRectFilled(p(x, 4), p(x + h, 20), col); }
+        break;
+    case I_SELBRUSH: {   // кисть и пунктир
+        auto dash = [&](float a, float b, float x, float y) {
+            float len = std::hypot(x - a, y - b);
+            for (float t0 = 0; t0 < len; t0 += 4) { float t1 = std::min(len, t0 + 2.2f); L(a + (x - a) * t0 / len, b + (y - b) * t0 / len, a + (x - a) * t1 / len, b + (y - b) * t1 / len); }
+        };
+        dash(2, 3, 14, 3); dash(2, 3, 2, 15);
+        poly({{8, 21}, {9.5f, 16.5f}, {19, 7}, {22, 10}, {12.5f, 19.5f}}, true);
         break;
     }
     case I_PICKPEN:   // ручка: тонкий наконечник
@@ -671,6 +684,7 @@ static void toolbar() {
     if (iconButton("erase", I_ERASER, t == "draw" && er, withKey("Ластик", "eraser"))) runAction("eraser");
     if (iconButton("pick", I_PICK, t == "pick", withKey("Пипетка", "pick") + "\nили зажать Alt")) runAction("pick");
     if (iconButton("fill", I_BUCKET, t == "fill", withKey("Заливка", "fill"))) runAction("fill");
+    if (iconButton("grad", I_GRADIENT, t == "gradient", withKey("Градиент: потяните от начала к концу", "gradient"))) runAction("gradient");
     if (iconButton("hand", I_HAND, t == "hand", withKey("Рука — двигать холст", "hand") + "\nили зажать пробел")) runAction("hand");
     {
         Icon si = app.selMode == 1 ? I_ELLIPSE : app.selMode == 2 ? I_LASSO : app.selMode == 3 ? I_WAND : I_SELECT;
@@ -872,7 +886,7 @@ static void brushPreview(const Brush& b) {
     dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), ImGui::ColorConvertFloat4ToU32(bg), 10 * S);
     dl->PushClipRect(a, ImVec2(a.x + w, a.y + h), true);
     TipTex tt = b.kind == K_NORMAL ? tipTexture(b.tip) : TipTex{};
-    if (b.kind != K_NORMAL) {   // как в SAI: полосы двух цветов и мазок по ним — видно, как кисть смешивает
+    if (b.kind != K_NORMAL && b.kind != K_SELPEN && b.kind != K_SELERASE) {   // как в SAI: полосы двух цветов и мазок по ним — видно, как кисть смешивает
         float x0 = a.x, x1 = a.x + w, ym = a.y + h * .55f;
         float cA[4] = {40, 200, 60, 255}, cB[4] = {230, 40, 30, 255};   // зелёная и красная полосы
         dl->AddRectFilled(ImVec2(x0, ym), ImVec2((x0 + x1) / 2, a.y + h), IM_COL32(40, 200, 60, 255));
@@ -995,6 +1009,8 @@ static Icon brushKindIcon(const Brush& b) {
     if (b.kind == K_MIX) return I_OPACITY;
     if (b.kind == K_PAINT) return I_PALETTE;
     if (b.kind == K_SMUDGE) return I_SMUDGE;
+    if (b.kind == K_SELPEN) return I_SELBRUSH;
+    if (b.kind == K_SELERASE) return I_SELECT;
     if (b.kind == K_BLUR) return I_BLUR;
     if (!b.tip.empty()) return b.keep ? I_IMAGE : I_STAR;
     return b.size <= 8 ? I_PICKPEN : I_BRUSH;
@@ -1142,8 +1158,22 @@ static void brushesSection() {
 }
 
 // Свойства выбранной кисти (или настройки заливки и выделения, когда выбраны они).
+static void gradientOptions() {
+    ImGui::PushStyleColor(ImGuiCol_Text, V(P.mut));
+    ImGui::TextWrapped("Потяните от начала к концу. Цвета — основной и второй (X — поменять). Работает и внутри выделения.");
+    ImGui::PopStyleColor();
+    const char* modes[3] = {"Линейный", "Круговой", "Зеркальный"};
+    for (int i = 0; i < 3; ++i) { if (i) flowNext(ImGui::CalcTextSize(modes[i]).x + 20 * S); if (chip(modes[i], app.gradMode == i)) { app.gradMode = i; saveSettings(); } }
+    subTitle("Куда переходит");
+    if (chip("Во второй цвет", !app.gradToClear)) { app.gradToClear = false; saveSettings(); }
+    flowNext(ImGui::CalcTextSize("В прозрачный").x + 20 * S);
+    if (chip("В прозрачный", app.gradToClear)) { app.gradToClear = true; saveSettings(); }
+    slider("Непрозрачность", &app.gradOp, .01f, 1, "%.0f%%", app.gradOp * 100, "Насколько плотно ложится градиент");
+}
+
 static void brushSection() {
     if (curTool() == "fill") { fillOptions(); return; }
+    if (curTool() == "gradient") { gradientOptions(); return; }
     if (curTool() == "select") { selectOptions(); return; }
     Brush& b = app.brushes[app.cur];
     slider("Размер", &b.size, 1, 2000, b.size < 10 ? "%.1f px" : "%.0f px", b.size, "Диаметр кисти в пикселях холста.\nБыстро: [ и ] или зажать Ctrl+Shift и вести влево-вправо.", true);
@@ -1197,18 +1227,18 @@ static void brushSection() {
         slider("Шаг отпечатков", &b.sp, .02f, 2, "%.0f%%", b.sp * 100, "Расстояние между отпечатками: мало — сплошная линия, много — отдельные штампы");
     }
     if (ImGui::CollapsingHeader("Дополнительно")) {
-        const int show[4] = {K_NORMAL, K_PAINT, K_SMUDGE, K_BLUR};
-        const char* kinds[4] = {"Рисует цветом", "Краска смешивается с холстом", "Палец: размазывает", "Размывает"};
-        int cur = b.kind == K_PAINT ? 1 : b.kind == K_SMUDGE || b.kind == K_MIX ? 2 : b.kind == K_BLUR ? 3 : 0;
+        const int show[6] = {K_NORMAL, K_PAINT, K_SMUDGE, K_BLUR, K_SELPEN, K_SELERASE};
+        const char* kinds[6] = {"Рисует цветом", "Краска смешивается с холстом", "Палец: размазывает", "Размывает", "Выделяет кистью", "Стирает выделение"};
+        int cur = b.kind == K_PAINT ? 1 : b.kind == K_SMUDGE || b.kind == K_MIX ? 2 : b.kind == K_BLUR ? 3 : b.kind == K_SELPEN ? 4 : b.kind == K_SELERASE ? 5 : 0;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Тип");
         ImGui::SameLine(60 * S);
         ImGui::SetNextItemWidth(-1);
         if (ImGui::BeginCombo("##kind", kinds[cur])) {
-            for (int i = 0; i < 4; ++i) if (ImGui::Selectable(kinds[i], cur == i)) { b.kind = show[i]; if (show[i] != K_NORMAL) b.erase = false; }
+            for (int i = 0; i < 6; ++i) if (ImGui::Selectable(kinds[i], cur == i)) { b.kind = show[i]; if (show[i] != K_NORMAL) b.erase = false; }
             ImGui::EndCombo();
         }
-        if (b.kind != K_NORMAL && b.kind != K_BLUR)
+        if (b.kind == K_SMUDGE || b.kind == K_PAINT || b.kind == K_MIX)
             toggle("Смешивать как краски", &b.pigment, "Включено — как настоящие краски: синий + жёлтый = зелёный.\nВыключено — как свет на экране: синий + жёлтый = серый.");
         if (b.kind == K_NORMAL) toggle("Работает как ластик", &b.erase, "Кисть стирает вместо рисования");
         if (b.tip.empty()) slider("Шаг отпечатков", &b.sp, .02f, 1.5f, "%.0f%%", b.sp * 100, "Расстояние между отпечатками в долях размера");
@@ -1537,7 +1567,7 @@ static void panel() {
             dl->AddRectFilled(a, ImVec2(a.x + fw, a.y + hh), withA(P.ac, .08f), 8 * S);
             dl->AddRect(a, ImVec2(a.x + fw, a.y + hh), withA(P.ac, .7f), 8 * S, 0, 1.5f * S);
         } else {
-            const char* title = (std::string(sec->id) == "brush" && curTool() == "fill") ? "Свойства заливки" : (std::string(sec->id) == "brush" && curTool() == "select") ? "Свойства выделения" : sec->title;
+            const char* title = (std::string(sec->id) == "brush" && curTool() == "fill") ? "Свойства заливки" : (std::string(sec->id) == "brush" && curTool() == "select") ? "Свойства выделения" : (std::string(sec->id) == "brush" && curTool() == "gradient") ? "Свойства градиента" : sec->title;
             sectionHeader(dl, ImVec2(pos.x, ay), fw, hh, title, collapsed || dragging, hov && !dragging, false);
         }
         if (!collapsed && !dragging) { ImGui::Dummy(ImVec2(0, 1 * S)); sec->fn(); }
@@ -2094,6 +2124,19 @@ static void penPage() {
         if (pv > 0) dl->AddRectFilled(a, ImVec2(a.x + std::max(h, w * pv), a.y + h), P.ac, h / 2);
         ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight()));
     }
+    rowEnd();
+    cardEnd();
+
+    cardTitle("Жесты удержания (как в Procreate)");
+    cardBegin("hold");
+    row("Ровные фигуры", "Проведите линию, круг или угол и задержите перо в конце — фигура станет ровной. Прямую потом можно дотянуть.", 36 * S);
+    if (switchCtl("qs", &app.quickShape)) saveSettings();
+    rowEnd();
+    row("Пипетка удержанием", "Нажмите пером и подержите на месте — возьмётся цвет; ведите, чтобы выбрать, отпустите.", 36 * S);
+    if (switchCtl("hp", &app.holdPick)) saveSettings();
+    rowEnd();
+    row("Сколько держать", "Задержка перед срабатыванием.", 220 * S);
+    if (valueSlider("hd", &app.holdDelay, .25f, 1.5f, "%.2f с", app.holdDelay, 220 * S)) saveSettings();
     rowEnd();
     cardEnd();
 
@@ -2665,6 +2708,12 @@ static void drawGuides() {
             dashLine(dl, a, b, IM_COL32(255, 255, 255, 235), IM_COL32(20, 20, 24, 235), 1.f, 4.f);
         }
     }
+    if (app.mode == M_GRAD) {   // линия градиента
+        ImVec2 ga = scr(app.gradA[0], app.gradA[1]), gb = scr(app.gradB[0], app.gradB[1]);
+        dl->AddLine(ga, gb, IM_COL32(255, 255, 255, 230), 3 * S);
+        dl->AddLine(ga, gb, P.ac, 1.5f * S);
+        for (ImVec2 q : {ga, gb}) { dl->AddCircleFilled(q, 6 * S, IM_COL32_WHITE, 16); dl->AddCircle(q, 6 * S, P.ac, 16, 2 * S); }
+    }
     if (app.mode == M_SEL && app.selPts.size() >= 4) {
         const auto& v = app.selPts;
         std::vector<ImVec2> pts;
@@ -2996,7 +3045,7 @@ static void refSection() {
 
 static void blurWindow() {
     Canvas& cv = app.cv;
-    if (!app.showBlur) { if (cv.filtering()) cv.filterCancel(); return; }
+    if (!app.showBlur) { if (cv.filtering() && app.mode != M_GRAD) cv.filterCancel(); return; }
     static float radius = 8, shown = -1;
     static double lastT = 0;
     bool open = true;
