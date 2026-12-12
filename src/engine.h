@@ -57,6 +57,8 @@ struct Brush {
     std::string key;     // своя клавиша кисти
     std::string set = "Основные";   // набор (вкладка)
     bool pigment = true; // смешивать как настоящие краски (синий + жёлтый = зелёный)
+    float minSize = 0;   // размер при самом слабом нажиме, доля (0 — до точки, 1 — нажим не влияет)
+    float ratio = 1;     // сплющенность отпечатка: 1 — круг, 0.2 — плоское перо (стамеска)
 };
 
 struct TipTex { GLuint mask = 0, color = 0; };
@@ -138,6 +140,7 @@ struct Canvas {
     void duplicateLayer();
     void deleteLayer();
     void moveLayer(int d);       // вверх/вниз с входом в папки и выходом из них
+    void moveBlockTo(int target, int where);   // перетаскивание: 0 — над target, 1 — под ним, 2 — внутрь папки
     void outOfFolder();
     void mergeDown();
     void clearLayer();           // с выделением — только выделенное
@@ -182,6 +185,13 @@ struct Canvas {
     bool filtering() const { return fltId != 0; }
     struct GradP { float x0, y0, x1, y1; int mode; float c1[4], c2[4]; float op; };   // mode: 0 линейный, 1 круговой, 2 зеркальный
     void gradPreview(const GradP& g);
+    // Пластика: поле смещений поверх снимка слоя на время мазка; рисунок пересэмплируется из снимка — без мыла.
+    bool liqBegin();
+    void liqDab(float cx, float cy, float r, int mode, float k, float dx, float dy);   // 0 сдвиг, 1 раздуть, 2 сжать, 3 закрутить (k<0 — в другую сторону)
+    void liqFlush();   // накопленное за кадр — на текстуру слоя
+    void liqEnd();
+    void liqCancel();
+    bool liquifying() const { return !liqD.empty(); }
 
     // коррекция
     AdjP adj;
@@ -195,6 +205,7 @@ struct Canvas {
 
     // вывод
     void update();  // композит, если что-то изменилось
+    GLuint compTex() const { return comp.tex; }
     void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray);
     bool pick(float x, float y, float rgb[3]);
     long fill(float x, float y, const float rgb[3], float tol, bool all, int grow, float opacity);
@@ -252,6 +263,9 @@ private:
     std::vector<float> patch;
     int patchN = 0;
     std::vector<uint8_t> fltBefore;   // слой до фильтра
+    std::vector<float> liqD;          // пластика: смещение (dx, dy) для каждого пикселя
+    std::vector<uint8_t> liqOut;      // пластика: текущий результат
+    FRect liqDirty;
     std::vector<uint8_t> selOrig;     // выделение до мазка кистью выделения
     uint64_t selSyncT = 0;
     void selDab(float x, float y, float s, float a);

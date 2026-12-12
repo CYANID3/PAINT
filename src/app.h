@@ -20,7 +20,7 @@ struct Action {
     const char* shortLabel = nullptr;   // подпись в радиальном меню
 };
 
-enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM, M_GRAD };
+enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM, M_GRAD, M_LIQ };
 
 struct Radial {
     bool open = false;
@@ -161,6 +161,9 @@ struct App {
     float lastMx = 0, lastMy = 0, strokeLenScr = 0;
     bool shapeDone = false, shapeLine = false;
     // градиент
+    int liqMode = 0;                              // пластика: 0 сдвиг, 1 раздуть, 2 сжать, 3 закрутить
+    float liqSize = 160, liqStrength = .6f;
+    float liqX = 0, liqY = 0;                     // где перо в документе (для пластики)
     int gradMode = 0;                             // 0 линейный, 1 круговой, 2 зеркальный
     bool gradToClear = false;                     // к прозрачному вместо второго цвета
     bool selFill = true;

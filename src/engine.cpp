@@ -87,9 +87,10 @@ void main(){ vec4 acc=vec4(0.0); for(int i=0;i<6;i++) for(int j=0;j<6;j++){ vec2
 
 static const char* DAB_VS = R"(#version 330 core
 layout(location=0) in vec2 aP; layout(location=1) in vec4 aD; layout(location=2) in float aR;
-uniform vec2 uSize; out vec2 vC; flat out float vA;
+uniform vec2 uSize; uniform float uRatio; out vec2 vC; flat out float vA;
 void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR);
-  vec2 o=vec2(vC.x*c-vC.y*s, vC.x*s+vC.y*c);
+  vec2 q=vec2(vC.x, vC.y*uRatio);   // сплющенный отпечаток — плоское перо
+  vec2 o=vec2(q.x*c-q.y*s, q.x*s+q.y*c);
   vec2 p=aD.xy+o*aD.z*0.5; vA=aD.w; gl_Position=vec4(p/uSize*2.0-1.0,0.0,1.0); })";
 
 static const char* DAB_FS = R"(#version 330 core
@@ -384,7 +385,7 @@ void Canvas::emit(float x, float y, float s, float a, float rot) {
 }
 
 void Canvas::dab(float x, float y, float pr) {
-    float s = std::max(.5f, sb.size * (sb.ps ? std::max(.04f, pr) : 1.f));
+    float s = std::max(.5f, sb.size * (sb.ps ? std::max(.04f, sb.minSize + (1 - sb.minSize) * pr) : 1.f));
     float a = std::clamp(sb.flow * (sb.po ? pr : 1.f), 0.f, 1.f);
     if (a <= 0) return;
     if (s < 1.5f) { a *= s / 1.5f; s = 1.5f; }
@@ -635,7 +636,7 @@ void Canvas::seg(Pt to) {
     float pos = 0;
     for (int guard = 0; guard < 100000; ++guard) {
         float pr = a.p + (to.p - a.p) * (pos / d);
-        float step = std::max(.3f, sb.size * (sb.ps ? std::max(.04f, pr) : 1.f) * sb.sp);
+        float step = std::max(.3f, sb.size * (sb.ps ? std::max(.04f, sb.minSize + (1 - sb.minSize) * pr) : 1.f) * sb.sp * (sb.kind == K_NORMAL ? std::clamp(sb.ratio, .1f, 1.f) : 1.f));
         float need = step - acc;
         if (pos + need > d) { acc += d - pos; break; }
         pos += need; acc = 0;
@@ -801,6 +802,7 @@ void Canvas::flushDabs() {
     glUniform2f(glGetUniformLocation(progDab, "uSize"), (float)w, (float)h);
     glUniform3f(glGetUniformLocation(progDab, "uCol"), scol[0], scol[1], scol[2]);
     glUniform1f(glGetUniformLocation(progDab, "uHard"), std::clamp(sb.hard, 0.f, .99f));
+    glUniform1f(glGetUniformLocation(progDab, "uRatio"), std::clamp(sb.ratio, .1f, 1.f));
     glUniform1i(glGetUniformLocation(progDab, "uTip"), stip.mask ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uKeep"), (sb.keep && stip.color && !serase) ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uTipTex"), 0);
@@ -1464,6 +1466,27 @@ void Canvas::moveLayer(int d) {
     orderCommit(std::move(e));
 }
 
+void Canvas::moveBlockTo(int T, int where) {
+    int top = ai, lo = blockStart(ai), n = (int)layers.size();
+    if (T < 0 || T >= n || (T >= lo && T <= top)) return;
+    int ins, nd;
+    if (where == 0) { ins = T + 1; nd = layers[T]->depth; }
+    else if (where == 2 || (layers[T]->folder && layers[T]->open)) { ins = T; nd = layers[T]->depth + 1; }   // внутрь папки, наверх её содержимого
+    else { ins = blockStart(T); nd = layers[T]->depth; }
+    int dd = nd - layers[top]->depth;
+    for (int i = lo; i <= top; ++i) if (layers[i]->depth + dd > 8) return;   // слишком глубокая вложенность
+    UndoE e = orderSnapshot();
+    std::vector<LayerP> blk;
+    for (int i = lo; i <= top; ++i) blk.push_back(std::move(layers[i]));
+    layers.erase(layers.begin() + lo, layers.begin() + top + 1);
+    int len = top - lo + 1;
+    if (ins > top) ins -= len;
+    for (auto& L : blk) L->depth += dd;
+    layers.insert(layers.begin() + ins, std::make_move_iterator(blk.begin()), std::make_move_iterator(blk.end()));
+    ai = ins + len - 1;
+    orderCommit(std::move(e));
+}
+
 void Canvas::mergeDown() {
     Layer& A = active();
     if (A.folder) {   // папку — в один слой
@@ -1646,6 +1669,106 @@ void Canvas::blurPreview(float radius) {
 }
 
 // Градиент поверх слоя (с выделением и закреплённой прозрачностью), считается из снимка слоя до начала.
+bool Canvas::liqBegin() {
+    if (!filterBegin()) return false;
+    liqD.assign(size_t(w) * h * 2, 0.f);
+    liqOut = fltBefore;
+    return true;
+}
+
+void Canvas::liqFlush() {
+    if (liqD.empty() || !liqDirty.set) return;
+    LayerP L = byId(fltId);
+    Rect b = clampR(liqDirty);
+    liqDirty = FRect{};
+    if (!L || b.empty()) return;
+    int bw = b.w(), bh = b.h();
+    std::vector<uint8_t> px(size_t(bw) * bh * 4);
+    for (int y = 0; y < bh; ++y) std::memcpy(&px[size_t(y) * bw * 4], &liqOut[(size_t(y + b.y0) * w + b.x0) * 4], size_t(bw) * 4);
+    write(L->t, b, px);
+    dirty.add((float)b.x0, (float)b.y0, (float)b.x1, (float)b.y1);
+}
+
+void Canvas::liqEnd() {
+    if (liqD.empty()) return;
+    liqFlush();
+    liqD.clear(); liqD.shrink_to_fit();
+    liqOut.clear(); liqOut.shrink_to_fit();
+    filterApply();
+}
+
+void Canvas::liqCancel() {
+    if (liqD.empty()) return;
+    liqD.clear(); liqD.shrink_to_fit();
+    liqOut.clear(); liqOut.shrink_to_fit();
+    filterCancel();
+}
+
+void Canvas::liqDab(float cx, float cy, float r, int mode, float k, float dx, float dy) {
+    if (liqD.empty() || r < 1) return;
+    LayerP L = byId(fltId);
+    if (!L) return;
+    Rect b{std::max(0, (int)std::floor(cx - r) - 1), std::max(0, (int)std::floor(cy - r) - 1), std::min(w, (int)std::ceil(cx + r) + 2), std::min(h, (int)std::ceil(cy + r) + 2)};
+    if (b.empty()) return;
+    int bw = b.w(), bh = b.h();
+    std::vector<float> old(size_t(bw) * bh * 2);   // старые смещения в рамке: читаем их, пока пишем новые
+    for (int y = 0; y < bh; ++y) std::memcpy(&old[size_t(y) * bw * 2], &liqD[(size_t(y + b.y0) * w + b.x0) * 2], size_t(bw) * 2 * sizeof(float));
+    auto Dat = [&](int x, int y, float& ox, float& oy) {
+        if (x < 0) x = 0; else if (x >= w) x = w - 1;
+        if (y < 0) y = 0; else if (y >= h) y = h - 1;
+        const float* p = (x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1) ? &old[(size_t(y - b.y0) * bw + (x - b.x0)) * 2] : &liqD[(size_t(y) * w + x) * 2];
+        ox = p[0]; oy = p[1];
+    };
+    auto Dsample = [&](float x, float y, float& ox, float& oy) {   // билинейно
+        x -= .5f; y -= .5f;
+        int x0 = (int)std::floor(x), y0 = (int)std::floor(y);
+        float fx = x - x0, fy = y - y0, a0, a1, b0, b1, c0, c1, d0, d1;
+        Dat(x0, y0, a0, a1); Dat(x0 + 1, y0, b0, b1); Dat(x0, y0 + 1, c0, c1); Dat(x0 + 1, y0 + 1, d0, d1);
+        ox = (a0 * (1 - fx) + b0 * fx) * (1 - fy) + (c0 * (1 - fx) + d0 * fx) * fy;
+        oy = (a1 * (1 - fx) + b1 * fx) * (1 - fy) + (c1 * (1 - fx) + d1 * fx) * fy;
+    };
+    bool hasSel = !sel.empty();
+    Pool::get().run(bh, [&](int r0, int r1) {
+        for (int yy = r0; yy < r1; ++yy) {
+            int y = yy + b.y0;
+            for (int x = b.x0; x < b.x1; ++x) {
+                float px = x + .5f, py = y + .5f, ex = px - cx, ey = py - cy;
+                float d2 = (ex * ex + ey * ey) / (r * r);
+                size_t i = size_t(y) * w + x;
+                if (d2 >= 1) continue;   // за кругом кисти ничего не меняется
+                {
+                    float f = (1 - d2) * (1 - d2);   // мягкий спад к краю кисти
+                    float qx = px, qy = py;
+                    if (mode == 0) { qx = px - f * dx; qy = py - f * dy; }
+                    else if (mode == 1) { float s = 1 - f * k; qx = cx + ex * s; qy = cy + ey * s; }
+                    else if (mode == 2) { float s = 1 + f * k; qx = cx + ex * s; qy = cy + ey * s; }
+                    else { float an = f * k, c = std::cos(an), s = std::sin(an); qx = cx + ex * c + ey * s; qy = cy - ex * s + ey * c; }
+                    float ox, oy;
+                    Dsample(qx, qy, ox, oy);
+                    liqD[i * 2] = qx + ox - px; liqD[i * 2 + 1] = qy + oy - py;
+                }
+                // пиксель берём из снимка слоя по смещению — билинейно, в premultiplied
+                float sx = px + liqD[i * 2] - .5f, sy = py + liqD[i * 2 + 1] - .5f;
+                int x0 = (int)std::floor(sx), y0 = (int)std::floor(sy);
+                float fx = sx - x0, fy = sy - y0, acc[4] = {0, 0, 0, 0};
+                for (int j = 0; j < 4; ++j) {
+                    int xx = x0 + (j & 1), yy2 = y0 + (j >> 1);
+                    float wgt = ((j & 1) ? fx : 1 - fx) * ((j >> 1) ? fy : 1 - fy);
+                    if (xx < 0 || yy2 < 0 || xx >= w || yy2 >= h || wgt <= 0) continue;
+                    const uint8_t* s = &fltBefore[(size_t(yy2) * w + xx) * 4];
+                    for (int c = 0; c < 4; ++c) acc[c] += s[c] * wgt;
+                }
+                uint8_t* o = &liqOut[i * 4];
+                float m = hasSel ? sel[i] / 255.f : 1.f;
+                const uint8_t* src = &fltBefore[i * 4];
+                for (int c = 0; c < 4; ++c) o[c] = (uint8_t)std::clamp(src[c] + (acc[c] - src[c]) * m + .5f, 0.f, 255.f);
+            }
+        }
+    });
+    liqDirty.add((float)b.x0, (float)b.y0, (float)b.x1, (float)b.y1);   // на текстуру — один раз за кадр (liqFlush)
+    modified = true;
+}
+
 void Canvas::gradPreview(const GradP& g) {
     if (!fltId) return;
     LayerP L = byId(fltId);

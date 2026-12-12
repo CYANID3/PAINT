@@ -14,9 +14,9 @@ std::vector<Brush> defaultBrushes() {
         return v.back();
     };
     const char* B = "Основные";
-    mk(B, "Ручка", 4, 1, 1, .92f, .05f, 5, true, false).key = "1";
-    mk(B, "Кисть", 30, 1, .12f, .35f, .12f, 2, true, true).key = "2";
-    mk(B, "Маркер", 16, .55f, 1, .8f, .05f, 3, false, false).key = "3";
+    { Brush& b = mk(B, "Ручка", 5, 1, 1, .95f, .05f, 5, true, false); b.minSize = .45f; b.key = "1"; }                  // ровная линия, лёгкий нажим
+    { Brush& b = mk(B, "Кисть", 36, 1, .85f, .8f, .03f, 2, true, true); b.tip = "stamp_bristle.png"; b.follow = true; b.minSize = .25f; b.key = "2"; }   // щетина, полосит
+    { Brush& b = mk(B, "Маркер", 24, .6f, 1, .9f, .04f, 3, false, false); b.ratio = .28f; b.angle = 40; b.key = "3"; }     // скошенный наконечник, полупрозрачный
     mk(B, "Аэрограф", 140, .5f, .05f, 0, .06f, 0, false, true).key = "4";
     { Brush& b = mk(B, "Ластик", 40, 1, 1, .8f, .06f, 0, true, false); b.erase = true; }
     { Brush& b = mk(B, "Палец", 50, 1, .95f, .15f, .04f, 0, true, true); b.kind = K_SMUDGE; b.mix = .85f; b.persist = .9f; b.key = "5"; }
@@ -25,9 +25,10 @@ std::vector<Brush> defaultBrushes() {
     { Brush& b = mk(B, "Ластик выделения", 40, 1, 1, .8f, .05f, 0, true, false); b.kind = K_SELERASE; }
     const char* L = "Линии";
     { Brush& b = mk(L, "Карандаш", 4, 1, .55f, .7f, .06f, 2, true, true); b.scatter = .12f; b.tip = "stamp_grain.png"; b.jitter = 1; }
-    mk(L, "Бинарное перо", 3, 1, 1, 1, .04f, 3, true, false);
-    mk(L, "G-перо", 9, 1, 1, .95f, .04f, 5, true, false);
-    mk(L, "Тушь", 14, 1, .95f, .85f, .05f, 7, true, true);
+    { Brush& b = mk(L, "Бинарное перо", 3, 1, 1, 1, .04f, 3, true, false); b.minSize = .3f; }
+    { Brush& b = mk(L, "G-перо", 12, 1, 1, .95f, .04f, 5, true, false); b.minSize = 0; }                 // от волоска до жирной линии
+    { Brush& b = mk(L, "Тушь", 16, 1, .95f, .85f, .05f, 7, true, true); b.minSize = .2f; b.ratio = .6f; b.angle = 30; }
+    { Brush& b = mk(L, "Каллиграфия", 26, 1, 1, .95f, .03f, 6, true, false); b.minSize = .6f; b.ratio = .18f; b.angle = 35; }
     { Brush& b = mk(L, "Ластик-перо", 8, 1, 1, .9f, .04f, 3, true, false); b.erase = true; }
     const char* A = "Художественные";
     { Brush& b = mk(A, "Акварель", 50, 1, .45f, .2f, .06f, 2, true, true); b.kind = K_PAINT; b.mix = .65f; b.persist = .85f; }
@@ -35,7 +36,7 @@ std::vector<Brush> defaultBrushes() {
     { Brush& b = mk(A, "Гуашь", 32, 1, .95f, .8f, .05f, 2, true, false); b.kind = K_PAINT; b.mix = .2f; b.persist = .4f; }
     { Brush& b = mk(A, "Мел", 26, 1, .5f, .6f, .14f, 0, true, true); b.tip = "stamp_chalk.png"; b.jitter = 1; b.scatter = .15f; }
     mk(A, "Мягкая кисть", 70, 1, .22f, 0, .06f, 0, false, true);
-    mk(A, "Жёсткая кисть", 30, 1, .85f, .9f, .05f, 0, true, false);
+    { Brush& b = mk(A, "Жёсткая кисть", 40, 1, .9f, .85f, .025f, 0, true, false); b.tip = "stamp_bristle.png"; b.follow = true; b.minSize = .5f; b.ratio = .8f; }
     { Brush& b = mk(A, "Мягкий палец", 90, 1, .9f, 0, .05f, 0, true, true); b.kind = K_SMUDGE; b.mix = .6f; b.persist = .8f; }
     const char* T = "Штампы";
     { Brush& b = mk(T, "Звёзды", 40, 1, 1, 1, 1.4f, 0, true, false); b.tip = "stamp_star.png"; b.scatter = 1.2f; b.jitter = .3f; }
@@ -64,9 +65,9 @@ std::vector<LibBrush> libraryBrushes() {
 
 std::string brushLine(const Brush& b) {
     char buf[700];
-    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d\t%s", b.name.c_str(), b.size, b.op,
+    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d\t%s\t%g\t%g", b.name.c_str(), b.size, b.op,
                   b.flow, b.hard, b.sp, b.stab, b.ps, b.po, b.erase, b.tip.c_str(), b.angle, b.jitter, b.scatter, b.follow, b.keep, b.single,
-                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str());
+                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str(), b.minSize, b.ratio);
     return buf;
 }
 
@@ -91,6 +92,7 @@ bool parseBrushLine(const std::string& v, Brush& b) {
     if (p.size() > 20) b.key = p[20];
     if (p.size() > 21) b.pigment = p[21] == "1";
     if (p.size() > 22) b.set = p[22];
+    if (p.size() > 24) { b.minSize = std::clamp((float)std::atof(p[23].c_str()), 0.f, 1.f); b.ratio = std::clamp((float)std::atof(p[24].c_str()), .1f, 1.f); }
     if (b.set.empty()) b.set = "Основные";
     if (b.size < 1) b.size = 1;
     if (b.sp < .01f) b.sp = .01f;
@@ -204,6 +206,9 @@ void loadSettings() {
         else if (k == "gradToClear") app.gradToClear = v == "1";
         else if (k == "selFill") app.selFill = v == "1";
         else if (k == "selHatch") app.selHatch = v == "1";
+        else if (k == "liqMode") app.liqMode = std::clamp(std::atoi(v.c_str()), 0, 3);
+        else if (k == "liqSize") app.liqSize = std::clamp((float)std::atof(v.c_str()), 5.f, 2000.f);
+        else if (k == "liqStrength") app.liqStrength = std::clamp((float)std::atof(v.c_str()), .05f, 1.f);
         else if (k == "gridSize") { f(app.gridSize); app.gridSize = std::clamp(app.gridSize, 4.f, 1000.f); }
         else if (k == "wandTol") { f(app.wandTol); app.wandTol = std::clamp(app.wandTol, 0.f, 1.f); }
         else if (k == "wandAll") app.wandAll = v == "1";
@@ -269,6 +274,14 @@ void loadSettings() {
             for (auto& d : def) if (d.key == x.key && d.name != x.name) x.key.clear();
         }
     }
+    if (brushVer < 10) {   // у стандартных кистей появился характер: щетина, скошенный маркер, нажим с сужением
+        auto def = defaultBrushes();
+        static const char* upd[] = {"Ручка", "Кисть", "Маркер", "Бинарное перо", "G-перо", "Тушь", "Жёсткая кисть"};
+        for (auto& x : app.brushes) for (auto* n : upd) if (x.name == n)
+            for (auto& d : def) if (d.name == n) { std::string k = x.key, st = x.set; x = d; x.key = k; x.set = st; }
+        for (auto& d : def) if (d.name == std::string("Каллиграфия") && std::none_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == d.name; }))
+            app.brushes.push_back(d);
+    }
     if (app.brushes.empty()) app.brushes = defaultBrushes();
     fixBindConflicts();
     if (app.radialItems.size() < 2) app.radialItems = defaultRadial();
@@ -291,7 +304,8 @@ void saveSettings() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=9\n";
+    o += "brushVer=10\n";
+    o += "liqMode=" + std::to_string(app.liqMode) + "\nliqSize=" + std::to_string(app.liqSize) + "\nliqStrength=" + std::to_string(app.liqStrength) + "\n";
     std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
                   app.wheelRecent, app.radialLabels);
     o += buf;

@@ -1,4 +1,5 @@
 // Molbert — быстрая минималистичная рисовалка.
+#include "abr.h"
 #include "app.h"
 #include <SDL3/SDL_main.h>
 #include <algorithm>
@@ -31,6 +32,7 @@ static const std::vector<Action> ACTS = {
     {"wand", "Волшебная палочка", "W", false, false, "Палочка"},
     {"holdLine", "Прямая линия, пока зажата", "Z", true},
     {"gradient", "Градиент", "Shift+G", false, false, "Градиент"},
+    {"liquify", "Пластика", "Shift+W", false, false, "Пластика"},
     {"holdHand", "Рука, пока зажата", "Space", true},
     {"holdPick", "Пипетка, пока зажата", "Alt", true},
     {"holdColor", "Цветовой круг, пока зажат", "C", true},
@@ -306,6 +308,17 @@ static void generateStamps() {
         if (r > .95f) return 0.f;
         float n = noise(u, v, 22) * .6f + noise(u, v, 60) * .4f;
         return n > .45f + r * .25f ? 1.f : 0.f;
+    });
+    make("stamp_bristle.png", [&](float u, float v) {   // щетина: ряд волосков поперёк мазка (с «по направлению линии»)
+        if (std::fabs(u) > .3f) return 0.f;
+        float best = 0;
+        for (int k = 0; k < 9; ++k) {
+            float cy = -.84f + 1.68f * k / 8 + (hash(k, 7) - .5f) * .1f, r = .1f + hash(k, 3) * .06f;
+            float d = std::hypot(u * 1.6f, v - cy) / r;
+            float m = (1 - std::clamp((d - .6f) / .4f, 0.f, 1.f)) * (.55f + .45f * hash(k, 11));
+            best = std::max(best, m);
+        }
+        return best;
     });
     make("stamp_grain.png", [&](float u, float v) {
         float r = std::hypot(u, v);
@@ -673,12 +686,14 @@ void openFileDialog(int kind) {
     static const SDL_DialogFileFilter fProj[] = {{"Проект Molbert", "molbert"}};
     static const SDL_DialogFileFilter fBrush[] = {{"Набор кистей Molbert", "molbrush"}};
     static const SDL_DialogFileFilter fAvi[] = {{"Видео AVI", "avi"}};
+    static const SDL_DialogFileFilter fAbr[] = {{"Кисти Photoshop", "abr"}};
     static SDL_DialogFileFilter fExp[1];
     void* ud = (void*)(intptr_t)kind;
     switch (kind) {
     case 0: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fOpen, 2, nullptr, false); break;
     case 8: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fBrush, 1, nullptr); break;
     case 9: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fBrush, 1, nullptr, false); break;
+    case 11: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fAbr, 1, nullptr, false); break;
     case 10: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fAvi, 1, nullptr); break;
     case 1: case 4: case 5: case 6: case 7: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fImg, 1, nullptr, false); break;
     case 2: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fProj, 1, app.docPath.empty() ? nullptr : app.docPath.c_str()); break;
@@ -726,6 +741,7 @@ void openPath(const std::string& p) {
 
 static bool saveBrushes(const std::string& path);
 static void loadBrushes(const std::string& path);
+void importAbr(const std::string& path);
 static void saveTimelapse(const std::string& path);
 static void removeAutosave();
 
@@ -764,6 +780,7 @@ static void processDialogs() {
         case 7: refLoad(p); break;
         case 8: if (!hasExt(p, ".molbrush")) p += ".molbrush"; showToast(saveBrushes(p) ? "Набор кистей сохранён" : "Не удалось сохранить"); break;
         case 9: loadBrushes(p); break;
+        case 11: importAbr(p); break;
         case 10: if (!hasExt(p, ".avi")) p += ".avi"; saveTimelapse(p); break;
         case 4: loadTipFromImage(p, 0); break;
         case 5: loadTipFromImage(p, 1); break;
@@ -973,6 +990,55 @@ static bool saveBrushes(const std::string& path) {
     return SDL_SaveFile(path.c_str(), o.data(), o.size());
 }
 
+// Импорт кистей Photoshop: каждая картинка-отпечаток становится кистью с формой из картинки,
+// все — в новый набор с именем файла. Большие отпечатки уменьшаются до 512 px, чтобы кисть не тормозила.
+void importAbr(const std::string& path) {
+    std::vector<AbrBrush> list;
+    std::string err;
+    if (!loadAbr(path, list, err)) { showToast(err); return; }
+    std::string stem = path;
+    size_t sl = stem.find_last_of("/\\");
+    if (sl != std::string::npos) stem = stem.substr(sl + 1);
+    if (stem.size() > 4) stem.resize(stem.size() - 4);
+    std::string setName = stem;
+    auto setExists = [&](const std::string& n) { return std::any_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& b) { return b.set == n; }); };
+    for (int k = 2; setExists(setName); ++k) setName = stem + " " + std::to_string(k);
+    uint32_t h = 2166136261u;
+    for (char c : setName) h = (h ^ (uint8_t)c) * 16777619u;
+    int first = (int)app.brushes.size();
+    for (size_t i = 0; i < list.size(); ++i) {
+        AbrBrush& a = list[i];
+        int W = a.w, H = a.h;
+        float sc = std::min(1.f, 512.f / std::max(W, H));
+        int w2 = std::max(1, (int)std::lround(W * sc)), h2 = std::max(1, (int)std::lround(H * sc));
+        // квадратная картинка: отпечаток по центру, чтобы не растягивался при повороте
+        int N = std::max(w2, h2);
+        std::vector<uint8_t> img(size_t(N) * N * 4, 255);
+        for (size_t k = 0; k < img.size(); k += 4) img[k + 3] = 0;
+        int ox = (N - w2) / 2, oy = (N - h2) / 2;
+        for (int y = 0; y < h2; ++y) for (int x = 0; x < w2; ++x) {   // уменьшение усреднением
+            int x0 = x * W / w2, x1 = std::max(x0 + 1, (x + 1) * W / w2), y0 = y * H / h2, y1 = std::max(y0 + 1, (y + 1) * H / h2);
+            uint32_t acc = 0, n = 0;
+            for (int yy = y0; yy < y1; ++yy) for (int xx = x0; xx < x1; ++xx) { acc += a.gray[size_t(yy) * W + xx]; ++n; }
+            img[(size_t(y + oy) * N + x + ox) * 4 + 3] = (uint8_t)(acc / std::max(1u, n));
+        }
+        char fn[96];
+        std::snprintf(fn, sizeof fn, "abr_%08x_%zu.png", h, i);
+        stbi_write_png((app.prefDir + fn).c_str(), N, N, 4, img.data(), N * 4);
+        Brush b;
+        b.name = a.name; b.set = setName; b.tip = fn;
+        b.size = std::clamp((float)std::max(W, H), 4.f, 1000.f);
+        b.sp = a.spacing > 0 ? std::clamp(a.spacing, .02f, 3.f) : .25f;
+        b.hard = 1; b.flow = 1; b.op = 1; b.stab = 0;
+        b.ps = true; b.minSize = .5f; b.po = false;
+        app.brushes.push_back(b);
+    }
+    app.brushSet = setName;
+    selectBrush(first);
+    saveSettings();
+    showToast("Добавлено кистей: " + std::to_string(list.size()) + " — набор «" + setName + "»");
+}
+
 static void loadBrushes(const std::string& path) {
     size_t n = 0;
     char* d = (char*)SDL_LoadFile(path.c_str(), &n);
@@ -1163,6 +1229,7 @@ void runAction(const std::string& id) {
     else if (id == "fill") app.tool = "fill";
     else if (id == "hand") app.tool = "hand";
     else if (id == "gradient") app.tool = "gradient";
+    else if (id == "liquify") app.tool = "liquify";
     else if (id == "select") { app.tool = "select"; if (app.selMode > 1) app.selMode = 0; }
     else if (id == "lasso") { app.tool = "select"; app.selMode = 2; }
     else if (id == "wand") { app.tool = "select"; app.selMode = 3; }
@@ -1192,6 +1259,11 @@ void runAction(const std::string& id) {
     else if (id == "lFolder") cv.addFolder();
     else if (id == "lLockA") { Layer& L = cv.active(); if (!L.folder) { L.lockA = !L.lockA; cv.touched(); showToast(L.lockA ? "Прозрачность закреплена: краска только поверх нарисованного" : "Прозрачность свободна"); } }
     else if (id == "lClip") { Layer& L = cv.active(); if (!L.folder) { L.clip = !L.clip; cv.touched(); showToast(L.clip ? "Обтравочная маска: слой виден только поверх нижнего" : "Обтравочная маска снята"); } }
+    else if ((id == "smaller" || id == "bigger") && app.tool == "liquify") {
+        app.liqSize = std::clamp(app.liqSize * (id == "bigger" ? 1.12f : 1 / 1.12f), 5.f, 2000.f);
+        showHud(app.hx, app.hy - 40, std::to_string((int)app.liqSize) + " px");
+        saveSettings();
+    }
     else if (id == "smaller") bump(true, 1 / 1.12f);
     else if (id == "bigger") bump(true, 1.12f);
     else if (id == "opLess") bump(false, -.05f);
@@ -1259,12 +1331,54 @@ static void commitBind(const std::string& k) {
     saveSettings();
 }
 
+// ── Клавиши: нажатие, двойное нажатие («E ×2») и удержание («E удерж.») ──
+// Кнопки на планшете обычно присылают клавиши, так что одна кнопка может делать три разных дела.
+static const char* kDblSfx = " ×2";
+static const char* kHoldSfx = " удерж.";
+static const double kHoldSec = .4, kDblSec = .3;
+struct KeySeq { std::string k; SDL_Scancode sc = SDL_SCANCODE_UNKNOWN; double t0 = 0, tRel = 0; bool down = false, waiting = false, holdFired = false; };
+static KeySeq g_ks, g_cap;
+static bool keyBound(const std::string& c) {
+    if (findAction(c)) return true;
+    for (auto& b : app.brushes) if (b.key == c) return true;
+    return false;
+}
+static void fireKey(const std::string& k, bool repeat) {
+    const Action* a = findAction(k);
+    if (!a) {   // своя клавиша кисти
+        if (repeat || app.cv.drawing) return;
+        for (int i = 0; i < (int)app.brushes.size(); ++i)
+            if (app.brushes[i].key == k) { if (app.place.active) placeCommit(); selectBrush(i); showHud(app.hx, app.hy - 30, app.brushes[i].name); return; }
+        return;
+    }
+    if (a->hold) return;
+    if (repeat && !a->rep) return;
+    if (app.cv.drawing && a->id != std::string("smaller") && a->id != std::string("bigger")) return;
+    if (app.place.active && a->id != std::string("undo") && a->id != std::string("fit") && a->id != std::string("zoomIn") &&
+        a->id != std::string("zoomOut") && a->id != std::string("transform") && std::strncmp(a->id, "rot", 3) != 0) placeCommit();
+    runAction(a->id);
+}
+static void keyTick() {
+    if (g_ks.down && !g_ks.holdFired && now() - g_ks.t0 >= kHoldSec && keyBound(g_ks.k + kHoldSfx)) { g_ks.holdFired = true; fireKey(g_ks.k + kHoldSfx, false); }
+    if (g_ks.waiting && now() - g_ks.tRel >= kDblSec) { std::string k = g_ks.k; g_ks = KeySeq{}; fireKey(k, false); }
+    if (g_cap.waiting && now() - g_cap.tRel >= kDblSec) { std::string k = g_cap.k; g_cap = KeySeq{}; if (!app.capture.empty()) commitBind(k); }
+    if (g_cap.down && now() - g_cap.t0 >= kHoldSec) app.capturePend = g_cap.k + kHoldSfx;   // показываем, что засчитается удержание
+    if (g_ks.down || g_ks.waiting || g_cap.down || g_cap.waiting) app.uiAnimating = true;
+}
+
 static void onKey(const SDL_KeyboardEvent& e) {
     if (!app.capture.empty()) {
         const Action* a = nullptr;
         for (auto& x : ACTS) if (app.capture == x.id) a = &x;
-        if (!e.down) { if (!app.capturePend.empty()) commitBind(app.capturePend); return; }
-        if (e.scancode == SDL_SCANCODE_ESCAPE) { app.capture.clear(); app.capturePend.clear(); return; }
+        if (!e.down && g_cap.down && e.scancode == g_cap.sc) {   // отпустили: долго держали — удержание, иначе ждём второе нажатие
+            g_cap.down = false;
+            if (now() - g_cap.t0 >= kHoldSec) { std::string k = g_cap.k; g_cap = KeySeq{}; commitBind(k + kHoldSfx); }
+            else { g_cap.waiting = true; g_cap.tRel = now(); }
+            return;
+        }
+        if (!e.down) { if (!app.capturePend.empty() && g_cap.k.empty()) commitBind(app.capturePend); return; }
+        if (e.repeat) return;
+        if (e.scancode == SDL_SCANCODE_ESCAPE) { app.capture.clear(); app.capturePend.clear(); g_cap = KeySeq{}; return; }
         if (e.scancode == SDL_SCANCODE_BACKSPACE) {
             int bi = captureBrush();
             if (bi >= 0) { if (bi < (int)app.brushes.size()) app.brushes[bi].key.clear(); }
@@ -1273,11 +1387,16 @@ static void onKey(const SDL_KeyboardEvent& e) {
         }
         std::string k = combo(e.scancode, e.mod);
         if (keyName(e.scancode).empty()) { if (a && a->hold && k.size() >= app.capturePend.size()) app.capturePend = k; return; }
-        commitBind(k);
+        if (a && a->hold) { commitBind(k); return; }   // «пока зажата» — только обычное нажатие
+        if (g_cap.waiting && g_cap.k == k) { g_cap = KeySeq{}; commitBind(k + kDblSfx); return; }
+        if (g_cap.waiting) { std::string pk = g_cap.k; g_cap = KeySeq{}; commitBind(pk); return; }
+        g_cap = KeySeq{k, e.scancode, now(), 0, true, false, false};
+        app.capturePend = k;
         return;
     }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_SEL) { app.mode = M_NONE; app.selPts.clear(); return; }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_GRAD) { app.cv.filterCancel(); app.mode = M_NONE; return; }
+    if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_LIQ) { app.cv.liqCancel(); app.mode = M_NONE; return; }
     if (e.down && app.place.active && !ImGui::GetIO().WantTextInput) {
         if (e.scancode == SDL_SCANCODE_ESCAPE) { placeCancel(); return; }
         if (e.scancode == SDL_SCANCODE_RETURN || e.scancode == SDL_SCANCODE_KP_ENTER) { placeCommit(); return; }
@@ -1291,6 +1410,12 @@ static void onKey(const SDL_KeyboardEvent& e) {
         if (app.mode == M_RADIAL || app.mode == M_WHEEL) app.mode = M_NONE;
         return;
     }
+    if (!e.down && g_ks.down && e.scancode == g_ks.sc) {
+        g_ks.down = false;
+        if (g_ks.holdFired) g_ks = KeySeq{};
+        else if (keyBound(g_ks.k + kDblSfx)) { g_ks.waiting = true; g_ks.tRel = now(); }
+        else { std::string k = g_ks.k; g_ks = KeySeq{}; fireKey(k, false); }
+    }
     if (!e.down) {
         if (!app.keyHoldScancode.empty() && combo(e.scancode, SDL_KMOD_NONE) == app.keyHoldScancode) app.keyHoldScancode.clear();
         syncHold();
@@ -1299,19 +1424,17 @@ static void onKey(const SDL_KeyboardEvent& e) {
     if (ImGui::GetIO().WantTextInput || !app.confirmAction.empty()) return;
     if (keyName(e.scancode).empty()) { syncHold(); return; }
     std::string k = combo(e.scancode, e.mod);
-    const Action* a = findAction(k);
-    if (!a) {   // своя клавиша кисти
-        if (e.repeat || app.cv.drawing) return;
-        for (int i = 0; i < (int)app.brushes.size(); ++i)
-            if (app.brushes[i].key == k) { if (app.place.active) placeCommit(); selectBrush(i); showHud(app.hx, app.hy - 30, app.brushes[i].name); return; }
+    const Action* pa = findAction(k);
+    bool seq = !(pa && pa->hold) && (keyBound(k + kDblSfx) || keyBound(k + kHoldSfx));
+    if (seq) {   // у клавиши есть двойное нажатие или удержание — распознаём, что именно сделали
+        if (e.repeat) return;
+        if (g_ks.waiting && g_ks.k == k) { g_ks = KeySeq{}; fireKey(k + kDblSfx, false); return; }
+        if (g_ks.waiting) { std::string pk = g_ks.k; g_ks = KeySeq{}; fireKey(pk, false); }
+        g_ks = KeySeq{k, e.scancode, now(), 0, true, false, false};
         return;
     }
-    if (a->hold) { if (!e.repeat) { app.keyHoldScancode = k; syncHold(); } return; }
-    if (e.repeat && !a->rep) return;
-    if (app.cv.drawing && a->id != std::string("smaller") && a->id != std::string("bigger")) return;
-    if (app.place.active && a->id != std::string("undo") && a->id != std::string("fit") && a->id != std::string("zoomIn") &&
-        a->id != std::string("zoomOut") && a->id != std::string("transform") && std::strncmp(a->id, "rot", 3) != 0) placeCommit();
-    runAction(a->id);
+    if (const Action* a = findAction(k); a && a->hold) { if (!e.repeat) { app.keyHoldScancode = k; syncHold(); } return; }
+    fireKey(k, e.repeat);
 }
 
 // ---------------------------------------------------------------- указатель
@@ -1657,6 +1780,15 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         app.mode = M_GRAD;
         return;
     }
+    if (t == "liquify") {   // пластика: один мазок — один шаг отмены
+        float px, py; screenToDoc(x, y, px, py);
+        std::string why;
+        if (!app.cv.canPaint(&why)) { showToast(why); return; }
+        if (!app.cv.liqBegin()) return;
+        app.liqX = px; app.liqY = py;
+        app.mode = M_LIQ;
+        return;
+    }
     if (t == "fill") {
         float px, py; screenToDoc(x, y, px, py);
         std::string why;
@@ -1744,6 +1876,21 @@ static void pointerMove(float x, float y, float p) {
         else app.cv.moveStroke({px, py, p});
         break;
     }
+    case M_LIQ: {
+        float px, py; screenToDoc(x, y, px, py);
+        if (app.liqMode == 0) {   // сдвиг: рисунок плывёт за пером, большие шаги делим на мелкие
+            float ddx = px - app.liqX, ddy = py - app.liqY, len = std::hypot(ddx, ddy);
+            float r = app.liqSize * .5f, step = std::max(1.f, r * .2f);
+            int n = std::max(1, (int)std::ceil(len / step));
+            float k = .35f + .65f * app.liqStrength;
+            for (int i = 0; i < n; ++i) {
+                float cx = app.liqX + ddx * (i + .5f) / n, cy = app.liqY + ddy * (i + .5f) / n;
+                app.cv.liqDab(cx, cy, r, 0, 1, ddx / n * k, ddy / n * k);
+            }
+        }
+        app.liqX = px; app.liqY = py;
+        break;
+    }
     case M_GRAD: {
         float px, py; screenToDoc(x, y, px, py);
         app.gradB[0] = px; app.gradB[1] = py;
@@ -1778,6 +1925,7 @@ static void pointerUp() {
     if (app.mode == M_WHEEL) { wheelPointer(2, 0, 0); app.mode = M_NONE; return; }
     if (app.mode == M_DRAW) { app.cv.endStroke(); app.lineOn = false; app.shapeLine = false; g_shapeSnapped = false; if (!app.brushes[app.cur].erase) addRecent(); }
     if (app.mode == M_GRAD) { gradUpdate(); app.cv.filterApply(); app.mode = M_NONE; return; }
+    if (app.mode == M_LIQ) { app.cv.liqEnd(); app.mode = M_NONE; return; }
     if (app.mode == M_ADJ) adjEnd();
     app.mode = M_NONE;
     syncHold();
@@ -1907,6 +2055,7 @@ int main(int argc, char** argv) {
     if (argc > 1) openPath(argv[1]);
     if (getenv("MOLBERT_SELFTEST")) app.showStart = false;
     if (const char* rp = getenv("MOLBERT_REF")) refLoad(rp);   // для проверки окна-референса
+    if (const char* ap = getenv("MOLBERT_ABR")) importAbr(ap);   // для проверки импорта кистей Photoshop
     else if (!app.refPath.empty()) {   // референс с прошлого раза
         SDL_PathInfo pi;
         bool col = app.panelCollapsed["ref"];
@@ -1989,6 +2138,7 @@ int main(int argc, char** argv) {
             case SDL_EVENT_DROP_FILE: {
                 std::string p = e.drop.data ? e.drop.data : "";
                 if (isProject(p)) guardAction("openPath:" + p);
+                else if (hasExt(p, ".abr")) importAbr(p);
                 else if (!p.empty() && (refHit(e.drop.x, e.drop.y) || refHit(app.hx, app.hy))) refLoad(p);
                 else if (!p.empty() && !placeFromFile(p)) showToast("Не удалось открыть картинку");
                 break;
@@ -2021,9 +2171,21 @@ int main(int argc, char** argv) {
         drawUI();
         ImGui::Render();
 
+        app.cv.liqFlush();
         app.cv.update();
         holdTick();
         btnTick();
+        if (app.mode == M_LIQ && app.liqMode != 0) {   // раздуть, сжать, закрутить — пока перо прижато, даже на месте
+            static double lt = 0;
+            double tn = now();
+            float dt = (float)std::clamp(tn - lt, 0.0, .05);
+            lt = tn;
+            float k = dt * (.4f + 2.2f * app.liqStrength);
+            if (app.liqMode == 3) k *= (SDL_GetModState() & SDL_KMOD_ALT) ? -3.f : 3.f;
+            if (dt > 0) app.cv.liqDab(app.liqX, app.liqY, app.liqSize * .5f, app.liqMode, k, 0, 0);
+            app.uiAnimating = true;
+        }
+        keyTick();
         if (!selftest) { autosaveTick(); timelapseTick(); }
         int fbw, fbh;
         SDL_GetWindowSizeInPixels(app.win, &fbw, &fbh);
