@@ -162,6 +162,7 @@ struct App {
     // градиент
     int gradMode = 0;                             // 0 линейный, 1 круговой, 2 зеркальный
     bool gradToClear = false;                     // к прозрачному вместо второго цвета
+    bool selFill = true;                          // кисть выделения: замкнутый контур выделяет и внутри
     float gradOp = 1;
     float gradA[2] = {0, 0}, gradB[2] = {0, 0};
     std::map<std::string, bool> panelCollapsed;

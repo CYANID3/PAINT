@@ -1185,28 +1185,63 @@ static void brushPreview(const Brush& b) {
             else dl->AddImage((ImTextureID)(intptr_t)tt.mask, p0, p1, ImVec2(0, 0), ImVec2(1, 1),
                               ImGui::ColorConvertFloat4ToU32(ImVec4(app.color[0], app.color[1], app.color[2], b.op)));
         }
-    } else {
-        float base = std::min(b.size * S, h * .62f);
-        float x0 = a.x + 16 * S, x1 = a.x + w - 16 * S;
-        int n = std::clamp((int)((x1 - x0) / std::max(1.f, base * .35f)), 24, 400);
-        ImVec4 fg = b.erase ? ImVec4(.56f, .56f, .6f, 1) : ImVec4(app.color[0], app.color[1], app.color[2], 1);
-        auto mixc = [&](float al) { al = std::clamp(al, 0.f, 1.f); return ImGui::ColorConvertFloat4ToU32(ImVec4(bg.x + (fg.x - bg.x) * al, bg.y + (fg.y - bg.y) * al, bg.z + (fg.z - bg.z) * al, 1)); };
-        float dens = std::min(1.f, b.flow * (b.hard > .5f ? 4.f : 3.f));
-        for (int i = 0; i <= n; ++i) {
-            float t = (float)i / n, pr = std::sin(t * PI);
-            float x = x0 + (x1 - x0) * t, y = a.y + h / 2 + std::sin(t * 2 * PI) * h * .17f;
-            float s = std::max(.75f, base * (b.ps ? std::max(.05f, pr) : 1.f)) * .5f;
-            float al = b.op * (b.po ? pr : 1.f) * dens;
-            if (b.hard > .85f) dl->AddCircleFilled(ImVec2(x, y), s, mixc(al));
-            else {   // мягкий край: кольцами от края к центру, как спадает отпечаток
-                float pw = 1 + std::max(0.f, .5f - b.hard) * 4;
-                for (int k = 0; k < 5; ++k) {
-                    float d = 1 - k / 5.f, t = d <= b.hard ? 0.f : (d - b.hard) / (1 - b.hard);
-                    float m = std::pow(1 - t * t * (3 - 2 * t), pw);
-                    dl->AddCircleFilled(ImVec2(x, y), s * d, mixc(al * (k == 0 ? m : m * .45f)));
+    } else {   // обычная кисть: честно рисуем отпечатки в буфер (как на холсте) и показываем картинкой
+        int W = std::max(8, (int)w), H = std::max(8, (int)h);
+        float lum = .3f * app.color[0] + .59f * app.color[1] + .11f * app.color[2];
+        bool darkPaper = !b.erase && lum > .72f;   // светлую кисть показываем на тёмной бумаге
+        float fg[3] = {b.erase ? .55f : app.color[0], b.erase ? .55f : app.color[1], b.erase ? .58f : app.color[2]};
+        float pp[3] = {darkPaper ? .16f : bg.x, darkPaper ? .16f : bg.y, darkPaper ? .17f : bg.z};
+        char key[256];
+        std::snprintf(key, sizeof key, "%d %d %.3f %.3f %.3f %.3f %.3f %d %d %.3f %.3f %.3f %d", W, H, b.size, b.op, b.flow, b.hard, b.sp, b.ps, b.po, fg[0], fg[1], fg[2], darkPaper);
+        static std::string lastKey;
+        static GLuint tex = 0;
+        if (key != lastKey || !tex) {
+            lastKey = key;
+            std::vector<float> A(size_t(W) * H, 0.f);
+            float base = std::min(b.size * S, H * .62f);
+            float x0 = 16 * S, x1 = W - 16 * S;
+            float hard = std::clamp(b.hard, 0.f, .99f), pw = 1 + std::max(0.f, .5f - hard) * 4;
+            auto curve = [&](float t, float& x, float& y) { x = x0 + (x1 - x0) * t; y = H / 2.f + std::sin(t * 2 * PI) * H * .17f; };
+            float t = 0, step = 1.f / 2000;
+            float px, py; curve(0, px, py);
+            float acc = 1e9f;
+            while (t <= 1.f) {
+                float x, y; curve(t, x, y);
+                acc += std::hypot(x - px, y - py); px = x; py = y;
+                float pr = std::sin(t * PI);
+                float d = std::max(1.f, base * (b.ps ? std::max(.05f, pr) : 1.f));
+                if (acc >= std::max(.5f, b.sp * d)) {
+                    acc = 0;
+                    float r = d * .5f, al = std::clamp(b.flow * (b.po ? pr : 1.f), 0.f, 1.f);
+                    int ix0 = std::max(0, (int)(x - r - 1)), ix1 = std::min(W - 1, (int)(x + r + 1));
+                    int iy0 = std::max(0, (int)(y - r - 1)), iy1 = std::min(H - 1, (int)(y + r + 1));
+                    float fw = std::min(1.f, 1.2f / std::max(.5f, r)), e = std::min(hard, 1 - fw);
+                    for (int yy = iy0; yy <= iy1; ++yy) for (int xx = ix0; xx <= ix1; ++xx) {
+                        float dd = std::hypot(xx + .5f - x, yy + .5f - y) / std::max(.5f, r);
+                        if (dd >= 1) continue;
+                        float u = std::clamp((dd - e) / std::max(1e-4f, 1 - e), 0.f, 1.f);
+                        float m = std::pow(1 - u * u * (3 - 2 * u), pw) * al;
+                        float& v = A[size_t(yy) * W + xx];
+                        v += m * (1 - v);
+                    }
                 }
+                t += step;
             }
+            std::vector<unsigned char> rgba(size_t(W) * H * 4);
+            for (size_t i = 0; i < A.size(); ++i) {
+                float k = A[i] * b.op;
+                for (int c = 0; c < 3; ++c) rgba[i * 4 + c] = (unsigned char)std::lround(255 * (pp[c] + (fg[c] - pp[c]) * k));
+                rgba[i * 4 + 3] = 255;
+            }
+            if (!tex) glGenTextures(1, &tex);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
         }
+        ImVec2 i0(std::floor(a.x), std::floor(a.y));
+        dl->AddImageRounded((ImTextureID)(intptr_t)tex, i0, ImVec2(i0.x + W, i0.y + H), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8 * S);
     }
     dl->PopClipRect();
     dl->AddRect(a, ImVec2(a.x + w, a.y + h), P.sep, 8 * S);
@@ -1507,6 +1542,7 @@ static void brushSection() {
     if (slider("Сглаживание линии", &st, 0, 15, b.stab ? "%.0f" : "выкл", st, "Стабилизатор: линия догоняет перо с задержкой и выходит ровнее.")) b.stab = (int)std::lround(st);
     toggle("Нажим — толщина", &b.ps, "Толщина линии зависит от силы нажима пера");
     toggle("Нажим — плотность", &b.po, "Прозрачность линии зависит от силы нажима пера");
+    if (b.kind == K_SELPEN && toggle("Выделять внутри контура", &app.selFill, "Обвели замкнутый контур — выделится и всё внутри него.\nВыключено — только сама линия, как в SAI.")) saveSettings();
     grpEnd();
     ImGui::Dummy(ImVec2(0, 2 * S));
     grpBegin("bmore", 4);

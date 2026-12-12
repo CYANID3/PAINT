@@ -656,6 +656,29 @@ void Canvas::selDab(float x, float y, float s, float a) {
     }
 }
 
+// Залить «дыры»: всё невыделенное внутри рамки, до чего нельзя дойти от её края, — внутри замкнутого контура.
+void Canvas::selFillHoles(const Rect& r0) {
+    if (sel.empty() || r0.empty()) return;
+    Rect r{std::max(0, r0.x0 - 1), std::max(0, r0.y0 - 1), std::min(w, r0.x1 + 1), std::min(h, r0.y1 + 1)};
+    int bw = r.w(), bh = r.h();
+    std::vector<uint8_t> seen(size_t(bw) * bh, 0);
+    std::vector<int> st;
+    auto in = [&](int x, int y) { return sel[size_t(y + r.y0) * w + x + r.x0] < 128; };
+    auto push = [&](int x, int y) { size_t i = size_t(y) * bw + x; if (!seen[i] && in(x, y)) { seen[i] = 1; st.push_back((int)i); } };
+    for (int x = 0; x < bw; ++x) { push(x, 0); push(x, bh - 1); }
+    for (int y = 0; y < bh; ++y) { push(0, y); push(bw - 1, y); }
+    while (!st.empty()) {
+        int i = st.back(); st.pop_back();
+        int x = i % bw, y = i / bw;
+        if (x > 0) push(x - 1, y);
+        if (x + 1 < bw) push(x + 1, y);
+        if (y > 0) push(x, y - 1);
+        if (y + 1 < bh) push(x, y + 1);
+    }
+    for (int y = 0; y < bh; ++y) for (int x = 0; x < bw; ++x)
+        if (!seen[size_t(y) * bw + x]) { uint8_t& v = sel[size_t(y + r.y0) * w + x + r.x0]; v = 255; }
+}
+
 // Пересчитать рамку и границу выделения (во время мазка — не чаще пары раз в секунду).
 void Canvas::selRefresh(bool full) {
     if (!full && SDL_GetTicks() - selSyncT < 120) return;
@@ -805,7 +828,12 @@ void Canvas::endStroke() {
     if (sb.stab > 0) seg(raw);
     flushDabs();
     drawing = false;
-    if (selStroke) { selStroke = false; selOrig.clear(); selRefresh(true); return; }
+    if (selStroke) {
+        selStroke = false; selOrig.clear();
+        if (sb.kind == K_SELPEN && selFillInside) selFillHoles(clampR(box));
+        selRefresh(true);
+        return;
+    }
     Rect r = clampR(box);
     Layer& L = active();
     if (cpu) {

@@ -202,6 +202,7 @@ void loadSettings() {
         else if (k == "holdDelay") { f(app.holdDelay); app.holdDelay = std::clamp(app.holdDelay, .2f, 2.f); }
         else if (k == "gradMode") app.gradMode = std::clamp(std::atoi(v.c_str()), 0, 2);
         else if (k == "gradToClear") app.gradToClear = v == "1";
+        else if (k == "selFill") app.selFill = v == "1";
         else if (k == "gridSize") { f(app.gridSize); app.gridSize = std::clamp(app.gridSize, 4.f, 1000.f); }
         else if (k == "wandTol") { f(app.wandTol); app.wandTol = std::clamp(app.wandTol, 0.f, 1.f); }
         else if (k == "wandAll") app.wandAll = v == "1";
@@ -294,7 +295,7 @@ void saveSettings() {
     o += "refPath=" + app.refPath + "\n";
     std::snprintf(buf, sizeof buf, "color2=%g %g %g\nbrushSet=", app.color2[0], app.color2[1], app.color2[2]);
     o += buf + app.brushSet + "\n";
-    std::snprintf(buf, sizeof buf, "quickShape=%d\nholdPick=%d\nholdDelay=%g\ngradMode=%d\ngradToClear=%d\n", app.quickShape, app.holdPick, app.holdDelay, app.gradMode, app.gradToClear);
+    std::snprintf(buf, sizeof buf, "quickShape=%d\nholdPick=%d\nholdDelay=%g\ngradMode=%d\ngradToClear=%d\nselFill=%d\n", app.quickShape, app.holdPick, app.holdDelay, app.gradMode, app.gradToClear, app.selFill);
     o += buf;
     o += std::string("showMap=") + (app.showMap ? "1" : "0") + "\n";
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,

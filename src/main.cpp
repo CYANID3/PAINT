@@ -1621,6 +1621,7 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
     app.snapDir = (app.persp && (app.perspSnap || app.lineOn)) ? -1 : -2;
     app.snapX = px; app.snapY = py;
     app.lineA = {px, py, p};
+    app.cv.selFillInside = app.selFill;
     app.cv.beginStroke(br, {px, py, p}, app.color, tipTexture(br.tip));
     if (app.cv.drawing) app.mode = M_DRAW;
 }
