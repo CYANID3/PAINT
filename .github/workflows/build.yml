@@ -30,6 +30,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build/Release/Molbert.exe dist/
           Copy-Item README.md dist/
+          Copy-Item res/LICENSE-spectral.js.txt dist/
 
       - uses: actions/upload-artifact@v4
         with:

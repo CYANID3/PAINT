@@ -15,7 +15,7 @@ std::vector<Brush> defaultBrushes() {
     b[4].name = "Ластик";   b[4].size = 40;  b[4].op = 1;   b[4].flow = 1;   b[4].hard = .8f;  b[4].sp = .06f; b[4].stab = 0; b[4].ps = true;  b[4].po = false; b[4].erase = true;
     // Смешивающие: подхватывают краску с холста (как «Акварель» в SAI), палец размазывает, размытие смягчает.
     // «Смешивание» только смешивает краску на холсте (своего цвета не добавляет), палец размазывает, размытие смягчает.
-    b[5].name = "Смешивание"; b[5].size = 90; b[5].op = 1; b[5].flow = .6f;  b[5].hard = 0;    b[5].sp = .06f; b[5].stab = 2; b[5].ps = true;  b[5].po = true; b[5].kind = K_MIX;    b[5].mix = 0;    b[5].persist = .5f;
+    b[5].name = "Смешивание"; b[5].size = 90; b[5].op = 1; b[5].flow = .6f;  b[5].hard = 0;    b[5].sp = .1f; b[5].stab = 2; b[5].ps = true;  b[5].po = true; b[5].kind = K_MIX;    b[5].mix = 0;    b[5].persist = .5f;
     b[6].name = "Палец";      b[6].size = 50; b[6].op = 1; b[6].flow = .95f; b[6].hard = .15f; b[6].sp = .04f; b[6].stab = 0; b[6].ps = true;  b[6].po = true; b[6].kind = K_SMUDGE; b[6].mix = .85f; b[6].persist = .9f;
     b[7].name = "Размытие";   b[7].size = 80; b[7].op = 1; b[7].flow = .6f;  b[7].hard = .1f;  b[7].sp = .08f; b[7].stab = 0; b[7].ps = false; b[7].po = true; b[7].kind = K_BLUR;   b[7].mix = .5f;
     // «Краска» кладёт свой цвет и смешивается с краской холста как пигменты: жёлтый по синему — зелёный
@@ -265,6 +265,8 @@ void loadSettings() {
         }
         for (auto& x : app.brushes) x.pigment = true;
     }
+    if (brushVer < 6)   // смешивание стало спектральным и тяжелее: отпечатки чуть реже, мазок так же плавный
+        for (auto& x : app.brushes) if (x.name == "Смешивание" && x.kind == K_MIX && x.sp < .1f) x.sp = .1f;
     fixBindConflicts();
     if (app.radialItems.size() < 2) app.radialItems = defaultRadial();
     if (app.cur < 0 || app.cur >= (int)app.brushes.size()) app.cur = 0;
@@ -286,7 +288,7 @@ void saveSettings() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=5\n";
+    o += "brushVer=6\n";
     std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
                   app.wheelRecent, app.radialLabels);
     o += buf;

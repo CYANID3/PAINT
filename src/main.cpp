@@ -1870,9 +1870,11 @@ int main(int argc, char** argv) {
                     cv.beginStroke(b, {1850, 700, 1}, yel, TipTex{}); cv.moveStroke({1870, 710, 1}); cv.endStroke();
                     int mi = brushIdx("Смешивание"), pi = brushIdx("Краска");
                     selectBrush(mi); Brush mb = app.brushes[mi]; mb.stab = 0;
+                    Uint64 tb0 = SDL_GetTicksNS();
                     cv.beginStroke(mb, {670, 540, .8f}, app.color, TipTex{});
                     for (int i = 1; i <= 600; ++i) { float t = i / 600.f; cv.moveStroke({670 + 220 * (0.5f + 0.5f * std::sin(t * 6.28f * 6)), 540 + t * 320, .8f}); }
                     cv.endStroke();
+                    SDL_Log("blender stroke: %.0f ms", (SDL_GetTicksNS() - tb0) / 1e6);
                     cv.beginStroke(mb, {1570, 540, .8f}, app.color, TipTex{});
                     for (int i = 1; i <= 600; ++i) { float t = i / 600.f; cv.moveStroke({1570 + 220 * (0.5f + 0.5f * std::sin(t * 6.28f * 6)), 540 + t * 320, .8f}); }
                     cv.endStroke();

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -234,7 +235,11 @@ private:
     std::vector<uint8_t> corig;
     std::vector<float> fbuf;
     FRect upd;
-    float carried[4] = {0, 0, 0, 0};
+    std::vector<float> carriedW;
+    bool pigOn = false;                                   // мазок в режиме «как краски»
+    std::unordered_map<int, std::vector<float>> wt;       // плитки рабочего пространства красок
+    float* wpx(int x, int y);
+    void ensureTiles(int x0, int y0, int x1, int y1);
     bool hasCarried = false;
     std::vector<float> patch;
     int patchN = 0;
