@@ -1,6 +1,7 @@
 #pragma once
 // Холст: слои и папки на GPU, движок кисти, выделение, композитинг, история, файлы.
 #include "gl.h"
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -59,6 +60,8 @@ struct Brush {
     bool pigment = true; // смешивать как настоящие краски (синий + жёлтый = зелёный)
     float minSize = 0;   // размер при самом слабом нажиме, доля (0 — до точки, 1 — нажим не влияет)
     float ratio = 1;     // сплющенность отпечатка: 1 — круг, 0.2 — плоское перо (стамеска)
+    float grain = 0;     // зерно бумаги в мазке: 0 — гладко, 1 — сильно
+    float grainScale = 1;
 };
 
 struct TipTex { GLuint mask = 0, color = 0; };
@@ -68,7 +71,7 @@ struct FRect {
     bool set = false;
     void add(float a0, float b0, float a1, float b1) {
         if (!set) { x0 = a0; y0 = b0; x1 = a1; y1 = b1; set = true; return; }
-        if (a0 < x0) x0 = a0; if (b0 < y0) y0 = b0; if (a1 > x1) x1 = a1; if (b1 > y1) y1 = b1;
+        x0 = std::min(x0, a0); y0 = std::min(y0, b0); x1 = std::max(x1, a1); y1 = std::max(y1, b1);
     }
 };
 
@@ -231,7 +234,7 @@ private:
     Tex stroke, comp, nav, tlTex;
     std::vector<Tex> levels;   // по паре на уровень вложенности
     Tex selTex;
-    GLuint whiteTex = 0;
+    GLuint whiteTex = 0, grainTex = 0;
     GLuint progThumb = 0, progDab = 0, progLayer = 0, progView = 0, progCopy = 0;
     GLuint vaoQuad = 0, vboQuad = 0, vaoDab = 0, vboDab = 0;
     bool fullDirty = true, thumbsDirty = true;

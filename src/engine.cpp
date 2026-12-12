@@ -28,9 +28,9 @@ void main(){ o=texture(uSrc,vUV); })";
 // обтравочная маска, непрозрачность, режим наложения.
 static const char* LAYER_FS = R"(#version 330 core
 in vec2 vUV; out vec4 o;
-uniform sampler2D uBack, uLayer, uStroke, uClip, uSel;
+uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex;
 uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn;
-uniform float uSOp, uLOp;
+uniform float uSOp, uLOp, uGrain, uGrainScale; uniform vec2 uDocSize;
 uniform vec4 uA1, uA2;   // оттенок, насыщенность, светлота, контраст | чёрная точка, белая точка, гамма, инверсия
 float lum(vec3 c){ return dot(c, vec3(0.3,0.59,0.11)); }
 vec3 clipC(vec3 c){ float l=lum(c); float n=min(min(c.r,c.g),c.b); float x=max(max(c.r,c.g),c.b);
@@ -58,6 +58,10 @@ void main(){
   float sel=texture(uSel,vUV).a;
   if(uUseStroke==1){
     vec4 S=texture(uStroke,vUV)*uSOp*sel;
+    if(uGrain>0.0){   // зерно бумаги: привязано к холсту, а не к отпечатку — как текстура в Procreate
+      float g=texture(uGrainTex, vUV*uDocSize/(256.0*uGrainScale)).r;
+      S*=clamp(mix(1.0, g*1.6-0.15, uGrain), 0.0, 1.0);
+    }
     vec4 N = (uErase==1) ? L*(1.0-S.a) : S+L*(1.0-S.a);
     if(uLockA==1) N = N.a>0.0 ? N*(L.a/N.a) : vec4(0.0);
     L=N;
@@ -207,6 +211,44 @@ bool Canvas::init() {
     progCopy = makeProgram(QUAD_VS, COPY_FS);
     progLayer = makeProgram(QUAD_VS, LAYER_FS);
     progDab = makeProgram(DAB_VS, DAB_FS);
+    {   // зерно бумаги: бесшовный фрактальный шум 256×256
+        const int N = 256;
+        std::vector<float> acc(N * N, 0.f);
+        uint32_t seed = 1234567u;
+        auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.f; };
+        float tot = 0;
+        for (int per = 16; per <= 256; per *= 2) {   // октавы: немного крупных пятен, в основном мелкое зерно (зуб бумаги)
+            float amp = per == 16 ? .12f : per == 32 ? .25f : per == 64 ? .55f : per == 128 ? 1.f : .8f;
+            std::vector<float> g(size_t(per) * per);
+            for (auto& v : g) v = rnd();
+            int cell = N / per;
+            for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
+                float fx = (x % cell + .5f) / cell, fy = (y % cell + .5f) / cell;
+                int gx = x / cell, gy = y / cell;
+                fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+                auto G = [&](int i, int j) { return g[size_t((j + per) % per) * per + (i + per) % per]; };
+                float v = (G(gx, gy) * (1 - fx) + G(gx + 1, gy) * fx) * (1 - fy) + (G(gx, gy + 1) * (1 - fx) + G(gx + 1, gy + 1) * fx) * fy;
+                acc[size_t(y) * N + x] += v * amp;
+            }
+            tot += amp;
+        }
+        float mn = 1e9f, mx = -1e9f;
+        for (float& v : acc) { v /= tot; mn = std::min(mn, v); mx = std::max(mx, v); }
+        std::vector<uint8_t> px(N * N);
+        for (int i = 0; i < N * N; ++i) {   // контраст: бугорки бумаги светлые, впадины тёмные
+            float t = (acc[i] - mn) / std::max(1e-5f, mx - mn);
+            t = std::clamp((t - .5f) * 1.8f + .5f, 0.f, 1.f);
+            px[i] = (uint8_t)std::lround(255 * t);
+        }
+        glGenTextures(1, &grainTex);
+        glBindTexture(GL_TEXTURE_2D, grainTex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, N, N, 0, GL_RED, GL_UNSIGNED_BYTE, px.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    }
     progView = makeProgram(VIEW_VS, VIEW_FS);
     progThumb = makeProgram(QUAD_VS, THUMB_FS);
     const float q[8] = {0, 0, 1, 0, 0, 1, 1, 1};
@@ -913,6 +955,11 @@ void Canvas::layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStrok
     glUniform4f(U("uA1"), adj.hue, adj.sat, adj.light, adj.contrast);
     glUniform4f(U("uA2"), adj.black, adj.white, adj.gamma, adj.invert ? 1.f : 0.f);
     glUniform1f(U("uSOp"), sb.op);
+    glUniform1i(U("uGrainTex"), 5);
+    glUniform1f(U("uGrain"), withStroke && sb.kind == K_NORMAL ? std::clamp(sb.grain, 0.f, 1.f) : 0.f);
+    glUniform1f(U("uGrainScale"), std::clamp(sb.grainScale, .1f, 8.f));
+    glUniform2f(U("uDocSize"), (float)w, (float)h);
+    bindTex(5, grainTex);
     glUniform1f(U("uLOp"), rawPass ? 1.f : L.op);
     bindTex(0, back ? back->tex : whiteTex);
     bindTex(1, L.t.tex);
@@ -1359,8 +1406,26 @@ void Canvas::apply(const UndoE& e, bool u) {
     }
 }
 
-void Canvas::undo() { if (drawing || hist.empty()) return; UndoE e = std::move(hist.back()); hist.pop_back(); apply(e, true); redoS.push_back(std::move(e)); touched(); }
-void Canvas::redo() { if (drawing || redoS.empty()) return; UndoE e = std::move(redoS.back()); redoS.pop_back(); apply(e, false); hist.push_back(std::move(e)); touched(); }
+void Canvas::undo() {
+    if (drawing) return;
+    if (fltId) { liqD.clear(); liqOut.clear(); filterCancel(); }   // незаконченный фильтр (размытие, градиент, пластика) сначала откатываем — иначе он затрёт отмену
+    if (hist.empty()) return;
+    UndoE e = std::move(hist.back());
+    hist.pop_back();
+    apply(e, true);
+    redoS.push_back(std::move(e));
+    touched();
+}
+void Canvas::redo() {
+    if (drawing) return;
+    if (fltId) { liqD.clear(); liqOut.clear(); filterCancel(); }
+    if (redoS.empty()) return;
+    UndoE e = std::move(redoS.back());
+    redoS.pop_back();
+    apply(e, false);
+    hist.push_back(std::move(e));
+    touched();
+}
 
 // ---------------------------------------------------------------- слои
 void Canvas::addLayer(LayerP L) {

@@ -309,16 +309,17 @@ static void generateStamps() {
         float n = noise(u, v, 22) * .6f + noise(u, v, 60) * .4f;
         return n > .45f + r * .25f ? 1.f : 0.f;
     });
-    make("stamp_bristle.png", [&](float u, float v) {   // щетина: ряд волосков поперёк мазка (с «по направлению линии»)
-        if (std::fabs(u) > .3f) return 0.f;
-        float best = 0;
-        for (int k = 0; k < 9; ++k) {
-            float cy = -.84f + 1.68f * k / 8 + (hash(k, 7) - .5f) * .1f, r = .1f + hash(k, 3) * .06f;
-            float d = std::hypot(u * 1.6f, v - cy) / r;
-            float m = (1 - std::clamp((d - .6f) / .4f, 0.f, 1.f)) * (.55f + .45f * hash(k, 11));
-            best = std::max(best, m);
+    make("stamp_bristle2.png", [&](float u, float v) {   // щетина: много перекрывающихся волосков разной силы — полосит, но без дыр
+        if (std::fabs(u) > .35f || std::fabs(v) > .95f) return 0.f;
+        float acc = 0;
+        for (int k = 0; k < 17; ++k) {
+            float cy = -.86f + 1.72f * k / 16 + (hash(k, 7) - .5f) * .06f, r = .1f + hash(k, 3) * .05f;
+            float d = std::hypot(u * 1.4f, v - cy) / r;
+            float m = std::max(0.f, 1 - d * d) * (.45f + .55f * hash(k, 11));
+            acc = acc + m - acc * m;   // накладываются, как настоящие волоски
         }
-        return best;
+        float edge = 1 - std::clamp((std::fabs(v) - .8f) / .15f, 0.f, 1.f);   // края кисти мягче
+        return acc * edge;
     });
     make("stamp_grain.png", [&](float u, float v) {
         float r = std::hypot(u, v);
@@ -742,6 +743,9 @@ void openPath(const std::string& p) {
 static bool saveBrushes(const std::string& path);
 static void loadBrushes(const std::string& path);
 void importAbr(const std::string& path);
+static void commitBind(const std::string& k);
+void requestImageMenu();
+int checkIcons();
 static void saveTimelapse(const std::string& path);
 static void removeAutosave();
 
@@ -1233,6 +1237,11 @@ void runAction(const std::string& id) {
     else if (id == "select") { app.tool = "select"; if (app.selMode > 1) app.selMode = 0; }
     else if (id == "lasso") { app.tool = "select"; app.selMode = 2; }
     else if (id == "wand") { app.tool = "select"; app.selMode = 3; }
+    else if ((id == "undo" || id == "redo" || id == "redo2") && (app.mode == M_GRAD || app.mode == M_LIQ || app.showBlur)) {
+        cv.liqCancel(); cv.filterCancel(); app.showBlur = false;   // сначала закрываем незаконченное действие
+        if (app.mode == M_GRAD || app.mode == M_LIQ) app.mode = M_NONE;
+        if (id == "undo") cv.undo(); else cv.redo();
+    }
     else if (id == "undo") { if (app.place.active) placeCancel(); else cv.undo(); }
     else if (id == "redo" || id == "redo2") { if (!app.place.active) cv.redo(); }
     else if (id == "selAll") cv.selAll();
@@ -1308,6 +1317,19 @@ std::vector<std::string> bindConflicts(const std::string& id) {
     return r;
 }
 
+void assignBind(const std::string& target, const std::string& combo) {
+    std::string keep = app.capture;
+    app.capture = target;
+    if (combo.empty()) {   // убрать сочетание
+        int bi = captureBrush();
+        if (bi >= 0) { if (bi < (int)app.brushes.size()) app.brushes[bi].key.clear(); }
+        else { app.binds[target] = ""; g_explicitBinds.push_back(target); }
+        app.capture.clear();
+        saveSettings();
+    } else commitBind(combo);
+    app.capture = keep == target ? "" : keep;
+}
+
 static void commitBind(const std::string& k) {
     int bi = captureBrush();
     std::string who = bi >= 0 && bi < (int)app.brushes.size() ? "кисть «" + app.brushes[bi].name + "»" : "«" + itemLabel(app.capture) + "»";
@@ -1378,6 +1400,15 @@ static void onKey(const SDL_KeyboardEvent& e) {
         }
         if (!e.down) { if (!app.capturePend.empty() && g_cap.k.empty()) commitBind(app.capturePend); return; }
         if (e.repeat) return;
+        if (app.capture == "#editor") {   // редактор: записываем только клавишу, тип нажатия выбирают рядом
+            if (!e.down) { if (!app.capturePend.empty()) { app.editKey = app.capturePend; app.capture.clear(); app.capturePend.clear(); } return; }
+            if (e.repeat) return;
+            if (e.scancode == SDL_SCANCODE_ESCAPE) { app.capture.clear(); app.capturePend.clear(); return; }
+            std::string k = combo(e.scancode, e.mod);
+            if (keyName(e.scancode).empty()) { if (k.size() >= app.capturePend.size()) app.capturePend = k; return; }   // одни модификаторы — для «зажать и вести»
+            app.editKey = k; app.capture.clear(); app.capturePend.clear();
+            return;
+        }
         if (e.scancode == SDL_SCANCODE_ESCAPE) { app.capture.clear(); app.capturePend.clear(); g_cap = KeySeq{}; return; }
         if (e.scancode == SDL_SCANCODE_BACKSPACE) {
             int bi = captureBrush();
@@ -1580,7 +1611,9 @@ static void simplify(const std::vector<Pt>& v, int i0, int i1, float eps, std::v
     for (int i = i0 + 1; i < i1; ++i) { float d = segDist(v[i], v[i0], v[i1]); if (d > dm) { dm = d; im = i; } }
     if (im >= 0 && dm > eps) { simplify(v, i0, im, eps, keep); keep.push_back(im); simplify(v, im, i1, eps, keep); }
 }
+static const char* g_shapeName = "Фигура";
 static bool fitShape(std::vector<Pt>& out, bool& isLine) {
+    g_shapeName = "Фигура";
     const auto& P = app.strokePts;
     if (P.size() < 4) return false;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, L = 0, pr = 0;
@@ -1610,7 +1643,8 @@ static bool fitShape(std::vector<Pt>& out, bool& isLine) {
         float l1 = tr / 2 + disc, l2 = std::max(1e-3f, tr / 2 - disc);
         float ang = .5f * std::atan2(2 * sxy, sxx - syy);
         float ra = std::sqrt(2 * l1), rb = std::sqrt(2 * l2);
-        if (ra / rb < 1.15f) ra = rb = (ra + rb) / 2;   // почти круг — ровный круг
+        g_shapeName = "Овал";
+        if (ra / rb < 1.2f) { ra = rb = (ra + rb) / 2; g_shapeName = "Круг"; }   // почти круг — ровный круг
         float ca = std::cos(ang), sa = std::sin(ang), err = 0;
         for (auto& q : P) {
             float dx = q.x - cx, dy = q.y - cy, u = (dx * ca + dy * sa) / ra, v = (-dx * sa + dy * ca) / rb;
@@ -1666,6 +1700,8 @@ static bool fitShape(std::vector<Pt>& out, bool& isLine) {
             }
             perr /= M * D;
             if (perr < .045f) {
+                static const char* pn[] = {"", "", "", "Треугольник", "Четырёхугольник", "Пятиугольник"};
+                g_shapeName = pn[nv];
                 out.clear();
                 for (int k = 0; k < nv; ++k) out.push_back(rs[corners[k]]);
                 out.push_back(out.front());
@@ -1685,6 +1721,7 @@ static bool fitShape(std::vector<Pt>& out, bool& isLine) {
     keep.push_back((int)P.size() - 1);
     std::sort(keep.begin(), keep.end());
     if (keep.size() > 6) return false;
+    g_shapeName = "Ломаная";
     out.clear();
     for (int k : keep) { Pt q = P[k]; q.p = pr; out.push_back(q); }
     return true;
@@ -1715,7 +1752,7 @@ static void holdTick() {
     g_shapeSnapped = true;
     app.shapeLine = line;
     if (line) app.lineA = out[0];
-    showHud(app.hx, app.hy - 40, line ? "Прямая" : out.size() > 20 ? "Овал" : "Фигура");
+    showHud(app.hx, app.hy - 40, line ? "Прямая" : g_shapeName);
 }
 
 static void gradUpdate() {
@@ -2089,7 +2126,7 @@ int main(int argc, char** argv) {
                 app.v.x += (app.winW - ow) * .5f; app.v.y += (app.winH - oh) * .5f;
                 break;
             }
-            case SDL_EVENT_WINDOW_FOCUS_LOST: app.keyHoldScancode.clear(); app.hold.clear(); if (app.mode == M_DRAW || app.mode == M_ADJ) pointerUp(); break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST: app.keyHoldScancode.clear(); app.hold.clear(); g_ks = KeySeq{}; g_cap = KeySeq{}; g_bp = BtnPress{}; g_pendTrig = -1; if (app.mode == M_DRAW || app.mode == M_ADJ) pointerUp(); break;
             case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: onKey(e.key); break;
             case SDL_EVENT_MOUSE_MOTION:
                 if (e.motion.which == SDL_PEN_MOUSEID || e.motion.which == SDL_TOUCH_MOUSEID) break;
@@ -2252,7 +2289,6 @@ int main(int argc, char** argv) {
                     float ink[3] = {.1f, .1f, .12f};
                     app.cv.beginStroke(b, {300, 1100, 1}, ink, TipTex{});
                     float pts[][2] = {{900, 1100}, {900, 1500}, {300, 1500}, {300, 1100}};
-                    for (auto& q : pts) for (int i = 1; i <= 40; ++i) { (void)i; }
                     float lx = 300, ly = 1100;
                     for (auto& q : pts) { for (int i = 1; i <= 40; ++i) app.cv.moveStroke({lx + (q[0] - lx) * i / 40, ly + (q[1] - ly) * i / 40, 1}); lx = q[0]; ly = q[1]; }
                     app.cv.endStroke();
@@ -2346,7 +2382,7 @@ int main(int argc, char** argv) {
                 if (ui == "ref") { refLoad("/tmp/star.png"); app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true; }
                 if (ui == "library") runAction("library");
                 if (ui == "blur") { app.cv.selectLayer(2); runAction("blurLayer"); }
-                if (ui == "imgmenu") ImGui::OpenPopup("##imgmenu");
+                if (ui == "imgmenu") requestImageMenu();   // откроется внутри кадра интерфейса
                 if (ui == "timelapse") {
                     for (int i = 0; i < 12; ++i) {
                         float c[3] = {i / 12.f, .3f, 1 - i / 12.f}; setColor(c);
@@ -2435,6 +2471,7 @@ int main(int argc, char** argv) {
                 glReadPixels(0, 0, fbw, fbh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
                 stbi_flip_vertically_on_write(1);
                 stbi_write_png(selftest, fbw, fbh, 4, px.data(), fbw * 4);
+                if (int bi = checkIcons()) SDL_Log("selftest: %d icons failed", bi);
                 stbi_flip_vertically_on_write(0);
                 app.cv.savePNG(std::string(selftest) + ".export.png");
                 app.cv.saveImage(std::string(selftest) + ".psd", 4, 90, false);
@@ -2449,8 +2486,9 @@ int main(int argc, char** argv) {
         updateTitle();
         busy--;
         if (now() - lastSave > 30) { saveSettings(); lastSave = now(); }
+        flushSettings();
     }
-    saveSettings();
+    saveSettingsNow();
     for (int i = 0; i < 400 && g_workers > 0; ++i) SDL_Delay(50);   // дописать фоновые файлы
     removeAutosave();   // обычный выход: восстанавливать нечего
     ImGui_ImplOpenGL3_Shutdown();

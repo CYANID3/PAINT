@@ -39,6 +39,15 @@ typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr;
 #define GL_FUNC_ADD 0x8006
 #define GL_RGBA8 0x8058
 #define GL_CLAMP_TO_EDGE 0x812F
+#ifndef GL_R8
+#define GL_R8 0x8229
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
+#ifndef GL_REPEAT
+#define GL_REPEAT 0x2901
+#endif
 #define GL_TEXTURE_MAX_LEVEL 0x813D
 #define GL_TEXTURE0 0x84C0
 #define GL_ARRAY_BUFFER 0x8892

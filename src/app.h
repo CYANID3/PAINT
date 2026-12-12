@@ -96,6 +96,7 @@ struct App {
     // окна
     bool showKeys = false, showFile = false, showAbout = false;
     std::string capture, capturePend;
+    std::string editKey;   // редактор сочетаний: записанная клавиша (без типа нажатия)
     std::string docPath;
     std::string toast;
     double toastUntil = 0;
@@ -236,10 +237,13 @@ void placeFitCanvas();
 void saveProject(bool as);
 void updateTitle();
 const char* comboHuman(const std::string& c);
+void assignBind(const std::string& target, const std::string& combo);   // target: id действия или "brush#N"
 
 // settings.cpp
 void loadSettings();
-void saveSettings();
+void saveSettings();                 // отложенно (через flushSettings)
+void saveSettingsNow();
+void flushSettings(bool force = false);
 std::vector<Brush> defaultBrushes();
 struct LibBrush { const char* setName; const char* desc; Brush b; std::string group; };
 std::vector<LibBrush> libraryBrushes();
