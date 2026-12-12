@@ -1,0 +1,648 @@
+// Кисти: превью, сетка наборов, настройки инструмента и редактор кисти.
+#include "ui_common.h"
+
+// Превью кисти рисует тот же движок, что и холст: маленький отдельный холст, настоящий мазок с нажимом.
+// Перерисовывается только когда меняются настройки кисти или цвет.
+static Canvas* g_pv = nullptr;
+static void brushPreview(const Brush& b) {
+    float w = ImGui::GetContentRegionAvail().x, h = 62 * S;
+    ImVec2 a(std::floor(ImGui::GetCursorScreenPos().x), std::floor(ImGui::GetCursorScreenPos().y));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    int W = std::max(16, (int)w), H = std::max(16, (int)h);
+    bool selK = b.kind == K_SELPEN || b.kind == K_SELERASE;
+    float lum = .3f * app.color[0] + .59f * app.color[1] + .11f * app.color[2];
+    bool darkPaper = !b.erase && !selK && b.kind == K_NORMAL && lum > .72f;   // светлую кисть — на тёмной бумаге
+    char ck[96];
+    std::snprintf(ck, sizeof ck, "|%d|%d|%.3f|%.3f|%.3f|%d", W, H, app.color[0], app.color[1], app.color[2], darkPaper);
+    std::string key = brushLine(b) + ck;
+    static std::string lastKey;
+    if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else g_pv->speedOverride = .3f; }
+    static Uint64 lastT = 0;
+    bool due = SDL_GetTicks() - lastT >= 33;   // при перетаскивании ползунка — не чаще 30 раз в секунду
+    if (g_pv && key != lastKey && !due) app.uiAnimating = true;
+    if (g_pv && key != lastKey && due) {
+        lastKey = key;
+        lastT = SDL_GetTicks();
+        Canvas& c = *g_pv;
+        c.newDoc(W, H, true);
+        auto run = [&](const Brush& br, const float col[3], const std::vector<Pt>& pts) {
+            c.beginStroke(br, pts[0], col, tipTexture(br.tip));
+            for (size_t i = 1; i < pts.size(); ++i) c.moveStroke(pts[i]);
+            c.endStroke();
+        };
+        Brush flat; flat.size = (float)H * 3; flat.hard = 1; flat.sp = .05f; flat.ps = flat.po = false; flat.stab = 0;
+        if (darkPaper) { float dk[3] = {.16f, .16f, .17f}; run(flat, dk, {{-10.f, H * .5f, 1}, {W + 10.f, H * .5f, 1}}); }
+        if (b.kind != K_NORMAL && !selK) {   // смешивающие кисти: зелёная и красная полосы, по ним — мазок
+            Brush band = flat; band.size = H * .5f;
+            float g[3] = {.16f, .78f, .24f}, r[3] = {.9f, .16f, .12f};
+            run(band, g, {{-10.f, H * .82f, 1}, {W * .5f, H * .82f, 1}});
+            run(band, r, {{W * .5f, H * .82f, 1}, {W + 10.f, H * .82f, 1}});
+        }
+        Brush br = b;
+        br.stab = 0;
+        if (selK) { br.kind = K_NORMAL; br.erase = false; }
+        float base = std::min(b.size, H * .6f);
+        if (!b.tip.empty() && b.sp > .5f) base = std::min(b.size, H * .5f);   // штампы — целиком
+        br.size = base;
+        std::vector<Pt> pts;
+        if (b.single) pts = {{W * .5f, H * .5f, .9f}};
+        else {
+            int n = 120;
+            float x0 = 14 * S + base * .3f, x1 = W - 14 * S - base * .3f;
+            for (int i = 0; i <= n; ++i) {
+                float t = i / (float)n;
+                float pr = std::pow(std::sin(t * PI), .7f);   // нажим: плавно давим и отпускаем
+                pts.push_back({x0 + (x1 - x0) * t, H * .5f + std::sin(t * 2 * PI) * H * .16f, std::max(.02f, pr)});
+            }
+        }
+        float ink[3] = {app.color[0], app.color[1], app.color[2]};
+        if (selK) { ink[0] = .25f; ink[1] = .45f; ink[2] = .9f; }
+        if (b.erase) {   // ластик: сначала полоса, потом стираем её
+            Brush band = flat; band.size = H * .45f;
+            float gr[3] = {.55f, .55f, .6f};
+            run(band, gr, {{-10.f, H * .5f, 1}, {W + 10.f, H * .5f, 1}});
+        }
+        run(br, ink, pts);
+        c.update();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    if (g_pv) dl->AddImageRounded((ImTextureID)(intptr_t)g_pv->compTex(), a, ImVec2(a.x + W, a.y + H), ImVec2(0, 1), ImVec2(1, 0), IM_COL32_WHITE, 8 * S);
+    else dl->AddRectFilled(a, ImVec2(a.x + W, a.y + H), IM_COL32(247, 247, 249, 255), 8 * S);
+    dl->AddRect(a, ImVec2(a.x + W, a.y + H), P.sep, 8 * S);
+    ImGui::Dummy(ImVec2(w, h));
+}
+
+static void fillOptions() {
+    grpBegin("fill");
+    if (slider("Допуск", &app.fillTol, 0, 1, "%.0f%%", app.fillTol * 100, "Насколько похожие по цвету пиксели захватывать.\n0% — только точно такой же цвет, больше — шире.")) saveSettings();
+    if (slider("Непрозрачность", &app.fillOp, .01f, 1, "%.0f%%", app.fillOp * 100, "Прозрачность заливки")) saveSettings();
+    float g = (float)app.fillGrow;
+    if (slider("Расширить край", &g, 0, 4, app.fillGrow ? "%.0f px" : "нет", g, "Заливка заходит под линию на столько пикселей.\nУбирает светлую кайму у сглаженных краёв.")) { app.fillGrow = (int)std::lround(g); saveSettings(); }
+    hairline();
+    caption("Границы берутся с");
+    static const char* srcs[3] = {"Этого слоя", "Всего рисунка", "Образца"};
+    static const char* stips[3] = {"Граница — только по рисунку на текущем слое", "Граница — по всему видимому рисунку (заливать под линиями на другом слое)",
+                                   "Граница — по слоям, отмеченным как «Образец» (как в Clip Studio): обычно это слой с контуром"};
+    if (segmentedEx("fsrc", srcs, nullptr, stips, 3, &app.fillSrc, ImGui::GetContentRegionAvail().x)) saveSettings();
+    if (app.fillSrc == 2 && !app.cv.hasRefLayer()) hint("Нет слоя-образца: отметьте слой с контуром кнопкой «Образец» в слоях. Пока берётся весь рисунок.");
+    grpEnd();
+    hint("Щёлкните внутри области — она зальётся основным цветом.");
+}
+
+static void smallButtons(std::initializer_list<std::pair<const char*, const char*>> items, int perRow) {
+    float sp = 6 * S;
+    float bw = (ImGui::GetContentRegionAvail().x - sp * (perRow - 1)) / perRow;
+    int i = 0;
+    for (auto& it : items) {
+        if (i % perRow) ImGui::SameLine(0, sp);
+        if (pushButton(it.first, bw)) runAction(it.second);
+        std::string k = app.binds[it.second];
+        if (!k.empty()) tip(comboHuman(k));
+        ++i;
+    }
+}
+
+static void selectOptions() {
+    grpBegin("sel");
+    static const Icon mi[4] = {I_SELECT, I_ELLIPSE, I_LASSO, I_WAND};
+    static const char* mt[4] = {"Прямоугольник", "Овал", "Лассо", "Волшебная палочка"};
+    caption("Форма");
+    segmentedEx("selmode", nullptr, mi, mt, 4, &app.selMode, ImGui::GetContentRegionAvail().x);
+    caption("Режим");
+    static const char* ops[] = {"Заменить", "Добавить", "Вычесть"};
+    static const char* opt[] = {"Новое выделение вместо старого", "Добавить к выделению (или держите Shift)", "Вычесть из выделения (или держите Alt)"};
+    segmentedEx("selop", ops, nullptr, opt, 3, &app.selOp, ImGui::GetContentRegionAvail().x);
+    if (app.selMode == 3) {
+        hairline();
+        if (slider("Допуск", &app.wandTol, 0, 1, "%.0f%%", app.wandTol * 100, "Насколько похожие по цвету пиксели захватывать")) saveSettings();
+        if (toggle("По всем слоям", &app.wandAll, "Включено — граница по всему видимому рисунку, выключено — по текущему слою")) saveSettings();
+    }
+    grpEnd();
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    grpBegin("selact");
+    smallButtons({{"Выделить всё", "selAll"}}, 1);
+    if (app.cv.hasSel()) {   // край выделения: шире, уже, мягче
+        hairline();
+        caption("Край выделения");
+        if (slider("На сколько", &app.selEdge, 1, 300, "%.0f px", app.selEdge, "Сколько пикселей добавить, убрать или растушевать", true)) saveSettings();
+        smallButtons({{"Шире", "selGrow"}, {"Уже", "selShrink"}, {"Мягче", "selFeather"}}, 3);
+        hint("«Мягче» — растушёвка: у края выделения рисунок плавно сходит на нет, без резкой границы.");
+    }
+    if (app.cv.hasSel()) { const Rect& r = app.cv.selBox; char b[64]; std::snprintf(b, sizeof b, "Выделено %d × %d", r.w(), r.h()); hint(b); }
+    grpEnd();
+}
+
+Icon brushKindIcon(const Brush& b) {
+    if (b.erase) return I_ERASER;
+    if (b.kind == K_MIX) return I_OPACITY;
+    if (b.kind == K_PAINT) return I_PALETTE;
+    if (b.kind == K_SMUDGE) return I_SMUDGE;
+    if (b.kind == K_SELPEN) return I_SELBRUSH;
+    if (b.kind == K_SELERASE) return I_SELECT;
+    if (b.kind == K_BLUR) return I_BLUR;
+    bool stamp = !b.tip.empty() && (b.single || b.sp >= .4f);   // штамп — это отдельные отпечатки, а не сплошная линия
+    if (stamp) return b.keep ? I_IMAGE : I_STAR;
+    return b.size <= 8 ? I_PICKPEN : I_BRUSH;
+}
+
+bool g_showLibrary = false;   // окно библиотеки (рисуется в ui.cpp)
+void openLibrary() { g_showLibrary = true; }
+
+static std::string brushKey(int i) {
+    const Brush& b = app.brushes[i];
+    if (app.capture == "brush#" + std::to_string(i)) return "…";
+    if (!b.key.empty()) return b.key;
+    if (b.erase && b.name == "Ластик") return app.binds["eraser"];
+    return "";
+}
+
+static std::vector<std::string> brushSets() {
+    std::vector<std::string> v;
+    for (auto& b : app.brushes) if (std::find(v.begin(), v.end(), b.set) == v.end()) v.push_back(b.set);
+    return v;
+}
+
+static int g_renameBrush = -1;
+static char g_brushName[64];
+
+// Ячейка кисти как в SAI: название сверху, значок снизу справа; правая кнопка — меню.
+static void brushCell(int i, float w, float h) {
+    Brush& b = app.brushes[i];
+    ImGui::PushID(i);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    bool on = i == app.cur && curTool() == "draw";
+    if (ImGui::InvisibleButton("c", ImVec2(w, h))) { if (app.place.active) placeCommit(); selectBrush(i); }
+    bool hov = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float hv = anim(ImGui::GetItemID(), hov ? 1.f : 0.f, 26), o = anim(ImGui::GetItemID() + 7, on ? 1.f : 0.f, 22);
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), lerpCol(lerpCol(P.fill, P.hv, hv), withA(P.ac, 1), o * .16f), 8 * S);
+    if (o > 0) dl->AddRect(a, ImVec2(a.x + w, a.y + h), withA(P.ac, o), 8 * S, 0, 1.6f * S);
+    float fs = ImGui::GetFontSize() * .86f;
+    dl->PushClipRect(a, ImVec2(a.x + w - 2 * S, a.y + h), true);
+    // название в две строки, если длинное
+    std::string nm = b.name, l1 = nm, l2;
+    if (ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, 0, nm.c_str()).x > w - 10 * S) {
+        size_t sp = nm.find(' ');
+        if (sp != std::string::npos) { l1 = nm.substr(0, sp); l2 = nm.substr(sp + 1); }
+    }
+    ImU32 tc = lerpCol(P.ink, P.ac, o);
+    ImFont* nf = on && g_bold ? g_bold : ImGui::GetFont();
+    {   // длинное слово без пробела — чуть мельче, чтобы влезло целиком
+        float lw = std::max(nf->CalcTextSizeA(fs, 1e9f, 0, l1.c_str()).x, l2.empty() ? 0.f : nf->CalcTextSizeA(fs, 1e9f, 0, l2.c_str()).x);
+        if (lw > w - 12 * S) fs = std::max(fs * .72f, fs * (w - 12 * S) / lw);
+    }
+    dl->AddText(nf, fs, ImVec2(a.x + 7 * S, a.y + 5 * S), tc, l1.c_str());
+    if (!l2.empty()) dl->AddText(nf, fs, ImVec2(a.x + 7 * S, a.y + 5 * S + fs), tc, l2.c_str());
+    dl->PopClipRect();
+    TipTex tt = b.tip.empty() ? TipTex{} : tipTexture(b.tip);
+    ImVec2 ic(a.x + w - 14 * S, a.y + h - 13 * S);
+    bool stampLook = !b.tip.empty() && (b.single || b.sp >= .4f);   // картинку отпечатка показываем только у штампов
+    if (tt.mask && !b.erase && stampLook) dl->AddImage((ImTextureID)(intptr_t)(b.keep ? tt.color : tt.mask), ImVec2(ic.x - 10 * S, ic.y - 10 * S), ImVec2(ic.x + 10 * S, ic.y + 10 * S),
+                                          ImVec2(0, 0), ImVec2(1, 1), b.keep ? IM_COL32_WHITE : tc);
+    else drawIcon(dl, ic, 15 * S, brushKindIcon(b), tc);
+    std::string k = brushKey(i);
+    if (!k.empty()) dl->AddText(ImGui::GetFont(), fs * .9f, ImVec2(a.x + 7 * S, a.y + h - fs - 4 * S), P.mut, k.c_str());
+    if (hov) tip((b.name + (k.empty() ? "" : "  —  клавиша " + k) + "\nПравая кнопка: переименовать, клавиша, набор, копия, удалить").c_str());
+    if (ImGui::BeginPopupContextItem("ctx")) {
+        if (ImGui::MenuItem("Переименовать…")) { g_renameBrush = i; std::snprintf(g_brushName, sizeof g_brushName, "%s", b.name.c_str()); }
+        if (ImGui::MenuItem("Назначить клавишу…")) { app.capture = "brush#" + std::to_string(i); app.capturePend.clear(); showToast("Нажмите клавишу для кисти «" + b.name + "». Esc — отмена, Backspace — убрать"); }
+        if (ImGui::BeginMenu("Перенести в набор")) {
+            for (auto& st : brushSets()) if (st != b.set && ImGui::MenuItem(st.c_str())) { b.set = st; saveSettings(); }
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Копия")) { Brush c = b; c.name += " 2"; c.key.clear(); app.brushes.insert(app.brushes.begin() + i + 1, c); selectBrush(i + 1); saveSettings(); }
+        if (ImGui::MenuItem("Удалить", nullptr, false, app.brushes.size() > 1)) {
+            app.brushes.erase(app.brushes.begin() + i);
+            app.cur = std::clamp(app.cur >= i ? app.cur - 1 : app.cur, 0, (int)app.brushes.size() - 1);
+            if (app.prev >= (int)app.brushes.size() || app.brushes[app.prev].erase) app.prev = 0;
+            saveSettings();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+}
+
+// Набор кистей: вкладки наборов и сетка ячеек, как в SAI.
+void brushesSection() {
+    auto sets = brushSets();
+    if (std::find(sets.begin(), sets.end(), app.brushSet) == sets.end()) app.brushSet = sets.empty() ? "Основные" : sets[0];
+    grpBegin("brushes");
+    {   // наборы — ровная сетка одинаковых сегментов (как сегментный переключатель macOS), справа «+»
+        float fh = ImGui::GetFrameHeight() + 4 * S, full = ImGui::GetContentRegionAvail().x;
+        float gw = full;
+        int n = (int)sets.size(), cols = std::max(1, n);
+        ImFont* bf = g_bold ? g_bold : ImGui::GetFont();
+        float fs = ImGui::GetFontSize() * .93f, maxW = 0;
+        for (auto& st : sets) maxW = std::max(maxW, bf->CalcTextSizeA(fs, 1e9f, 0, st.c_str()).x);
+        while (cols > 1 && gw / cols < maxW * .8f + 10 * S) cols = cols > 2 ? (cols + 1) / 2 : 1;   // лучше чуть уменьшить шрифт, чем ставить в столбик
+        int rows = (n + cols - 1) / cols;
+        float cw = gw / cols, gh = rows * fh;
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(a, ImVec2(a.x + gw, a.y + gh), P.fill, 9 * S);
+        int cur = 0;
+        for (int q = 0; q < n; ++q) if (sets[q] == app.brushSet) cur = q;
+        float px = anim(ImGui::GetID("##setx"), (float)(cur % cols), 22), py = anim(ImGui::GetID("##sety"), (float)(cur / cols), 22);
+        {   // белая «таблетка» выбранного набора плавно переезжает
+            ImVec2 p0(a.x + px * cw + 2 * S, a.y + py * fh + 2 * S), p1(p0.x + cw - 4 * S, p0.y + fh - 4 * S);
+            dl->AddRectFilled(ImVec2(p0.x, p0.y + 1 * S), ImVec2(p1.x, p1.y + 1 * S), IM_COL32(0, 0, 0, app.dark ? 70 : 22), 7 * S);
+            dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : IM_COL32_WHITE, 7 * S);
+        }
+        for (int q = 0; q < n; ++q) {
+            int c = q % cols, r = q / cols;
+            ImVec2 o(a.x + c * cw, a.y + r * fh);
+            ImGui::SetCursorScreenPos(o);
+            ImGui::PushID(q);
+            if (ImGui::InvisibleButton("set", ImVec2(cw, fh)) && q != cur) { app.brushSet = sets[q]; saveSettings(); }
+            bool hov = ImGui::IsItemHovered();
+            ImGui::PopID();
+            bool on = q == cur;
+            ImFont* f = on ? bf : ImGui::GetFont();
+            float tfs = fs;
+            ImVec2 ts = f->CalcTextSizeA(tfs, 1e9f, 0, sets[q].c_str());
+            if (ts.x > cw - 10 * S) { tfs *= (cw - 10 * S) / ts.x; ts = f->CalcTextSizeA(tfs, 1e9f, 0, sets[q].c_str()); }
+            dl->AddText(f, tfs, ImVec2(std::floor(o.x + (cw - ts.x) / 2), std::floor(o.y + (fh - ts.y) / 2)), on || hov ? P.ink : lerpCol(P.ink, P.mut, .45f), sets[q].c_str());
+        }
+        ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + gh));
+        ImGui::Dummy(ImVec2(full, 2 * S));
+    }
+    float sp = 4 * S, fw = ImGui::GetContentRegionAvail().x;
+    int cols = std::max(3, (int)(fw / (76 * S)));
+    float cw = (fw - sp * (cols - 1)) / cols, ch = 46 * S;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp, sp));
+    int n = 0;
+    for (int i = 0; i < (int)app.brushes.size(); ++i) {
+        if (app.brushes[i].set != app.brushSet) continue;
+        if (n % cols) ImGui::SameLine();
+        brushCell(i, cw, ch);
+        ++n;
+    }
+    {   // последняя плитка — «+»: новая кисть, библиотека, наборы
+        if (n % cols) ImGui::SameLine();
+        ImVec2 pb = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##add", ImVec2(cw, ch))) ImGui::OpenPopup("##newbrush");
+        float h2 = anim(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.f : 0.f, 26);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImU32 lc = lerpCol(P.mut, P.ink, h2);
+        if (h2 > 0) dl->AddRectFilled(pb, ImVec2(pb.x + cw, pb.y + ch), withA(P.fill, h2), 8 * S);
+        for (int side = 0; side < 4; ++side) {   // пунктирная рамка
+            ImVec2 p0 = side == 0 ? pb : side == 1 ? ImVec2(pb.x + cw, pb.y) : side == 2 ? ImVec2(pb.x + cw, pb.y + ch) : ImVec2(pb.x, pb.y + ch);
+            ImVec2 p1 = side == 0 ? ImVec2(pb.x + cw, pb.y) : side == 1 ? ImVec2(pb.x + cw, pb.y + ch) : side == 2 ? ImVec2(pb.x, pb.y + ch) : pb;
+            float len = std::hypot(p1.x - p0.x, p1.y - p0.y), d = 4 * S;
+            for (float t = 9 * S; t < len - 9 * S; t += 2 * d) {
+                float t2 = std::min(t + d, len - 9 * S);
+                dl->AddLine(ImVec2(p0.x + (p1.x - p0.x) * t / len, p0.y + (p1.y - p0.y) * t / len), ImVec2(p0.x + (p1.x - p0.x) * t2 / len, p0.y + (p1.y - p0.y) * t2 / len), withA(lc, .5f), 1.f);
+            }
+        }
+        drawIcon(dl, ImVec2(pb.x + cw / 2, pb.y + ch / 2), 18 * S, I_PLUS, lc);
+        tip("Новая кисть или штамп, библиотека, наборы");
+    }
+    ImGui::PopStyleVar();
+    if (ImGui::BeginPopup("##newbrush")) {
+        windowShadow();
+        if (ImGui::MenuItem("Копия текущей")) { Brush c = app.brushes[app.cur]; c.name += " 2"; c.key.clear(); c.set = app.brushSet; app.brushes.push_back(c); selectBrush((int)app.brushes.size() - 1); saveSettings(); }
+        if (ImGui::MenuItem("Кисть из картинки…")) openFileDialog(5);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Форма отпечатка — из вашей картинки: тёмное = краска. Рисует текущим цветом.");
+        if (ImGui::MenuItem("Штамп из картинки…")) openFileDialog(6);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Картинка ставится как есть, в своих цветах. Один клик — один отпечаток.");
+        ImGui::Separator();
+        if (ImGui::MenuItem("Новый набор")) {
+            std::string nm = "Набор";
+            for (int k = 2; std::find(sets.begin(), sets.end(), nm) != sets.end(); ++k) nm = "Набор " + std::to_string(k);
+            Brush c = app.brushes[app.cur]; c.name += " 2"; c.key.clear(); c.set = nm;
+            app.brushes.push_back(c); app.brushSet = nm; selectBrush((int)app.brushes.size() - 1); saveSettings();
+            showToast("Набор «" + nm + "» создан. Переносите в него кисти правой кнопкой");
+        }
+        if (ImGui::MenuItem("Библиотека стандартных кистей…")) g_showLibrary = true;
+        if (ImGui::MenuItem("Загрузить набор из файла…")) openFileDialog(9);
+        if (ImGui::MenuItem("Импорт кистей Photoshop (.abr)…")) openFileDialog(11);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Кисти-отпечатки из Photoshop станут новым набором.\nМожно и просто перетащить .abr в окно.");
+        if (ImGui::MenuItem("Сохранить кисти в файл…")) exportBrushes();
+        ImGui::EndPopup();
+    }
+    if (g_renameBrush >= 0) { ImGui::OpenPopup("##rename"); }
+    if (ImGui::BeginPopup("##rename")) {
+        ImGui::TextDisabled("Название кисти");
+        ImGui::SetNextItemWidth(220 * S);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        bool ok = ImGui::InputText("##nm", g_brushName, sizeof g_brushName, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        if (ok && g_renameBrush < (int)app.brushes.size()) {
+            std::string nm = g_brushName;
+            for (auto& c : nm) if (c == '\t' || c == '\n' || c == '|') c = ' ';
+            if (!nm.empty()) app.brushes[g_renameBrush].name = nm;
+            saveSettings();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    if (!ImGui::IsPopupOpen("##rename")) g_renameBrush = -1;
+    grpEnd();
+}
+
+// Свойства выбранной кисти (или настройки заливки и выделения, когда выбраны они).
+static void liquifyOptions() {
+    grpBegin("liq");
+    static const Icon mi[4] = {I_LQPUSH, I_LQBLOAT, I_LQPINCH, I_LQTWIRL};
+    static const char* mt[4] = {"Сдвиг — тянуть рисунок за пером", "Раздуть — держите перо на месте", "Сжать — держите перо на месте", "Закрутить — держите на месте, Alt — в другую сторону"};
+    static const char* mn[4] = {"Сдвиг", "Раздуть", "Сжать", "Закрутить"};
+    caption("Режим");
+    if (segmentedEx("liqmode", nullptr, mi, mt, 4, &app.liqMode, ImGui::GetContentRegionAvail().x)) saveSettings();
+    {   // подпись выбранного режима — чтобы не гадать по значку
+        float fw = ImGui::GetContentRegionAvail().x, cw = fw / 4;
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        float fs = ImGui::GetFontSize() * .82f;
+        for (int i = 0; i < 4; ++i) {
+            ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, 0, mn[i]);
+            dl->AddText(ImGui::GetFont(), fs, ImVec2(a.x + i * cw + (cw - ts.x) / 2, a.y), i == app.liqMode ? P.ink : P.mut, mn[i]);
+        }
+        ImGui::Dummy(ImVec2(fw, fs + 2 * S));
+    }
+    hairline();
+    if (slider("Размер", &app.liqSize, 5, 2000, "%.0f px", app.liqSize, "Диаметр области, которую двигаем. Быстро: [ и ]", true)) saveSettings();
+    if (slider("Сила", &app.liqStrength, .05f, 1, "%.0f%%", app.liqStrength * 100, "Как сильно и быстро меняется рисунок")) saveSettings();
+    grpEnd();
+    hint(app.liqMode == 0 ? "Ведите пером — рисунок плывёт следом. Один мазок — один шаг отмены, Esc — отменить мазок."
+                          : "Прижмите перо и держите: эффект нарастает. Можно вести. Esc — отменить мазок.");
+}
+
+static void gradientOptions() {
+    grpBegin("grad");
+    static const char* modes[3] = {"Линейный", "Круговой", "Зеркальный"};
+    caption("Тип");
+    if (segmented("gmode", modes, 3, &app.gradMode, ImGui::GetContentRegionAvail().x)) saveSettings();
+    caption("Переход");
+    static const char* to[2] = {"Во второй цвет", "В прозрачный"};
+    int t = app.gradToClear ? 1 : 0;
+    if (segmented("gto", to, 2, &t, ImGui::GetContentRegionAvail().x)) { app.gradToClear = t == 1; saveSettings(); }
+    hairline();
+    slider("Непрозрачность", &app.gradOp, .01f, 1, "%.0f%%", app.gradOp * 100, "Насколько плотно ложится градиент");
+    grpEnd();
+    hint("Потяните по холсту от начала к концу. Цвета — основной и второй (X — поменять). Работает внутри выделения.");
+}
+
+// ── Настройки кисти по разделам: панель показывает главное, редактор кисти — всё ──
+static void bsMain(Brush& b) {
+    slider("Размер", &b.size, 1, 2000, b.size < 10 ? "%.1f px" : "%.0f px", b.size, "Диаметр кисти в пикселях холста.\nБыстро: [ и ] или зажать Ctrl+Shift и вести влево-вправо.", true);
+    slider("Непрозрачность", &b.op, .01f, 1, "%.0f%%", b.op * 100, "Насколько плотным получится весь мазок целиком.");
+    if (b.kind == K_SMUDGE) {
+        slider("Сила", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Насколько сильно палец сдвигает краску");
+        slider("Длина мазка", &b.persist, 0, .98f, "%.0f%%", b.persist * 100, "Как далеко тянется краска");
+    } else if (b.kind == K_PAINT) {
+        slider("Смешивание", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Сколько краски с холста кисть подхватывает и смешивает со своей.\n0% — чистый цвет кисти.");
+        slider("Длина смешивания", &b.persist, 0, .98f, "%.0f%%", b.persist * 100, "Как долго подхваченная краска остаётся в кисти");
+    } else if (b.kind == K_BLUR) {
+        slider("Сила размытия", &b.mix, 0, 1, "%.0f%%", b.mix * 100, "Радиус размытия относительно размера кисти");
+    }
+    slider("Плотность", &b.flow, .01f, 1, "%.0f%%", b.flow * 100, "Сколько краски даёт каждый отпечаток.\nМеньше — мазок мягкий и набирается, если водить по одному месту.");
+}
+static void bsEdge(Brush& b) {
+    if (!b.tip.empty()) return;
+    float soft = 1 - b.hard;
+    if (slider("Размытие края", &soft, 0, 1, "%.0f%%", soft * 100, "0% — чёткий край, как у ручки.\n100% — мягкий, растушёванный, как у аэрографа.")) b.hard = 1 - soft;
+}
+// Кривая нажима: как сила нажатия превращается в толщину и плотность. Тянуть мышью вверх — мягче.
+static void pressureCurve(Brush& b) {
+    float w = ImGui::GetContentRegionAvail().x, h = std::min(w * .55f, 150 * S);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("curve", ImVec2(w, h));
+    if (ImGui::IsItemActive()) {
+        float dy = ImGui::GetIO().MouseDelta.y;
+        b.pcurve = std::clamp(b.pcurve * std::pow(1.01f, dy), .25f, 4.f);
+    }
+    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    tip("Потяните вверх — мягче (легко получить толстую линию), вниз — жёстче.\nДвойной щелчок — прямая.");
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) b.pcurve = 1;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), P.fill, 8 * S);
+    for (int i = 1; i < 4; ++i) {
+        dl->AddLine(ImVec2(a.x + w * i / 4, a.y + 4 * S), ImVec2(a.x + w * i / 4, a.y + h - 4 * S), P.sep, 1);
+        dl->AddLine(ImVec2(a.x + 4 * S, a.y + h * i / 4), ImVec2(a.x + w - 4 * S, a.y + h * i / 4), P.sep, 1);
+    }
+    dl->AddLine(ImVec2(a.x + 6 * S, a.y + h - 6 * S), ImVec2(a.x + w - 6 * S, a.y + 6 * S), withA(P.mut, .4f), 1);
+    std::vector<ImVec2> pts;
+    for (int i = 0; i <= 48; ++i) {
+        float x = i / 48.f, y = std::pow(x, b.pcurve);
+        pts.push_back(ImVec2(a.x + 6 * S + x * (w - 12 * S), a.y + h - 6 * S - y * (h - 12 * S)));
+    }
+    dl->AddPolyline(pts.data(), (int)pts.size(), P.ac, 0, 2.5f * S);
+    if (app.penIn) {   // живая отметка: где сейчас нажим пера
+        float x = std::clamp(app.penP, 0.f, 1.f), y = std::pow(x, b.pcurve);
+        dl->AddCircleFilled(ImVec2(a.x + 6 * S + x * (w - 12 * S), a.y + h - 6 * S - y * (h - 12 * S)), 5 * S, P.ac, 16);
+        app.uiAnimating = true;
+    }
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * .8f, ImVec2(a.x + 8 * S, a.y + h - 6 * S - ImGui::GetFontSize()), P.mut, "слабо");
+    float tw = ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize() * .8f, 1e9f, 0, "сильно").x;
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * .8f, ImVec2(a.x + w - 8 * S - tw, a.y + h - 6 * S - ImGui::GetFontSize()), P.mut, "сильно");
+}
+static void bsPressure(Brush& b) {
+    toggle("Нажим — толщина", &b.ps, "Толщина линии зависит от силы нажима пера");
+    if (b.ps) slider("Толщина при слабом нажиме", &b.minSize, 0, 1, "%.0f%%", b.minSize * 100,
+                     "Насколько тонкой становится линия, если едва касаться.\n0% — сходит на нет (как G-перо), 100% — нажим не влияет.");
+    toggle("Нажим — плотность", &b.po, "Прозрачность линии зависит от силы нажима пера");
+    if (b.ps || b.po) {
+        caption("Кривая нажима этой кисти");
+        pressureCurve(b);
+        slider("Мягче — жёстче", &b.pcurve, .25f, 4, b.pcurve > .97f && b.pcurve < 1.03f ? "прямая" : "%.2f", b.pcurve,
+               "Меньше 1 — мягче: толстую линию легко получить.\nБольше 1 — жёстче: нужен сильный нажим. Общая чувствительность пера — в настройках.", true);
+    }
+}
+static void bsSpeed(Brush& b) {
+    float st = (float)b.stab;
+    if (slider("Сглаживание линии", &st, 0, 15, b.stab ? "%.0f" : "выкл", st, "Стабилизатор: линия догоняет перо с задержкой и выходит ровнее.")) b.stab = (int)std::lround(st);
+    slider("Толщина от скорости", &b.speedSize, -1, 1, b.speedSize > .01f ? "тоньше на %.0f%%" : b.speedSize < -.01f ? "толще на %.0f%%" : "нет", std::fabs(b.speedSize) * 80,
+           "Вправо — быстрый штрих тоньше, как у туши и пера.\nВлево — быстрый штрих толще, как у мягкой кисти.");
+}
+static void bsShape(Brush& b) {
+    TipTex tt = tipTexture(b.tip);
+    float s = 44 * S;
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, ImVec2(a.x + s, a.y + s), P.fill, 8 * S);
+    if (tt.mask) dl->AddImage((ImTextureID)(intptr_t)(b.keep ? tt.color : tt.mask), ImVec2(a.x + 3 * S, a.y + 3 * S), ImVec2(a.x + s - 3 * S, a.y + s - 3 * S),
+                              ImVec2(0, 0), ImVec2(1, 1), b.keep ? IM_COL32_WHITE : P.ink);
+    else dl->AddCircleFilled(ImVec2(a.x + s / 2, a.y + s / 2), s * .32f, P.ink);
+    ImGui::Dummy(ImVec2(s, s));
+    ImGui::SameLine();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (s - ImGui::GetFrameHeight() - 2 * S) / 2);
+    float w2 = b.tip.empty() ? ImGui::GetContentRegionAvail().x : (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+    if (pushButton(b.tip.empty() ? "Форма из картинки…" : "Другая картинка…", w2)) openFileDialog(4);
+    tip("Взять форму отпечатка из картинки: тёмное = краска");
+    if (!b.tip.empty()) {
+        ImGui::SameLine();
+        if (pushButton("Снова круг", ImGui::GetContentRegionAvail().x)) { b.tip.clear(); b.keep = false; }
+        toggle("Цвета картинки (штамп)", &b.keep, "Включено — отпечаток в цветах самой картинки.\nВыключено — картинка красится текущим цветом.");
+        toggle("Один отпечаток за клик", &b.single, "Ставит картинку один раз в месте нажатия, без линии");
+    }
+    bsEdge(b);
+    slider("Сплющенность", &b.ratio, .1f, 1, b.ratio > .99f ? "круг" : "%.0f%%", b.ratio * 100,
+           "Плоский наконечник, как у маркера или пера для каллиграфии.\nЛиния толще поперёк наклона и тоньше вдоль.");
+    slider("Поворот", &b.angle, -180, 180, "%.0f°", b.angle, "Постоянный наклон отпечатка");
+    toggle("Поворачивать по линии", &b.follow, "Отпечаток разворачивается по направлению движения пера");
+    slider("Случайный поворот", &b.jitter, 0, 1, "%.0f%%", b.jitter * 100, "Каждый отпечаток поворачивается случайно");
+    slider("Рассеивание", &b.scatter, 0, 2, "%.0f%%", b.scatter * 100, "Отпечатки разлетаются от линии в стороны");
+    slider("Шаг отпечатков", &b.sp, .02f, 2, "%.0f%%", b.sp * 100, "Расстояние между отпечатками: мало — сплошная линия, много — отдельные штампы");
+}
+static void bsGrain(Brush& b) {
+    slider("Зерно бумаги", &b.grain, 0, 1, b.grain > .005f ? "%.0f%%" : "нет", b.grain * 100,
+           "Текстура бумаги в мазке, как у карандаша или мела. Привязана к холсту — не «едет» за кистью.");
+    if (b.grain > .005f) slider("Размер зерна", &b.grainScale, .2f, 4, "%.1f×", b.grainScale, "Мельче — графит, крупнее — мел и пастель", true);
+    hint("Зерно видно, когда кисть касается бумаги слабо или плотность ниже 100%.");
+}
+static void bsType(Brush& b) {
+    const int show[6] = {K_NORMAL, K_PAINT, K_SMUDGE, K_BLUR, K_SELPEN, K_SELERASE};
+    const char* kinds[6] = {"Рисует цветом", "Краска смешивается с холстом", "Палец: размазывает", "Размывает", "Выделяет кистью", "Стирает выделение"};
+    int cur = b.kind == K_PAINT ? 1 : b.kind == K_SMUDGE || b.kind == K_MIX ? 2 : b.kind == K_BLUR ? 3 : b.kind == K_SELPEN ? 4 : b.kind == K_SELERASE ? 5 : 0;
+    caption("Что делает кисть");
+    ImGui::SetNextItemWidth(-1);
+    if (comboBegin("##kind", kinds[cur])) {
+        for (int i = 0; i < 6; ++i) if (ImGui::Selectable(kinds[i], cur == i)) { b.kind = show[i]; if (show[i] != K_NORMAL) b.erase = false; }
+        ImGui::EndCombo();
+    }
+    if (b.kind == K_SMUDGE || b.kind == K_PAINT || b.kind == K_MIX)
+        toggle("Смешивать как краски", &b.pigment, "Включено — как настоящие краски: синий + жёлтый = зелёный.\nВыключено — как свет на экране: синий + жёлтый = серый.");
+    if (b.kind == K_NORMAL) toggle("Работает как ластик", &b.erase, "Кисть стирает вместо рисования");
+    if (b.kind == K_SELPEN && toggle("Выделять внутри контура", &app.selFill, "Обвели замкнутый контур — выделится и всё внутри него.\nВыключено — только сама линия, как в SAI.")) saveSettings();
+}
+
+void brushSection() {
+    if (curTool() == "fill") { fillOptions(); return; }
+    if (curTool() == "gradient") { gradientOptions(); return; }
+    if (curTool() == "liquify") { liquifyOptions(); return; }
+    if (curTool() == "select") { selectOptions(); return; }
+    Brush& b = app.brushes[app.cur];
+    grpBegin("bp");
+    brushPreview(b);
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    bsMain(b);
+    bsEdge(b);
+    if (b.kind == K_SELPEN && toggle("Выделять внутри контура", &app.selFill, "Обвели замкнутый контур — выделится и всё внутри него.\nВыключено — только сама линия, как в SAI.")) saveSettings();
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    if (pushButton("Настроить кисть…", ImGui::GetContentRegionAvail().x, I_SETTINGS)) app.showStudio = true;
+    tip("Редактор кисти: форма, нажим, скорость, зерно, тип — и холст для проб");
+    grpEnd();
+}
+
+// ── Редактор кисти (как Brush Studio в Procreate): разделы слева, настройки в середине, холст для проб справа ──
+static Canvas* g_pad = nullptr;
+void brushStudio() {
+    static Brush backup;
+    static int backupIdx = -1, section = 0;
+    if (!app.showStudio) { backupIdx = -1; return; }
+    Brush& b = app.brushes[app.cur];
+    if (backupIdx != app.cur) { backup = b; backupIdx = app.cur; }
+    ImGui::SetNextWindowSize(ImVec2(940 * S, 600 * S), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    bool open = true;
+    bool vis = ImGui::Begin("##studio", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleVar();
+    if (vis) {
+        windowShadow();
+        ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        float sideW = 190 * S, padW = std::max(260 * S, ws.x * .4f);
+        // боковая колонка разделов
+        dl->AddRectFilled(wp, ImVec2(wp.x + sideW, wp.y + ws.y), P.pn, ImGui::GetStyle().WindowRounding, ImDrawFlags_RoundCornersLeft);
+        dl->AddLine(ImVec2(wp.x + sideW, wp.y), ImVec2(wp.x + sideW, wp.y + ws.y), P.sep, 1);
+        ImGui::SetCursorPos(ImVec2(16 * S, 16 * S));
+        ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * 1.15f);
+        ImGui::TextUnformatted("Редактор кисти");
+        ImGui::PopFont();
+        ImGui::SetCursorPosX(16 * S);
+        ImGui::TextDisabled("%s", b.name.c_str());
+        ImGui::Dummy(ImVec2(0, 6 * S));
+        static const char* secs[] = {"Основное", "Форма", "Нажим", "Скорость и линия", "Зерно бумаги", "Тип кисти"};
+        static const Icon sic[] = {I_BRUSH, I_ELLIPSE, I_PICKPEN, I_ROTATE, I_GRID, I_SETTINGS};
+        for (int i = 0; i < 6; ++i) {
+            ImGui::SetCursorPosX(8 * S);
+            ImVec2 a = ImGui::GetCursorScreenPos();
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("sec", ImVec2(sideW - 16 * S, 34 * S))) section = i;
+            float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.f : 0.f, 26), on = anim(ImGui::GetItemID() + 1, section == i ? 1.f : 0.f, 22);
+            ImGui::PopID();
+            if (on > 0) dl->AddRectFilled(a, ImVec2(a.x + sideW - 16 * S, a.y + 34 * S), withA(P.ac, .15f * on), 8 * S);
+            else if (hv > 0) dl->AddRectFilled(a, ImVec2(a.x + sideW - 16 * S, a.y + 34 * S), withA(P.hv, hv), 8 * S);
+            ImU32 c = lerpCol(P.ink, P.ac, on);
+            drawIcon(dl, ImVec2(a.x + 18 * S, a.y + 17 * S), 16 * S, sic[i], c);
+            dl->AddText(ImVec2(a.x + 34 * S, a.y + (34 * S - ImGui::GetFontSize()) / 2), c, secs[i]);
+        }
+        // кнопки внизу колонки
+        ImGui::SetCursorPos(ImVec2(12 * S, ws.y - 2 * (ImGui::GetFrameHeight() + 2 * S) - 22 * S));
+        if (pushButton("Вернуть как было", sideW - 24 * S)) b = backup;
+        tip("Отменить все изменения, сделанные в этом окне");
+        ImGui::SetCursorPosX(12 * S);
+        if (pushButton("Готово", sideW - 24 * S, I_NONE, true)) open = false;
+        // середина: настройки раздела
+        ImGui::SetCursorPos(ImVec2(sideW + 1, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * S, 16 * S));
+        ImGui::BeginChild("settings", ImVec2(ws.x - sideW - padW - 1, ws.y), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar();
+        ImGui::PushFont(g_bold, 0);
+        ImGui::TextUnformatted(secs[section]);
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * S, 6 * S));
+        grpBegin("sect");
+        switch (section) {
+        case 0: bsMain(b); bsEdge(b); break;
+        case 1: bsShape(b); break;
+        case 2: bsPressure(b); break;
+        case 3: bsSpeed(b); break;
+        case 4: bsGrain(b); break;
+        default: bsType(b); break;
+        }
+        grpEnd();
+        ImGui::PopStyleVar();
+        ImGui::EndChild();
+        // справа: холст для проб
+        ImGui::SetCursorPos(ImVec2(ws.x - padW, 0));
+        ImGui::BeginChild("padside", ImVec2(padW, ws.y), 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImVec2 cp = ImGui::GetCursorScreenPos();
+        float m = 14 * S;
+        ImVec2 pa(std::floor(cp.x + m), std::floor(cp.y + 46 * S)), pb(std::floor(cp.x + padW - m), std::floor(cp.y + ws.y - m));
+        ImGui::SetCursorScreenPos(ImVec2(cp.x + m, cp.y + 12 * S));
+        ImGui::TextDisabled("Холст для проб");
+        ImGui::SameLine(padW - m - 90 * S);
+        static bool clearPad = true, padUsed = false;
+        if (pushButton("Очистить", 90 * S - m)) clearPad = true;
+        int PW = std::max(32, (int)(pb.x - pa.x)), PH = std::max(32, (int)(pb.y - pa.y));
+        static int lastW = 0, lastH = 0;
+        if (!g_pad) { g_pad = new Canvas(); if (!g_pad->init()) { delete g_pad; g_pad = nullptr; } }
+        if (g_pad && (clearPad || PW != lastW || PH != lastH)) { g_pad->newDoc(PW, PH, true); lastW = PW; lastH = PH; clearPad = false; padUsed = false; }
+        ImGui::SetCursorScreenPos(pa);
+        ImGui::InvisibleButton("pad", ImVec2((float)PW, (float)PH));
+        if (g_pad) {
+            ImVec2 mp = ImGui::GetIO().MousePos;
+            float pr = app.penIn ? std::pow(std::clamp(app.penP, 0.f, 1.f), app.curve) : 1.f;
+            Pt q{mp.x - pa.x, mp.y - pa.y, std::max(.02f, pr)};
+            if (ImGui::IsItemActivated()) {
+                padUsed = true;
+                Brush br = b;
+                g_pad->beginStroke(br, q, app.color, tipTexture(br.tip));
+            } else if (ImGui::IsItemActive()) g_pad->moveStroke(q);
+            else if (ImGui::IsItemDeactivated()) g_pad->endStroke();
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+            g_pad->update();
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            dl = ImGui::GetWindowDrawList();
+            dl->AddImageRounded((ImTextureID)(intptr_t)g_pad->compTex(), pa, ImVec2(pa.x + PW, pa.y + PH), ImVec2(0, 1), ImVec2(1, 0), IM_COL32_WHITE, 10 * S);
+            dl->AddRect(pa, ImVec2(pa.x + PW, pa.y + PH), P.sep, 10 * S);
+            if (!padUsed) {
+                const char* t = "Попробуйте кисть здесь — изменения\nв настройках видны сразу";
+                ImVec2 ts = ImGui::CalcTextSize(t);
+                dl->AddText(ImVec2(pa.x + (PW - ts.x) / 2, pa.y + (PH - ts.y) / 2), IM_COL32(150, 150, 158, 255), t);
+            }
+            if (ImGui::IsItemHovered()) {   // круг размера кисти
+                float r = std::max(1.5f, b.size * .5f);
+                dl->AddCircle(mp, r + 1, IM_COL32(255, 255, 255, 200), 48, 1.f);
+                dl->AddCircle(mp, r, IM_COL32(0, 0, 0, 160), 48, 1.f);
+            }
+            if (ImGui::IsItemActive() || ImGui::IsItemHovered()) app.uiAnimating = true;
+        }
+        ImGui::EndChild();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape) && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) open = false;
+    }
+    ImGui::End();
+    if (!open) { app.showStudio = false; saveSettings(); }
+}

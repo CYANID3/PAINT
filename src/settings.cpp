@@ -15,7 +15,7 @@ std::vector<Brush> defaultBrushes() {
     };
     const char* B = "Основные";
     { Brush& b = mk(B, "Ручка", 5, 1, 1, .95f, .05f, 5, true, false); b.minSize = .45f; b.key = "1"; }                  // ровная линия, лёгкий нажим
-    { Brush& b = mk(B, "Кисть", 30, 1, .35f, .55f, .05f, 2, true, true); b.minSize = .3f; b.grain = .3f; b.grainScale = 1; b.key = "2"; }   // мягкая, набирается нажимом, лёгкое зерно бумаги
+    { Brush& b = mk(B, "Кисть", 30, 1, .35f, .55f, .05f, 2, true, true); b.minSize = .3f; b.grain = .2f; b.grainScale = 1; b.key = "2"; }   // мягкая, набирается нажимом, лёгкое зерно бумаги
     { Brush& b = mk(B, "Маркер", 24, .6f, 1, .9f, .04f, 3, false, false); b.ratio = .28f; b.angle = 40; b.key = "3"; }     // скошенный наконечник, полупрозрачный
     mk(B, "Аэрограф", 140, .5f, .05f, 0, .06f, 0, false, true).key = "4";
     { Brush& b = mk(B, "Ластик", 40, 1, 1, .8f, .06f, 0, true, false); b.erase = true; }
@@ -26,8 +26,8 @@ std::vector<Brush> defaultBrushes() {
     const char* L = "Линии";
     { Brush& b = mk(L, "Карандаш", 5, 1, .8f, .75f, .05f, 2, true, true); b.minSize = .5f; b.grain = .75f; b.grainScale = .45f; }   // графит: мелкое зерно бумаги
     { Brush& b = mk(L, "Бинарное перо", 3, 1, 1, 1, .04f, 3, true, false); b.minSize = .3f; }
-    { Brush& b = mk(L, "G-перо", 12, 1, 1, .95f, .04f, 5, true, false); b.minSize = 0; }                 // от волоска до жирной линии
-    { Brush& b = mk(L, "Тушь", 16, 1, .95f, .85f, .05f, 7, true, true); b.minSize = .2f; b.ratio = .6f; b.angle = 30; }
+    { Brush& b = mk(L, "G-перо", 12, 1, 1, .95f, .04f, 5, true, false); b.minSize = 0; b.pcurve = 1.4f; b.speedSize = .35f; }                 // от волоска до жирной линии
+    { Brush& b = mk(L, "Тушь", 16, 1, .95f, .85f, .05f, 7, true, true); b.minSize = .2f; b.ratio = .6f; b.angle = 30; b.speedSize = .45f; }
     { Brush& b = mk(L, "Каллиграфия", 26, 1, 1, .95f, .03f, 6, true, false); b.minSize = .6f; b.ratio = .18f; b.angle = 35; }
     { Brush& b = mk(L, "Ластик-перо", 8, 1, 1, .9f, .04f, 3, true, false); b.erase = true; }
     const char* A = "Художественные";
@@ -65,9 +65,9 @@ std::vector<LibBrush> libraryBrushes() {
 
 std::string brushLine(const Brush& b) {
     char buf[700];
-    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d\t%s\t%g\t%g\t%g\t%g", b.name.c_str(), b.size, b.op,
+    std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d\t%s\t%g\t%g\t%g\t%g\t%g\t%g", b.name.c_str(), b.size, b.op,
                   b.flow, b.hard, b.sp, b.stab, b.ps, b.po, b.erase, b.tip.c_str(), b.angle, b.jitter, b.scatter, b.follow, b.keep, b.single,
-                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str(), b.minSize, b.ratio, b.grain, b.grainScale);
+                  b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str(), b.minSize, b.ratio, b.grain, b.grainScale, b.pcurve, b.speedSize);
     return buf;
 }
 
@@ -93,6 +93,7 @@ bool parseBrushLine(const std::string& v, Brush& b) {
     if (p.size() > 21) b.pigment = p[21] == "1";
     if (p.size() > 22) b.set = p[22];
     if (p.size() > 24) { b.minSize = std::clamp((float)std::atof(p[23].c_str()), 0.f, 1.f); b.ratio = std::clamp((float)std::atof(p[24].c_str()), .1f, 1.f); }
+    if (p.size() > 28) { b.pcurve = std::clamp((float)std::atof(p[27].c_str()), .2f, 5.f); b.speedSize = std::clamp((float)std::atof(p[28].c_str()), -1.f, 1.f); }
     if (p.size() > 26) { b.grain = std::clamp((float)std::atof(p[25].c_str()), 0.f, 1.f); b.grainScale = std::clamp((float)std::atof(p[26].c_str()), .1f, 8.f); }
     if (b.set.empty()) b.set = "Основные";
     if (b.size < 1) b.size = 1;
@@ -174,7 +175,7 @@ void loadSettings() {
         } else if (k == "curve") f(app.curve);
         else if (k == "fillTol") { f(app.fillTol); app.fillTol = std::clamp(app.fillTol, 0.f, 1.f); }
         else if (k == "fillOp") { f(app.fillOp); app.fillOp = std::clamp(app.fillOp, .01f, 1.f); }
-        else if (k == "fillAll") app.fillAll = v == "1";
+        else if (k == "fillAll") app.fillSrc = std::clamp(std::atoi(v.c_str()), 0, 2);
         else if (k == "fillGrow") app.fillGrow = std::clamp(std::atoi(v.c_str()), 0, 4);
         else if (k == "palette") {
             app.palette.clear();
@@ -207,6 +208,7 @@ void loadSettings() {
         else if (k == "gradToClear") app.gradToClear = v == "1";
         else if (k == "selFill") app.selFill = v == "1";
         else if (k == "selHatch") app.selHatch = v == "1";
+        else if (k == "selEdge") app.selEdge = std::clamp((float)std::atof(v.c_str()), 1.f, 300.f);
         else if (k == "liqMode") app.liqMode = std::clamp(std::atoi(v.c_str()), 0, 3);
         else if (k == "liqSize") app.liqSize = std::clamp((float)std::atof(v.c_str()), 5.f, 2000.f);
         else if (k == "liqStrength") app.liqStrength = std::clamp((float)std::atof(v.c_str()), .05f, 1.f);
@@ -275,6 +277,11 @@ void loadSettings() {
             for (auto& d : def) if (d.key == x.key && d.name != x.name) x.key.clear();
         }
     }
+    if (brushVer < 12) {   // тушь и G-перо: тоньше на быстром штрихе, как настоящие
+        auto def = defaultBrushes();
+        for (auto& x : app.brushes) for (auto& d : def)
+            if (x.name == d.name && (d.name == "G-перо" || d.name == "Тушь")) { x.speedSize = d.speedSize; x.pcurve = d.pcurve; }
+    }
     if (brushVer < 11) {   // кисти на зерне бумаги вместо отпечатков-картинок: ровнее и без полос
         auto def = defaultBrushes();
         static const char* upd[] = {"Кисть", "Карандаш", "Мел", "Жёсткая кисть"};
@@ -322,7 +329,8 @@ void saveSettingsNow() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=11\n";
+    o += "brushVer=12\n";
+    o += "selEdge=" + std::to_string(app.selEdge) + "\n";
     o += "liqMode=" + std::to_string(app.liqMode) + "\nliqSize=" + std::to_string(app.liqSize) + "\nliqStrength=" + std::to_string(app.liqStrength) + "\n";
     std::snprintf(buf, sizeof buf, "panelW=%g\nradialScale=%g\nwheelScale=%g\nwheelRecent=%d\nradialLabels=%d\n", app.panelW, app.radialScale, app.wheelScale,
                   app.wheelRecent, app.radialLabels);
@@ -336,7 +344,7 @@ void saveSettingsNow() {
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,
                   app.autosaveMin, app.timelapse, app.perspSnap);
     o += buf;
-    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\n", app.fillTol, app.fillOp, app.fillAll, app.fillGrow);
+    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\n", app.fillTol, app.fillOp, app.fillSrc, app.fillGrow);
     o += buf;
     std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;

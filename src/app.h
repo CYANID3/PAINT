@@ -74,7 +74,7 @@ struct App {
     std::vector<std::array<float, 3>> palette;   // свои цвета пользователя
     float curve = 1.f;
     float fillTol = .12f, fillOp = 1.f;
-    bool fillAll = true;
+    int fillSrc = 1;   // границы заливки: 0 — этот слой, 1 — весь рисунок, 2 — слои-образцы
     int fillGrow = 1;
     bool dark = false, vsync = true, zen = false, showPanel = true;
     int newW = 2400, newH = 1600;
@@ -90,6 +90,11 @@ struct App {
     float hx = 0, hy = 0;
     bool hover = false;
     float penP = 1.f;
+    float penTiltX = 0, penTiltY = 0;   // наклон пера, градусы (если планшет сообщает)
+    bool penTiltSeen = false, penEraserSeen = false;
+    std::string penLastBtn;             // для проверки пера: последнее событие кнопки
+    double penLastBtnT = 0;
+    std::vector<float> penTrace;        // для проверки пера: нажим за последние секунды
     bool penIn = false;
     float panX = 0, panY = 0;
 
@@ -127,7 +132,7 @@ struct App {
     float snapX = 0, snapY = 0, snapDx = 0, snapDy = 0;
 
     // окна
-    bool showCanvasSize = false, showImageSize = false, showAdjust = false, showRef = false, showBlur = false;
+    bool showCanvasSize = false, showImageSize = false, showAdjust = false, showRef = false, showBlur = false, showStudio = false;
     GLuint refTex = 0;
     int refW = 0, refH = 0;
     std::vector<uint8_t> refPx;   // для пипетки в референсе
@@ -168,6 +173,7 @@ struct App {
     int gradMode = 0;                             // 0 линейный, 1 круговой, 2 зеркальный
     bool gradToClear = false;                     // к прозрачному вместо второго цвета
     bool selFill = true;
+    float selEdge = 8;                            // на сколько пикселей расширять, сужать, растушёвывать выделение
     bool selHatch = true;                         // штриховка вне выделения                          // кисть выделения: замкнутый контур выделяет и внутри
     float gradOp = 1;
     float gradA[2] = {0, 0}, gradB[2] = {0, 0};

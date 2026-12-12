@@ -1,0 +1,61 @@
+// Общее для частей интерфейса (ui.cpp, ui_brush.cpp, ui_settings.cpp): палитра, масштаб, значки и простые элементы.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+#include "app.h"
+#include "imgui.h"
+#include "imgui_internal.h"
+
+static const float PI = 3.14159265f;
+#define COLRGB(r, g, b) IM_COL32(r, g, b, 255)
+
+// Палитра в духе macOS: серая «подложка» панелей, белые карточки, заливка контролов, тонкие линии.
+struct Pal { ImU32 pn, ws, ink, mut, ln, edge, hv, ac, card, fill, sep; };
+extern Pal P;
+extern float S;            // масштаб интерфейса
+extern ImFont* g_bold;     // полужирный шрифт
+
+enum Icon { I_BRUSH, I_ERASER, I_PICK, I_HAND, I_UNDO, I_REDO, I_FILE, I_KEYS, I_PLUS, I_COPY, I_MERGE, I_UP, I_DOWN, I_TRASH,
+            I_EYE, I_EYEOFF, I_SUN, I_RADIAL, I_PALETTE, I_EXPORT, I_SWAP, I_FIT, I_FLIP, I_ROTATE, I_ZOOMIN, I_ZOOMOUT, I_ZOOM,
+            I_LAYERS, I_SAVE, I_FOLDER, I_IMAGE, I_SIZE, I_OPACITY, I_NEW, I_SETTINGS, I_BUCKET, I_SELECT, I_ELLIPSE, I_LASSO, I_WAND,
+            I_MOVE, I_SYM, I_GRID, I_PERSP, I_CROP, I_ADJUST, I_LOCK, I_ALPHA, I_CLIP, I_VIEW, I_SMUDGE, I_CUT, I_PASTE, I_FOLDERPLUS, I_OUT,
+            I_VIDEO, I_BLUR, I_STAR, I_PICKPEN, I_GRADIENT, I_SELBRUSH, I_CHEVRON, I_CHEVRIGHT, I_MORE, I_FLIPV, I_CANVAS, I_MAP, I_ROTL, I_GRAY, I_MIRROR, I_LIQUIFY, I_LQPUSH, I_LQBLOAT, I_LQPINCH, I_LQTWIRL, I_REFLAYER, I_MASK, I_NONE };
+
+// ── элементы (ui.cpp) ──
+float anim(ImGuiID id, float target, float speed = 20.f);
+float animItem(const char* key, float target, float speed = 20.f);
+void caption(const char* t);
+bool comboBegin(const char* id, const char* preview);
+void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col);
+void grpBegin(const char* id, float padY = 10);
+void grpEnd();
+void hairline();
+void hint(const char* t);
+Icon itemIcon(const std::string& id);
+bool pushButton(const char* label, float w, Icon ic = I_NONE, bool primary = false);
+bool segmented(const char* id, const char* const* opts, int n, int* v, float w);
+bool segmentedEx(const char* id, const char* const* opts, const Icon* icons, const char* const* tips, int n, int* v, float w);
+bool slider(const char* label, float* v, float lo, float hi, const char* valfmt, float shown, const char* help, bool log = false);
+void tip(const char* t);
+bool toggle(const char* label, bool* v, const char* help = nullptr);
+bool track(float* v, float lo, float hi, float full, bool log, const char* help);
+void windowShadow();
+ImVec4 V(ImU32 c);
+ImU32 withA(ImU32 c, float a);
+ImU32 cardBg();
+ImU32 lerpCol(ImU32 a, ImU32 b, float t);
+void softShadow(ImVec2 a, ImVec2 b, float r, ImDrawList* dl = nullptr);
+
+// ── части интерфейса ──
+Icon brushKindIcon(const Brush& b);   // ui_brush.cpp
+void brushesSection();
+void brushSection();
+void brushStudio();
+void settingsWindow();                 // ui_settings.cpp
+extern bool g_showLibrary;            // ui_brush.cpp

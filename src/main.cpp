@@ -68,6 +68,9 @@ static const std::vector<Action> ACTS = {
     {"persp", "Перспективная сетка", "P", false, false, "Перспектива"},
     {"gray", "Просмотр в оттенках серого", "Y", false, false, "Ч/б"},
     {"selHatch", "Штриховка вне выделения", "", false, false, "Штриховка"},
+    {"selGrow", "Расширить выделение", "", false, false, "Расширить"},
+    {"selShrink", "Сузить выделение", "", false, false, "Сузить"},
+    {"selFeather", "Растушевать выделение", "", false, false, "Растушевать"},
     {"reference", "Референс в панели", "Shift+R", false, false, "Референс"},
     {"minimap", "Миникарта", "", false, false, "Миникарта"},
     {"canvasSize", "Размер холста", "Ctrl+Alt+C", false, false, "Холст"},
@@ -756,9 +759,10 @@ static bool saveTo(const std::string& p) {
     return true;
 }
 
-static void processDialogs() {
+static bool processDialogs() {
     std::vector<DlgResult> q;
     { std::lock_guard<std::mutex> lk(dlgMx); q.swap(dlgQueue); }
+    if (q.empty()) return false;
     for (auto& r : q) {
         std::string p = r.path;
         if (p.empty()) { if (r.kind == 2) app.afterSave.clear(); continue; }
@@ -791,6 +795,7 @@ static void processDialogs() {
         case 6: loadTipFromImage(p, 2); break;
         }
     }
+    return true;
 }
 
 void saveProject(bool as) {
@@ -1253,6 +1258,15 @@ void runAction(const std::string& id) {
     else if (id == "symmetry") { if (cv.symY && !cv.symX) cv.symY = false; else cv.symX = !cv.symX; showToast(cv.symX ? "Симметрия включена: ось можно перетащить за кружок" : "Симметрия выключена"); }
     else if (id == "grid") app.grid = !app.grid;
     else if (id == "persp") { app.persp = app.persp ? 0 : 2; if (app.persp) { perspReset(); showToast("Перспектива: перетаскивайте точки схода. Прямые — по линиям (зажмите Z)"); } }
+    else if (id == "selGrow" || id == "selShrink" || id == "selFeather") {
+        if (!cv.hasSel()) showToast("Сначала выделите область");
+        else {
+            if (id == "selGrow") cv.selGrow(app.selEdge);
+            else if (id == "selShrink") cv.selGrow(-app.selEdge);
+            else cv.selFeather(app.selEdge);
+            showToast(std::string(id == "selGrow" ? "Расширено" : id == "selShrink" ? "Сужено" : "Растушёвано") + " на " + std::to_string((int)app.selEdge) + " px");
+        }
+    }
     else if (id == "selHatch") { app.selHatch = !app.selHatch; saveSettings(); }
     else if (id == "gray") { app.gray = !app.gray; showToast(app.gray ? "Оттенки серого — проверка тона" : "Цветной просмотр"); }
     else if (id == "blurLayer") { std::string why; if (cv.canPaint(&why) && cv.filterBegin()) app.showBlur = true; else showToast(why); }
@@ -1830,7 +1844,7 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         float px, py; screenToDoc(x, y, px, py);
         std::string why;
         if (!app.cv.canPaint(&why)) { showToast(why); return; }
-        long n = app.cv.fill(px, py, app.color, app.fillTol, app.fillAll, app.fillGrow, app.fillOp);
+        long n = app.cv.fill(px, py, app.color, app.fillTol, app.fillSrc, app.fillGrow, app.fillOp);
         if (n > 0) addRecent(); else showToast("Щёлкните внутри холста");
         return;
     }
@@ -2109,11 +2123,13 @@ int main(int argc, char** argv) {
     const char* selftest = getenv("MOLBERT_SELFTEST");   // путь к PNG-снимку: проверка без участия человека
     int frame = 0;
     double lastSave = now();
+    bool idleDrawn = false;
     while (!app.wantQuit) {
         SDL_Event e;
         bool idle = busy <= 0 && app.mode == M_NONE && !app.uiAnimating && now() > app.toastUntil && now() > app.hudUntil;
         app.uiAnimating = false;   // интерфейс снова выставит, если анимация продолжается
         bool got = idle ? SDL_WaitEventTimeout(&e, 500) : SDL_PollEvent(&e);
+        bool hadEvent = got;
         while (got) {
             busy = 3;
             ImGui_ImplSDL3_ProcessEvent(&e);
@@ -2148,12 +2164,18 @@ int main(int argc, char** argv) {
             case SDL_EVENT_PEN_PROXIMITY_IN: app.penIn = true; break;
             case SDL_EVENT_PEN_PROXIMITY_OUT: app.penIn = false; app.hover = false; break;
             case SDL_EVENT_PEN_AXIS:
-                if (e.paxis.axis == SDL_PEN_AXIS_PRESSURE) app.penP = e.paxis.value;
+                if (e.paxis.axis == SDL_PEN_AXIS_PRESSURE) {
+                    app.penP = e.paxis.value;
+                    if (app.showSettings) { app.penTrace.push_back(app.penP); if (app.penTrace.size() > 300) app.penTrace.erase(app.penTrace.begin()); }
+                }
+                else if (e.paxis.axis == SDL_PEN_AXIS_XTILT) { app.penTiltX = e.paxis.value; app.penTiltSeen = true; }
+                else if (e.paxis.axis == SDL_PEN_AXIS_YTILT) { app.penTiltY = e.paxis.value; app.penTiltSeen = true; }
                 break;
             case SDL_EVENT_PEN_MOTION:
                 pointerMove(e.pmotion.x, e.pmotion.y, curveP(app.penP));
                 break;
             case SDL_EVENT_PEN_DOWN: {
+                if (e.ptouch.eraser) app.penEraserSeen = true;
                 if (overUI()) break;
                 Btn b = (e.ptouch.pen_state & SDL_PEN_INPUT_BUTTON_1) ? BP1 : (e.ptouch.pen_state & SDL_PEN_INPUT_BUTTON_2) ? BP2 : BL;
                 pointerDown(e.ptouch.x, e.ptouch.y, b, curveP(app.penP), e.ptouch.eraser);
@@ -2161,6 +2183,8 @@ int main(int argc, char** argv) {
             }
             case SDL_EVENT_PEN_UP: pointerUp(); break;
             case SDL_EVENT_PEN_BUTTON_DOWN:   // кнопка на пере без касания: нажатие, двойное, удержание
+                app.penLastBtn = e.pbutton.button == 1 ? "Нижняя кнопка пера — нажата" : e.pbutton.button == 2 ? "Верхняя кнопка пера — нажата" : "Кнопка пера " + std::to_string(e.pbutton.button) + " — нажата";
+                app.penLastBtnT = now();
                 if (app.mode == M_RADIAL && app.radial.sticky) { closeRadial(true); syncHold(); break; }
                 if (app.mode == M_NONE && !overUI() && (e.pbutton.button == 1 || e.pbutton.button == 2)) {
                     Btn b = e.pbutton.button == 1 ? BP1 : BP2;
@@ -2184,10 +2208,10 @@ int main(int argc, char** argv) {
             }
             got = SDL_PollEvent(&e);
         }
-        processDialogs();
+        if (processDialogs()) hadEvent = true;
         {
             std::lock_guard<std::mutex> lk(g_toastMx);
-            if (!g_pendingToast.empty()) { showToast(g_pendingToast); g_pendingToast.clear(); }
+            if (!g_pendingToast.empty()) { showToast(g_pendingToast); g_pendingToast.clear(); hadEvent = true; }
         }
         if (app.wantQuit) break;
         if (zen != app.zen) {   // только холст: полный экран без заголовка и панелей
@@ -2202,6 +2226,16 @@ int main(int argc, char** argv) {
             setupStyle(scale * app.uiScale); app.titleH = app.zen ? 0 : 36 * scale * app.uiScale;
         }
 
+        // В покое (ничего не произошло, ничего не анимируется) кадр не рисуем — только фоновые дела.
+        // Исключения: курсор в поле ввода мигает, фоновое сохранение показывает ход.
+        bool quiet = idle && !hadEvent && !selftest && !ImGui::GetIO().WantTextInput && g_workers == 0;
+        if (quiet && idleDrawn) {   // один кадр после затишья рисуем (убрать подсказки), дальше — нет
+            autosaveTick(); timelapseTick();
+            if (now() - lastSave > 30) { saveSettings(); lastSave = now(); }
+            flushSettings();
+            continue;
+        }
+        idleDrawn = quiet;
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
@@ -2378,6 +2412,47 @@ int main(int argc, char** argv) {
                     fitView();
                 }
                 if (ui == "adjust") { app.cv.selectLayer(1); runAction("adjust"); app.cv.adj.hue = .35f; app.cv.adj.sat = .4f; app.cv.markAll(); }
+                if (ui == "studio") { app.showStudio = true; }
+                if (ui == "liq") {   // пластика на видеокарте: закрутить полосы
+                    app.cv.selectLayer(1);
+                    Brush pen; pen.size = 14; pen.hard = 1; pen.sp = .05f; pen.ps = false; pen.stab = 0;
+                    float ink[3] = {0, 0, 0};
+                    for (int y = 200; y < 1500; y += 60) { app.cv.beginStroke(pen, {100.f, (float)y, 1}, ink, TipTex{}); app.cv.moveStroke({2300.f, (float)y, 1}); app.cv.endStroke(); }
+                    app.cv.liqBegin();
+                    for (int i = 0; i < 10; ++i) app.cv.liqDab(1200, 800, 400, 3, .3f, 0, 0);
+                    for (int i = 0; i < 10; ++i) app.cv.liqDab(500, 500, 250, 1, .05f, 0, 0);
+                    app.cv.liqDab(1900, 1100, 250, 0, 1, 150, 0);
+                    app.cv.liqEnd();
+                }
+                if (ui == "mask") {   // красный слой, маска со скрытой полосой посередине
+                    app.cv.selectLayer(1);
+                    float red[3] = {.9f, .2f, .2f};
+                    app.cv.fill(100, 100, red, .1f, 0, 0, 1);
+                    app.cv.addMask();
+                    Brush pen; pen.size = 300; pen.hard = 1; pen.sp = .05f; pen.ps = false; pen.stab = 0;
+                    float ink[3] = {0, 0, 0};
+                    app.cv.beginStroke(pen, {0, 800, 1}, ink, TipTex{});
+                    app.cv.moveStroke({2400, 800, 1});
+                    app.cv.endStroke();
+                    app.cv.update();
+                    SDL_Log("mask: hist=%d", (int)app.cv.hist.size());
+                }
+                if (ui == "refFill") {   // контур на слое-образце, заливка на новом слое — должна остановиться на контуре
+                    app.cv.selectLayer(1);
+                    Brush pen; pen.size = 12; pen.hard = 1; pen.sp = .05f; pen.ps = false; pen.stab = 0;
+                    float ink[3] = {0, 0, 0};
+                    std::vector<Pt> ring;
+                    for (int i = 0; i <= 100; ++i) { float t = i * 6.2831853f / 100; ring.push_back({1200 + 400 * std::cos(t), 800 + 400 * std::sin(t), 1}); }
+                    app.cv.beginStroke(pen, ring[0], ink, TipTex{});
+                    for (auto& q : ring) app.cv.moveStroke(q);
+                    app.cv.endStroke();
+                    app.cv.active().ref = true;
+                    app.cv.addLayer();
+                    float red[3] = {.9f, .2f, .2f};
+                    long n = app.cv.fill(1200, 800, red, .2f, 2, 2, 1);
+                    SDL_Log("refFill: filled=%ld (ожидается ~%ld)", n, (long)(3.14159f * 394 * 394));
+                }
+                if (ui == "studio2") { app.cur = 1; app.showStudio = true; }
                 if (ui == "adjustApply") { app.cv.selectLayer(1); app.cv.adj.hue = .35f; app.cv.adjPreview = true; app.cv.applyAdjust(); }
                 if (ui == "ref") { refLoad("/tmp/star.png"); app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true; }
                 if (ui == "library") runAction("library");

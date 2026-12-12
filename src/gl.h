@@ -39,6 +39,12 @@ typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr;
 #define GL_FUNC_ADD 0x8006
 #define GL_RGBA8 0x8058
 #define GL_CLAMP_TO_EDGE 0x812F
+#ifndef GL_RG16F
+#define GL_RG16F 0x822F
+#endif
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
 #ifndef GL_R8
 #define GL_R8 0x8229
 #endif

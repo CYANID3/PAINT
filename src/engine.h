@@ -33,6 +33,9 @@ struct Layer {
     bool lockA = false;    // закрепить прозрачность: краска ложится только на уже нарисованное
     bool clip = false;     // обтравочная маска: виден только там, где есть слой ниже
     bool locked = false;   // слой закрыт от изменений
+    bool ref = false;      // слой-образец: заливка на других слоях берёт границы с него (как в Clip Studio)
+    Tex mask;              // маска слоя: альфа маски = насколько скрыто (0 — видно всё); пусто — маски нет
+    bool maskEdit = false; // кисть рисует по маске: кисть скрывает, ластик возвращает
     bool folder = false, open = true;
     int depth = 0;         // уровень вложенности в папки
 };
@@ -60,6 +63,8 @@ struct Brush {
     bool pigment = true; // смешивать как настоящие краски (синий + жёлтый = зелёный)
     float minSize = 0;   // размер при самом слабом нажиме, доля (0 — до точки, 1 — нажим не влияет)
     float ratio = 1;     // сплющенность отпечатка: 1 — круг, 0.2 — плоское перо (стамеска)
+    float pcurve = 1;    // своя кривая нажима: <1 — мягче (легко нажать сильно), >1 — жёстче
+    float speedSize = 0; // скорость: >0 — быстрый штрих тоньше (тушь), <0 — толще
     float grain = 0;     // зерно бумаги в мазке: 0 — гладко, 1 — сильно
     float grainScale = 1;
 };
@@ -91,6 +96,7 @@ struct UndoE {
     int id = 0;
     Rect r;
     std::vector<uint8_t> b, a;
+    bool mask = false;   // PX: правка маски слоя, а не самого слоя
     LayerP L;
     int i = 0, from = 0, to = 0;
     std::vector<UndoE> items;
@@ -104,7 +110,7 @@ struct UndoE {
 // Снимок проекта для записи в файл (в том числе в фоне — без обращений к GPU).
 struct ProjectSnap {
     int w = 0, h = 0, ai = 0;
-    struct L { std::string name; bool vis; float op; int blend; uint8_t flags, depth; std::vector<uint8_t> px; };
+    struct L { std::string name; bool vis; float op; int blend; uint8_t flags, depth; std::vector<uint8_t> px, mask; };
     std::vector<L> layers;
     std::vector<std::vector<uint8_t>> tl;
 };
@@ -129,6 +135,9 @@ struct Canvas {
     bool selFillInside = true;
     bool selHatch = true;          // штриховать холст вне выделения     // кисть выделения: замкнутый контур выделяет и всё внутри
     void selFillHoles(const Rect& r);
+    bool hasRefLayer() const;
+    void selGrow(float r);      // r > 0 — расширить, r < 0 — сузить (в пикселях, с гладким краем)
+    void selFeather(float r);   // растушевать край
     void endStroke();
     void cancelStroke();
     bool symX = false, symY = false;   // симметрия: зеркало по вертикальной / горизонтальной оси
@@ -136,7 +145,10 @@ struct Canvas {
 
     // слои
     Layer& active() { return *layers[ai]; }
-    bool canPaint(std::string* why = nullptr);   // можно ли рисовать на активном слое
+    bool canPaint(std::string* why = nullptr, bool maskOk = false);   // можно ли рисовать на активном слое (maskOk — кисть по маске)
+    bool addMask();                 // маска для активного слоя
+    void removeMask(bool apply);    // убрать маску; apply — сначала «впечатать» её в слой
+    bool bakeMasks();               // впечатать все маски (перед изменением размера холста)
     LayerP makeLayer(const std::string& name, bool white = false);
     void addLayer(LayerP L = nullptr);
     void addFolder();            // папка с активным слоем внутри
@@ -191,10 +203,15 @@ struct Canvas {
     // Пластика: поле смещений поверх снимка слоя на время мазка; рисунок пересэмплируется из снимка — без мыла.
     bool liqBegin();
     void liqDab(float cx, float cy, float r, int mode, float k, float dx, float dy);   // 0 сдвиг, 1 раздуть, 2 сжать, 3 закрутить (k<0 — в другую сторону)
-    void liqFlush();   // накопленное за кадр — на текстуру слоя
+    void liqFlush();
+    float dabSize(float pr) const;   // размер отпечатка с учётом нажима, кривой и скорости
+    float speedN = 0;                // скорость пера, 0..1 (сглаженная)
+    uint64_t lastMoveMs = 0;
+    float speedOverride = -1;        // превью: постоянная «средняя» скорость   // накопленное за кадр — на текстуру слоя
     void liqEnd();
     void liqCancel();
-    bool liquifying() const { return !liqD.empty(); }
+    bool liquifying() const { return liqSrc.tex != 0; }
+    void liqFree();
 
     // коррекция
     AdjP adj;
@@ -211,7 +228,7 @@ struct Canvas {
     GLuint compTex() const { return comp.tex; }
     void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray);
     bool pick(float x, float y, float rgb[3]);
-    long fill(float x, float y, const float rgb[3], float tol, bool all, int grow, float opacity);
+    long fill(float x, float y, const float rgb[3], float tol, int all, int grow, float opacity);
     GLuint thumb(const Layer& L) const { return L.thumb.tex; }
     GLuint navTex(int& nw, int& nh) const { nw = nav.w; nh = nav.h; return nav.tex; }
     std::vector<uint8_t> smallRGBA(int maxSide, int& ow, int& oh);   // уменьшенный рисунок на белом (для таймлапса)
@@ -266,9 +283,8 @@ private:
     std::vector<float> patch;
     int patchN = 0;
     std::vector<uint8_t> fltBefore;   // слой до фильтра
-    std::vector<float> liqD;          // пластика: смещение (dx, dy) для каждого пикселя
-    std::vector<uint8_t> liqOut;      // пластика: текущий результат
-    FRect liqDirty;
+    Tex liqSrc, liqDA, liqDB;          // пластика: снимок слоя и поле смещений (два буфера)
+    GLuint progLiqD = 0, progLiqR = 0;
     std::vector<uint8_t> selOrig;     // выделение до мазка кистью выделения
     uint64_t selSyncT = 0;
     void selDab(float x, float y, float s, float a);
@@ -293,7 +309,7 @@ private:
     void freeAll();
     void reallocBuffers();
     void setSel(std::vector<uint8_t>&& m, int mode, bool makeTexture = true);
-    bool flood(int sx, int sy, float tol, bool all, std::vector<uint8_t>& mask, Rect& bb);
+    bool flood(int sx, int sy, float tol, int src, std::vector<uint8_t>& mask, Rect& bb);
     UndoE orderSnapshot();
     void orderCommit(UndoE&& e);
 };
