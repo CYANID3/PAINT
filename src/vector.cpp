@@ -86,6 +86,26 @@ void blendCov(uint8_t* px, const uint8_t* cov, size_t n, const VStroke& s) {
 }
 }   // namespace
 
+int Canvas::symPoints(float x, float y, float* xs, float* ys) const {
+    xs[0] = x; ys[0] = y;
+    int n = 1;
+    if (symRad >= 2) {
+        int N = std::min(symRad, 12);
+        float dx = x - symCx, dy = y - symCy;
+        n = 0;
+        for (int k = 0; k < N; ++k) {
+            float t = k * 6.2831853f / N, c = std::cos(t), sn = std::sin(t);
+            xs[n] = symCx + dx * c - dy * sn; ys[n] = symCy + dx * sn + dy * c; ++n;
+            if (symKaleido) { xs[n] = symCx - dx * c - dy * sn; ys[n] = symCy - dx * sn + dy * c; ++n; }
+        }
+        return n;
+    }
+    if (symX) { xs[n] = 2 * symCx - x; ys[n] = y; ++n; }
+    if (symY) { xs[n] = x; ys[n] = 2 * symCy - y; ++n; }
+    if (symX && symY) { xs[n] = 2 * symCx - x; ys[n] = 2 * symCy - y; ++n; }
+    return n;
+}
+
 FRect Canvas::vecBox(const VStroke& s) const {
     FRect f;
     for (auto& p : s.pts) f.add(p.x - p.r - 2, p.y - p.r - 2, p.x + p.r + 2, p.y + p.r + 2);
@@ -162,7 +182,9 @@ void Canvas::vecBegin(const Brush& b, Pt p, const float col[3]) {
     if (b.erase) {   // ластик: стирает линии целиком или до пересечения
         verase = true;
         vorig = L.vs;
-        vecEraseAt(p.x, p.y, dabSize(p.p) * .5f, vbox);
+        float xs[24], ys[24];
+        int n = symPoints(p.x, p.y, xs, ys);
+        for (int i = 0; i < n; ++i) vecEraseAt(xs[i], ys[i], dabSize(p.p) * .5f, vbox);
         return;
     }
     vdraw = true;
@@ -172,6 +194,7 @@ void Canvas::vecBegin(const Brush& b, Pt p, const float col[3]) {
     vcur.hard = std::clamp(b.hard, 0.f, 1.f);
     vbase = read(L.t, Rect{0, 0, w, h});
     vcov.assign(size_t(w) * h, 0);
+    vcopies.clear();
     vecAdd(p);
 }
 
@@ -197,17 +220,27 @@ void Canvas::vecAdd(Pt p) {
         float r = dabSize(p.p) * .5f;
         float d = std::hypot(p.x - last.x, p.y - last.y);
         int n = std::max(1, (int)std::ceil(d / std::max(1.f, r * .33f)));
-        for (int i = 1; i <= n; ++i) vecEraseAt(lerp(last.x, p.x, i / (float)n), lerp(last.y, p.y, i / (float)n), r, vbox);
+        for (int i = 1; i <= n; ++i) {
+            float xs[24], ys[24];
+            int m = symPoints(lerp(last.x, p.x, i / (float)n), lerp(last.y, p.y, i / (float)n), xs, ys);
+            for (int k = 0; k < m; ++k) vecEraseAt(xs[k], ys[k], r, vbox);
+        }
         last = p;
         return;
     }
-    VPt q{p.x, p.y, dabSize(p.p) * .5f};
-    if (!vcur.pts.empty()) {
-        const VPt& b = vcur.pts.back();
-        if (std::hypot(q.x - b.x, q.y - b.y) < .5f) return;
-        vecPaintSeg(b, q);
-    } else vecPaintSeg(q, q);
-    vcur.pts.push_back(q);
+    float rad = dabSize(p.p) * .5f, xs[24], ys[24];
+    int n = symPoints(p.x, p.y, xs, ys);
+    if (vcopies.size() != (size_t)n) { vcopies.assign(n, vcur); for (auto& c : vcopies) c.pts.clear(); }   // симметрию включили — линии заново
+    if (!vcopies[0].pts.empty()) {
+        const VPt& b = vcopies[0].pts.back();
+        if (std::hypot(p.x - b.x, p.y - b.y) < .5f) return;
+    }
+    for (int k = 0; k < n; ++k) {
+        VPt q{xs[k], ys[k], rad};
+        auto& c = vcopies[k].pts;
+        vecPaintSeg(c.empty() ? q : c.back(), q);
+        c.push_back(q);
+    }
     last = p;
 }
 
@@ -217,7 +250,9 @@ void Canvas::vecPath(const std::vector<Pt>& pts) {   // прямая и фигу
         active().vs = vorig;
         if (vbox.set) vecRedraw(active(), clampR(vbox));
         last = pts[0];
-        vecEraseAt(pts[0].x, pts[0].y, dabSize(pts[0].p) * .5f, vbox);
+        float xs[24], ys[24];
+        int m = symPoints(pts[0].x, pts[0].y, xs, ys);
+        for (int k = 0; k < m; ++k) vecEraseAt(xs[k], ys[k], dabSize(pts[0].p) * .5f, vbox);
         for (size_t i = 1; i < pts.size(); ++i) vecAdd(pts[i]);
         return;
     }
@@ -232,7 +267,7 @@ void Canvas::vecPath(const std::vector<Pt>& pts) {   // прямая и фигу
         dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
     }
     vbox = FRect{};
-    vcur.pts.clear();
+    vcopies.clear();
     for (auto& p : pts) vecAdd(p);
 }
 
@@ -247,23 +282,25 @@ void Canvas::vecEnd(bool cancel) {
         return;
     }
     vdraw = false;
-    if (cancel || vcur.pts.empty()) {
+    if (cancel || vcopies.empty() || vcopies[0].pts.empty()) {
         if (vbox.set) { Rect r = clampR(vbox); write(L.t, r, [&] { std::vector<uint8_t> px(size_t(r.w()) * r.h() * 4); for (int y = r.y0; y < r.y1; ++y) std::memcpy(&px[size_t(y - r.y0) * r.w() * 4], &vbase[(size_t(y) * w + r.x0) * 4], size_t(r.w()) * 4); return px; }()); dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1); }
     } else {
-        if (vcur.pts.size() > 2) {
-            std::vector<char> keep(vcur.pts.size(), 0);
-            keep.front() = keep.back() = 1;
-            simplify(vcur.pts, 0, vcur.pts.size() - 1, .3f, keep);
-            std::vector<VPt> o;
-            for (size_t i = 0; i < keep.size(); ++i) if (keep[i]) o.push_back(vcur.pts[i]);
-            vcur.pts.swap(o);
-        }
         std::vector<VStroke> before = L.vs;
-        L.vs.push_back(std::move(vcur));
+        for (auto& c : vcopies) {
+            if (c.pts.size() > 2) {
+                std::vector<char> keep(c.pts.size(), 0);
+                keep.front() = keep.back() = 1;
+                simplify(c.pts, 0, c.pts.size() - 1, .3f, keep);
+                std::vector<VPt> o;
+                for (size_t i = 0; i < keep.size(); ++i) if (keep[i]) o.push_back(c.pts[i]);
+                c.pts.swap(o);
+            }
+            L.vs.push_back(std::move(c));
+        }
         vecRedraw(L, clampR(vbox));   // ровно так, как линия будет выглядеть потом
         vecCommit(L, std::move(before), vbox, sb.name.empty() ? "Линия" : sb.name.c_str());
     }
-    vcur = VStroke{};
+    vcur = VStroke{}; vcopies.clear();
     vbase.clear(); vbase.shrink_to_fit(); vcov.clear(); vcov.shrink_to_fit();
 }
 

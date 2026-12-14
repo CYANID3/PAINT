@@ -348,7 +348,9 @@ private:
 
     // мазок на векторном слое
     bool vdraw = false, verase = false;
-    VStroke vcur;
+    VStroke vcur;                 // свойства линии; точки — в vcopies (первая — сама линия, остальные — симметрия)
+    std::vector<VStroke> vcopies;
+    int symPoints(float x, float y, float* xs, float* ys) const;   // точка и её отражения при симметрии
     std::vector<VStroke> vorig;
     std::vector<uint8_t> vbase, vcov;
     FRect vbox;

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstring>
 #include <set>
+#include <map>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -108,7 +109,8 @@ void resolveDataDir() {
     const char* base = SDL_GetBasePath();
     app.exeDir = base ? slash(base) : "";
     const char* forced = getenv("MOLBERT_DATA");   // для проверки: свой корень данных
-    app.legacyDir = getenv("MOLBERT_LEGACY") ? getenv("MOLBERT_LEGACY") : legacyPath();
+    const char* legacyEnv = getenv("MOLBERT_LEGACY");
+    app.legacyDir = legacyEnv ? legacyEnv : legacyPath();
     if (forced) { setRoot(forced); migrateLegacy(app.legacyDir); return; }
     bool portable = !app.exeDir.empty() && (exists(app.exeDir + "settings.ini") || isDir(app.exeDir + "Brushes"));
     if (portable) { setRoot(app.exeDir); return; }
@@ -281,6 +283,7 @@ static std::string safeName(const std::string& n) {
     return o.empty() ? "Палитра" : o;
 }
 static std::set<std::string> g_palFiles;   // файлы, которые мы сами пишем (лишние после удаления палитры — убираем)
+static std::map<std::string, std::vector<std::array<float, 3>>> g_palSaved;   // что уже лежит в файле — пишем только изменённые
 
 void savePalettesToFolder() {
     if (app.palDir.empty()) return;
@@ -289,23 +292,33 @@ void savePalettesToFolder() {
         std::string f = safeName(pl.name) + ".gpl";
         if (now.count(f)) continue;
         now.insert(f);
-        savePaletteGpl(app.palDir + f, pl);
+        auto it = g_palSaved.find(f);
+        if (it != g_palSaved.end() && it->second == pl.colors) continue;
+        if (savePaletteGpl(app.palDir + f, pl)) g_palSaved[f] = pl.colors;
     }
-    for (auto& f : g_palFiles) if (!now.count(f)) SDL_RemovePath((app.palDir + f).c_str());   // палитру удалили или переименовали
+    for (auto& f : g_palFiles) if (!now.count(f)) { SDL_RemovePath((app.palDir + f).c_str()); g_palSaved.erase(f); }   // палитру удалили или переименовали
     g_palFiles = now;
 }
 
 void loadPalettesFromFolder() {
     if (app.palDir.empty()) return;
     std::vector<Palette> got;
-    for (auto& f : listDir(app.palDir)) {
-        if (!endsWith(f, ".gpl") && !endsWith(f, ".ase")) continue;
-        Palette p; std::string err;
-        if (loadPaletteFile(app.palDir + f, p, err)) { got.push_back(p); if (endsWith(f, ".gpl")) g_palFiles.insert(f); }
-        else if (endsWith(f, ".gpl") && err == "В палитре нет цветов") {   // пустая палитра — тоже палитра
-            p = Palette{}; p.name = f.substr(0, f.size() - 4); got.push_back(p); g_palFiles.insert(f);
+    auto files = listDir(app.palDir);
+    auto have = [&](const std::string& n) { return std::any_of(got.begin(), got.end(), [&](const Palette& q) { return q.name == n; }); };
+    for (int pass = 0; pass < 2; ++pass)   // сначала .gpl (их пишем мы), потом .ase — та же палитра дважды не появится
+        for (auto& f : files) {
+            if (!endsWith(f, pass == 0 ? ".gpl" : ".ase")) continue;
+            Palette p; std::string err;
+            if (loadPaletteFile(app.palDir + f, p, err)) {
+                if (have(p.name)) continue;
+                got.push_back(p);
+                if (pass == 0) { g_palFiles.insert(f); if (safeName(p.name) + ".gpl" == f) g_palSaved[f] = p.colors; }
+            } else if (pass == 0 && err == "В палитре нет цветов") {   // пустая палитра — тоже палитра
+                p = Palette{}; p.name = f.substr(0, f.size() - 4);
+                if (have(p.name)) continue;
+                got.push_back(p); g_palFiles.insert(f);
+            }
         }
-    }
     if (got.empty()) return;   // папка пуста — остаются палитры из settings.ini (старый формат), их запишем файлами
     std::sort(got.begin(), got.end(), [](const Palette& a, const Palette& b) { return a.name == "Мои цвета" ? b.name != "Мои цвета" : (b.name == "Мои цвета" ? false : a.name < b.name); });
     app.pals = got;

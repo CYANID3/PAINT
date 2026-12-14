@@ -1472,7 +1472,9 @@ static void refSection();
 static Icon histIcon(const std::string& l) {
     static const std::pair<const char*, Icon> m[] = {{"Заливка", I_BUCKET}, {"Градиент", I_GRADIENT}, {"Пластика", I_LIQUIFY}, {"Вставка картинки", I_IMAGE},
         {"Трансформация", I_MOVE}, {"Искажение", I_WARP}, {"Коррекция цвета", I_ADJUST}, {"Размытие слоя", I_BLUR}, {"Резкость", I_SHARPEN}, {"Шум", I_NOISE},
-        {"Новый слой", I_PLUS}, {"Дубль", I_COPY}, {"Удалить слой", I_TRASH}, {"Порядок слоёв", I_LAYERS}, {"Размер холста", I_CANVAS}, {"Открыто", I_FILE}};
+        {"Новый слой", I_PLUS}, {"Дубль", I_COPY}, {"Удалить слой", I_TRASH}, {"Порядок слоёв", I_LAYERS}, {"Размер холста", I_CANVAS}, {"Открыто", I_FILE},
+        {"Векторный слой", I_VLAYER}, {"Растеризовать", I_IMAGE}, {"Линия", I_VLAYER}, {"Ластик (линии)", I_ERASER}, {"Сдвиг линий", I_VECTOR},
+        {"Толщина линий", I_VECTOR}, {"Цвет линий", I_PALETTE}, {"Удалить линии", I_TRASH}, {"Отразить слой", I_FLIP}, {"Очистить слой", I_TRASH}};
     for (auto& e : m) if (l == e.first) return e.second;
     for (auto& b : app.brushes) if (b.name == l) return brushKindIcon(b);
     return I_LAYERS;
@@ -2387,7 +2389,7 @@ static void drawGuides() {
             dl->AddLine(ImVec2(v0.x - dx / l * 9000, v0.y - dy / l * 9000), ImVec2(v1.x + dx / l * 9000, v1.y + dy / l * 9000), IM_COL32(30, 160, 90, 170), 1.5f);
         } else { ImVec2 h1 = scr(-W * 3, app.vp[0][1]), h2 = scr(W * 4, app.vp[0][1]); dl->AddLine(h1, h2, IM_COL32(30, 160, 90, 170), 1.5f); }
         dl->PopClipRect();
-        for (int i = 0; i < app.persp; ++i) {
+        for (int i = 0; i < std::min(app.persp, 2); ++i) {
             ImVec2 v = scr(app.vp[i][0], app.vp[i][1]);
             bool hot = app.vpDrag == i || (app.mode == M_NONE && vpHit(app.hx, app.hy) == i);
             dl->AddCircleFilled(v, (hot ? 9.f : 7.f) * S, IM_COL32_WHITE, 20);

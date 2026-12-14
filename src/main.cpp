@@ -3291,6 +3291,9 @@ int main(int argc, char** argv) {
                     stroke(900, 300, 900, 1000);
                     stroke(1500, 300, 1500, 1000);
                     size_t n0 = cv.active().vs.size(), pts0 = cv.active().vs[0].pts.size();
+                    cv.symX = true; stroke(300, 1300, 800, 1400); cv.symX = false;
+                    size_t nSym = cv.active().vs.size() - n0;
+                    cv.undo();
                     Brush e = b; e.erase = true; e.size = 20;
                     cv.beginStroke(e, {1200, 560, 1}, app.color, TipTex{}); cv.moveStroke({1200, 640, 1}); cv.endStroke();
                     size_t n1 = cv.active().vs.size();
@@ -3308,8 +3311,8 @@ int main(int argc, char** argv) {
                     cv.redo(); cv.redo(); cv.redo();
                     bool loaded = cv.loadProject("/tmp/vec_test.molbert");
                     int vecL = -1; for (int i = 0; i < (int)cv.layers.size(); ++i) if (cv.layers[i]->vec) vecL = i;
-                    SDL_Log("vector: n0=%zu pts0=%zu afterErase=%zu leftEnd=%.1f midA=%d keepA=%d r=%.2f undoOk=%d loaded=%d vecLayer=%d strokes=%zu",
-                            n0, pts0, n1, l0x1, midA, keepA, r2, undoOk, loaded, vecL, vecL >= 0 ? cv.layers[vecL]->vs.size() : 0);
+                    SDL_Log("vector: sym=%zu n0=%zu pts0=%zu afterErase=%zu leftEnd=%.1f midA=%d keepA=%d r=%.2f undoOk=%d loaded=%d vecLayer=%d strokes=%zu",
+                            nSym, n0, pts0, n1, l0x1, midA, keepA, r2, undoOk, loaded, vecL, vecL >= 0 ? cv.layers[vecL]->vs.size() : 0);
                     if (vecL >= 0) { cv.selectLayer(vecL); app.tool = "vecEdit"; app.vecSel = {0, 2}; app.vecSelLayer = cv.active().id; }
                     if (getenv("MOLBERT_MENU")) app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = true;
                 }

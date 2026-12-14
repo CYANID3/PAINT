@@ -90,7 +90,11 @@ struct ZipEntry { std::string name; uint32_t off = 0, csize = 0, usize = 0; uint
 bool zipList(const std::vector<uint8_t>& z, std::vector<ZipEntry>& out) {
     if (z.size() < 22) return false;
     size_t e = std::string::npos;
-    for (size_t i = z.size() - 22 + 1; i-- > 0 && z.size() - i < 70000;) if (le32(&z[i]) == 0x06054b50) { e = i; break; }
+    size_t lowest = z.size() > 22 + 65535 ? z.size() - 22 - 65535 : 0;   // конец архива с комментарием до 64 КБ
+    for (size_t i = z.size() - 22;; --i) {
+        if (le32(&z[i]) == 0x06054b50) { e = i; break; }
+        if (i == lowest) break;
+    }
     if (e == std::string::npos) return false;
     uint16_t count = le16(&z[e + 10]);
     uint32_t cd = le32(&z[e + 16]);
@@ -236,10 +240,17 @@ int importBrushFolder(const std::string& dir, std::string& err) {
     for (int i = 0; g && i < n; ++i) if (isImage(g[i])) files.push_back(g[i]);
     SDL_free(g);
     std::sort(files.begin(), files.end());
+    if (files.size() > 200) { err = "В папке слишком много картинок для набора кистей"; return 0; }
     for (auto& f : files) {
         size_t sz = 0;
         void* d = SDL_LoadFile((dir + "/" + f).c_str(), &sz);
         if (!d) continue;
+        int iw = 0, ih = 0, ic = 0;
+        if (stbi_info_from_memory((uint8_t*)d, (int)sz, &iw, &ih, &ic) && std::max(iw, ih) > 2048) {   // фотографии, а не формы кистей
+            SDL_free(d);
+            err = "Похоже, это папка с картинками, а не с кистями";
+            return 0;
+        }
         Tip t;
         if (fromImage((uint8_t*)d, sz, t, false)) { t.name = stemOf(f); tips.push_back(std::move(t)); }
         SDL_free(d);
