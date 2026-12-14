@@ -1,5 +1,6 @@
 // Интерфейс: тихий, плоский, ничего лишнего. Всё, что парит над холстом, имеет рамку.
 #include <algorithm>
+#include <functional>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -892,18 +893,32 @@ static void toolbarItem(const std::string& id, float sz) {
     std::string t = curTool();
     bool er = app.brushes[app.cur].erase;
     const char* c = id.c_str();
-    if (id == "draw") { if (iconButton(c, I_BRUSH, t == "draw" && !er, withKey("Кисть", "brush"), sz)) runAction("brush"); }
-    else if (id == "erase") { if (iconButton(c, I_ERASER, t == "draw" && er, withKey("Ластик", "eraser") + "\nили зажать " + comboHuman(app.binds["holdErase"]), sz)) runAction("eraser"); }
+    // инструмент с окошком: первый щелчок — выбрать, повторный — открыть окошко настроек рядом с кнопкой
+    auto withPop = [&](const char* tool, bool active, Icon ic, const std::string& tipText, const std::function<void()>& pick) {
+        ImVec2 bp = ImGui::GetCursorScreenPos();
+        if (iconButton(c, ic, active, tipText + "\nЕщё раз щёлкните — настройки", sz)) {
+            if (active) ImGui::OpenPopup("##tp"); else pick();
+        }
+        if (app.testPop == std::string("tp:") + tool) { ImGui::OpenPopup("##tp"); app.testPop.clear(); }
+        tbMenuPos(bp, sz);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(300 * S, 0), ImVec2(300 * S, app.winH * .9f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * S, 14 * S));
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 16 * S);
+        if (ImGui::BeginPopup("##tp")) { windowShadow(); toolPopover(tool); ImGui::EndPopup(); }
+        ImGui::PopStyleVar(2);
+    };
+    if (id == "draw") withPop("draw", t == "draw" && !er, I_BRUSH, withKey("Кисть", "brush"), [] { runAction("brush"); });
+    else if (id == "erase") withPop("erase", t == "draw" && er, I_ERASER, withKey("Ластик", "eraser") + "\nили зажать " + comboHuman(app.binds["holdErase"]), [] { runAction("eraser"); });
     else if (id == "pick") { if (iconButton(c, I_PICK, t == "pick", withKey("Пипетка", "pick") + "\nили зажать Alt", sz)) runAction("pick"); }
-    else if (id == "fill") { if (iconButton(c, I_BUCKET, t == "fill", withKey("Заливка", "fill"), sz)) runAction("fill"); }
-    else if (id == "vecEdit") { if (iconButton(c, I_VECTOR, t == "vecEdit", withKey("Правка линий на векторном слое: двигать, толщина, цвет", "vecEdit"), sz)) runAction("vecEdit"); }
-    else if (id == "grad") { if (iconButton(c, I_GRADIENT, t == "gradient", withKey("Градиент: потяните от начала к концу", "gradient"), sz)) runAction("gradient"); }
-    else if (id == "liq") { if (iconButton(c, I_LIQUIFY, t == "liquify", withKey("Пластика: тянуть, раздувать, сжимать, закручивать рисунок", "liquify"), sz)) runAction("liquify"); }
+    else if (id == "fill") withPop("fill", t == "fill", I_BUCKET, withKey("Заливка", "fill"), [] { runAction("fill"); });
+    else if (id == "vecEdit") withPop("vecEdit", t == "vecEdit", I_VECTOR, withKey("Правка линий на векторном слое: двигать, толщина, цвет", "vecEdit"), [] { runAction("vecEdit"); });
+    else if (id == "grad") withPop("grad", t == "gradient", I_GRADIENT, withKey("Градиент: потяните от начала к концу", "gradient"), [] { runAction("gradient"); });
+    else if (id == "liq") withPop("liq", t == "liquify", I_LIQUIFY, withKey("Пластика: тянуть, раздувать, сжимать, закручивать рисунок", "liquify"), [] { runAction("liquify"); });
     else if (id == "hand") { if (iconButton(c, I_HAND, t == "hand", withKey("Рука — двигать холст", "hand") + "\nили зажать пробел", sz)) runAction("hand"); }
     else if (id == "select") {
         Icon si = app.selMode == 1 ? I_ELLIPSE : app.selMode == 2 ? I_LASSO : app.selMode == 3 ? I_WAND : I_SELECT;
-        if (iconButton(c, si, t == "select", withKey("Выделение", "select") + "\nЛассо — " + comboHuman(app.binds["lasso"]) + ", палочка — " + comboHuman(app.binds["wand"]) +
-                                                 "\nShift — добавить, Alt — вычесть", sz)) app.tool = "select";
+        withPop("select", t == "select", si, withKey("Выделение", "select") + "\nЛассо — " + comboHuman(app.binds["lasso"]) + ", палочка — " + comboHuman(app.binds["wand"]) +
+                                               "\nShift — добавить, Alt — вычесть", [] { app.tool = "select"; });
     }
     else if (id == "undo") { if (iconButton(c, I_UNDO, false, withKey("Отменить", "undo"), sz)) runAction("undo"); }
     else if (id == "redo") { if (iconButton(c, I_REDO, false, withKey("Вернуть", "redo"), sz)) runAction("redo"); }
@@ -1784,7 +1799,8 @@ static void historySection() {
 
 struct Sec { const char* id; const char* title; void (*fn)(); };
 static const std::vector<Sec>& panelSecs() {
-    static const std::vector<Sec> v = {{"color", "Цвет", colorSection}, {"mixer", "Смеситель", mixerSection}, {"brushes", "Кисти", brushesSection}, {"brush", "Свойства кисти", brushSection},
+    static const std::vector<Sec> v = {{"color", "Цвет", colorSection}, {"mixer", "Смеситель", mixerSection}, {"brushes", "Кисти", brushesSection},   // свойства инструмента — в окошке у его кнопки (повторный щелчок)
+                                       
                                        {"layers", "Слои", layerSection}, {"ref", "Референс", refSection}, {"history", "История", historySection}};
     return v;
 }

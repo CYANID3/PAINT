@@ -2,7 +2,7 @@ name: Сборка
 
 on:
   push:
-    branches: [main]
+    branches: [main, soft]
   pull_request:
   workflow_dispatch:
 

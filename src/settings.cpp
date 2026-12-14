@@ -73,7 +73,7 @@ std::string brushLine(const Brush& b) {
                   b.flow, b.hard, b.sp, b.stab, b.ps, b.po, b.erase, b.tip.c_str(), b.angle, b.jitter, b.scatter, b.follow, b.keep, b.single,
                   b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str(), b.minSize, b.ratio, b.grain, b.grainScale, b.pcurve, b.speedSize, b.pixel, b.pxRound);
     char ext[96];
-    std::snprintf(ext, sizeof ext, "\t%d\t%d\t%g\t%g\t%g", b.spray, b.sprCount, b.sprSize, b.sprHue, b.sprVal);
+    std::snprintf(ext, sizeof ext, "\t%d\t%d\t%g\t%g\t%g\t%g", b.spray, b.sprCount, b.sprSize, b.sprHue, b.sprVal, b.sizeBase);
     return std::string(buf) + ext;
 }
 
@@ -93,6 +93,7 @@ static std::string brushIni(const Brush& b) {
     i("pressureSize", b.ps); i("pressureOpacity", b.po); f("minSize", b.minSize); f("pressureCurve", b.pcurve); f("speedSize", b.speedSize);
     i("eraser", b.erase); i("kind", b.kind); f("mix", b.mix); f("persist", b.persist); i("pigment", b.pigment);
     f("angle", b.angle); f("jitter", b.jitter); f("scatter", b.scatter);
+    if (b.sizeBase > 0) f("sizeBase", b.sizeBase);
     i("spray", b.spray); i("sprayCount", b.sprCount); f("spraySize", b.sprSize); f("sprayHue", b.sprHue); f("sprayValue", b.sprVal); i("followDirection", b.follow); i("keepColors", b.keep); i("singleStamp", b.single);
     f("ratio", b.ratio); f("grain", b.grain); f("grainScale", b.grainScale); i("pixel", b.pixel); i("pixelRound", b.pxRound);
     return o;
@@ -121,6 +122,7 @@ static std::vector<Brush> parseBrushesIni(const std::string& text) {
         else if (k == "eraser") b->erase = n; else if (k == "kind") b->kind = std::clamp(n, 0, K_COUNT - 1); else if (k == "mix") b->mix = std::clamp(x, 0.f, 1.f);
         else if (k == "persist") b->persist = std::clamp(x, 0.f, 1.f); else if (k == "pigment") b->pigment = n;
         else if (k == "spray") { b->spray = n; sprayKnown.back() = 1; }
+        else if (k == "sizeBase") b->sizeBase = std::max(0.f, x);
         else if (k == "sprayCount") b->sprCount = std::clamp(n, 1, 8); else if (k == "spraySize") b->sprSize = std::clamp(x, 0.f, 1.f);
         else if (k == "sprayHue") b->sprHue = std::clamp(x, 0.f, 1.f); else if (k == "sprayValue") b->sprVal = std::clamp(x, 0.f, 1.f);
         else if (k == "angle") b->angle = x; else if (k == "jitter") b->jitter = x; else if (k == "scatter") b->scatter = x;
@@ -186,7 +188,8 @@ bool parseBrushLine(const std::string& v, Brush& b) {
         b.spray = p[31] == "1"; b.sprCount = std::clamp(std::atoi(p[32].c_str()), 1, 8);
         b.sprSize = std::clamp((float)std::atof(p[33].c_str()), 0.f, 1.f); b.sprHue = std::clamp((float)std::atof(p[34].c_str()), 0.f, 1.f);
         b.sprVal = std::clamp((float)std::atof(p[35].c_str()), 0.f, 1.f);
-    } else b.spray = b.jitter > 0 || b.scatter > 0;   // старый файл: разброс был, если были поворот или рассеивание
+    } else b.spray = b.jitter > 0 || b.scatter > 0;
+    if (p.size() > 36) b.sizeBase = std::max(0.f, (float)std::atof(p[36].c_str()));   // старый файл: разброс был, если были поворот или рассеивание
     if (b.set.empty()) b.set = "Основные";
     if (b.size < 1) b.size = 1;
     if (b.sp < .01f) b.sp = .01f;
@@ -239,7 +242,7 @@ void loadSettings() {
     app.brushes = defaultBrushes();
     app.radialItems = defaultRadial();
     app.panelOrder = {"color", "mixer", "brushes", "brush", "layers", "ref", "history"};
-    app.panelCollapsed = {{"ref", true}};
+    app.panelCollapsed = {{"ref", true}, {"mixer", true}, {"history", true}};   // сразу открыты цвет, кисти и слои
     g_explicitBinds.clear();
     app.recent = {{.11f, .11f, .13f}, {1, 1, 1}, {1, .35f, .21f}, {.18f, .44f, .93f}, {.95f, .76f, .31f}, {.23f, .62f, .36f}};
     app.pals.clear(); app.palIdx = 0; app.gmUser.clear(); app.layouts.clear(); app.panelFloat.clear();
@@ -276,6 +279,7 @@ void loadSettings() {
         else if (k == "fillAll") app.fillSrc = std::clamp(std::atoi(v.c_str()), 0, 1);
         else if (k == "fillGrow") app.fillGrow = std::clamp(std::atoi(v.c_str()), 0, 4);
         else if (k == "fillGap") app.fillGap = std::clamp(std::atoi(v.c_str()), 0, 20);
+        else if (k == "selSoft") app.selSoft = v == "1";
         else if (k == "vecEraseWhole") app.cv.vecEraseWhole = v == "1";
         else if (k == "palette" || k == "palset") {   // palette= — старый формат (одна палитра), palset=имя|цвета
             Palette pl;
@@ -515,7 +519,7 @@ void saveSettingsNow() {
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,
                   app.autosaveMin, app.timelapse, app.perspSnap);
     o += buf;
-    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\nfillGap=%d\nvecEraseWhole=%d\n", app.fillTol, app.fillOp, app.fillSrc, app.fillGrow, app.fillGap, app.cv.vecEraseWhole ? 1 : 0);
+    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\nfillGap=%d\nvecEraseWhole=%d\nselSoft=%d\n", app.fillTol, app.fillOp, app.fillSrc, app.fillGrow, app.fillGap, app.cv.vecEraseWhole ? 1 : 0, app.selSoft ? 1 : 0);
     o += buf;
     std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;

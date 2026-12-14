@@ -265,7 +265,7 @@ static void generalPage() {
     row("Боковая панель", "Вернуть исходный порядок разделов и развернуть их.", 150 * S);
     if (ImGui::Button("Сбросить панель", ImVec2(150 * S, 0))) {
         app.panelOrder = {"color", "mixer", "brushes", "brush", "layers", "ref", "history"};
-        app.panelCollapsed = {{"ref", true}};
+        app.panelCollapsed = {{"ref", true}, {"mixer", true}, {"history", true}};
         app.panelFloat.clear();
         app.panelW = 300;
         app.panelSide = 1; app.toolbarSide = 0;

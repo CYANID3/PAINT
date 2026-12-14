@@ -96,7 +96,8 @@ struct App {
     FRect vecArea;
     float vecWidth = 1;              // толщина выбранных: множитель во время перетаскивания ползунка
     bool vecWidthEdit = false;
-    int fillGap = 0;                 // закрывать зазоры в линиях до стольких px (0 — нет)
+    int fillGap = 0;
+    bool selSoft = false;            // выделение с мягким краем (растушёвка сразу после выделения)                 // закрывать зазоры в линиях до стольких px (0 — нет)
     std::vector<float> fillPts;      // заливка лассо: обводка (координаты холста)
     float fillSX = 0, fillSY = 0;    // где нажали (экран)
     bool fillLasso = false;          // повели — значит обводят, а не щёлкают
@@ -230,7 +231,7 @@ struct App {
     bool selHatch = true;                         // штриховка вне выделения                          // кисть выделения: замкнутый контур выделяет и внутри
     float gradOp = 1;
     float gradA[2] = {0, 0}, gradB[2] = {0, 0};
-    std::map<std::string, bool> panelCollapsed;
+    std::map<std::string, bool> panelCollapsed = {{"ref", true}, {"mixer", true}, {"history", true}};   // по умолчанию открыты цвет, кисти и слои
     std::map<std::string, std::array<float, 2>> panelFloat;   // разделы отдельными окнами: где стоят (в точках интерфейса, без масштаба)
     struct Layout { std::string name, data; };                // сохранённые раскладки панелей (data — как в settings.ini)
     std::vector<Layout> layouts;
@@ -256,6 +257,7 @@ std::string curTool();
 void setColor(const float c[3]);
 void addRecent();
 void selectBrush(int i);
+void toolPopover(const std::string& tool);   // окошко инструмента у панели (ui_brush.cpp)
 void mixerSection();                   // смеситель красок (mixer.cpp)
 void mixerSave();                      // сохранить смеситель в Palettes/mixer.png, если менялся
 struct WorkArea { float x0, y0, x1, y1; };

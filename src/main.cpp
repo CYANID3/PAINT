@@ -2421,6 +2421,7 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         app.selOpNow = (km & SDL_KMOD_SHIFT) ? 1 : (km & SDL_KMOD_ALT) ? 2 : app.selOp;
         if (app.selMode == 3) {
             if (!app.cv.selWand(px, py, app.wandTol, app.wandAll, app.selOpNow) && app.selOpNow == 0) app.cv.selNone();
+            else if (app.selSoft && app.cv.hasSel()) app.cv.selFeather(12);
             return;
         }
         app.selPts = {px, py, px, py};
@@ -2590,6 +2591,7 @@ static void pointerUp() {
             if (tiny) { if (app.selOpNow == 0) cv.selNone(); }
             else cv.selRect(v[0], v[1], v[2], v[3], app.selOpNow, app.selMode == 1);
         }
+        if (app.selSoft && cv.hasSel()) cv.selFeather(12);   // «Мягкий край» в окошке выделения
         v.clear();
         syncHold();
         return;
@@ -2608,7 +2610,7 @@ static void pointerUp() {
             if (n <= 0) showToast("Обведите область на холсте");
         } else {
             app.cv.nextLabel = "Заливка";
-            n = app.cv.fill(app.fillPts[0], app.fillPts[1], app.color, app.fillTol, app.fillSrc, app.fillGrow, app.fillOp, app.fillGap);
+            n = app.cv.fill(app.fillPts[0], app.fillPts[1], app.color, app.fillTol, 1, app.fillGrow, app.fillOp, app.fillGap);   // границы — по всему рисунку: красим под линиями на другом слое
             if (n <= 0) showToast("Щёлкните внутри холста");
         }
         app.cv.nextLabel.clear();
@@ -3360,6 +3362,11 @@ int main(int argc, char** argv) {
                 if (ui == "floatPanels") { app.panelFloat["layers"] = {90, 110}; app.panelFloat["history"] = {420, 110}; app.layouts.push_back({"Работа", layoutString()}); app.testViewMenu = getenv("MOLBERT_MENU") != nullptr; }
                 if (ui == "viewMenu") { app.grid = true; app.persp = 2; perspReset(); app.cv.symRad = 8; app.testViewMenu = true; }
                 if (ui == "tbEdit") app.testPop = "tbedit";
+                if (ui.rfind("tp:", 0) == 0) {   // окошко инструмента: tp:draw, tp:erase, tp:fill, tp:grad, tp:select
+                    std::string t = ui.substr(3);
+                    if (t == "erase") runAction("eraser"); else if (t == "fill") runAction("fill"); else if (t == "grad") runAction("gradient"); else if (t == "select") app.tool = "select"; else runAction("brush");
+                    app.testPop = ui;
+                }
                 if (ui == "spray") {   // разброс у штампов: «Листва» зелёным, «Звёзды» жёлтым, «Листья» без разброса для сравнения
                     auto strokeWith = [&](const char* name, float y, const float* c, bool spray) {
                         int bi = brushIdx(name);
