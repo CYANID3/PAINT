@@ -503,7 +503,7 @@ static void pressureCurve(Brush& b) {
     dl->AddPolyline(pts.data(), (int)pts.size(), P.ac, 0, 2.5f * S);
     if (app.penIn) {   // живая отметка: где сейчас нажим пера
         float x = std::clamp(app.penP, 0.f, 1.f), y = std::pow(x, b.pcurve);
-        dl->AddCircleFilled(ImVec2(a.x + 6 * S + x * (w - 12 * S), a.y + h - 6 * S - y * (h - 12 * S)), 5 * S, P.ac, 16);
+        dl->AddCircleFilled(ImVec2(a.x + 6 * S + x * (w - 12 * S), a.y + h - 6 * S - y * (h - 12 * S)), 5 * S, P.ac, 0);
         app.uiAnimating = true;
     }
     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * .8f, ImVec2(a.x + 8 * S, a.y + h - 6 * S - ImGui::GetFontSize()), P.mut, "слабо");
@@ -747,8 +747,8 @@ void brushStudio() {
             }
             if (ImGui::IsItemHovered()) {   // круг размера кисти
                 float r = std::max(1.5f, b.size * .5f);
-                dl->AddCircle(mp, r + 1, IM_COL32(255, 255, 255, 200), 48, 1.f);
-                dl->AddCircle(mp, r, IM_COL32(0, 0, 0, 160), 48, 1.f);
+                dl->AddCircle(mp, r + 1, IM_COL32(255, 255, 255, 200), 0, 1.f);
+                dl->AddCircle(mp, r, IM_COL32(0, 0, 0, 160), 0, 1.f);
             }
             if (ImGui::IsItemActive() || ImGui::IsItemHovered()) app.uiAnimating = true;
         }

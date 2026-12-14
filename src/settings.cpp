@@ -338,7 +338,11 @@ void loadSettings() {
         else if (k == "timelapse") app.timelapse = v == "1";
         else if (k == "tlFormat") app.tlFormat = std::clamp(std::atoi(v.c_str()), 0, 1);
         else if (k == "perspSnap") app.perspSnap = v == "1";
-        else if (k == "uiScale") { f(app.uiScale); app.uiScale = std::clamp(app.uiScale, .75f, 1.75f); }
+        else if (k == "uiScale") { f(app.uiScale); app.uiScale = std::clamp(app.uiScale, .75f, 2.f); }
+        else if (k == "window") {
+            if (v == "max") app.winMode = 0; else if (v == "full") app.winMode = 2;
+            else if (std::sscanf(v.c_str(), "%dx%d", &app.winPW, &app.winPH) == 2) { app.winMode = 1; app.winPW = std::clamp(app.winPW, 640, 8192); app.winPH = std::clamp(app.winPH, 480, 8192); }
+        }
         else if (k == "showStartup") app.showStartup = v == "1";
         else if (k == "accent") std::sscanf(v.c_str(), "%f %f %f", &app.accent[0], &app.accent[1], &app.accent[2]);
         else if (k == "mouseRight") app.mouseRight = v;
@@ -517,6 +521,7 @@ void saveSettingsNow() {
     o += buf;
     std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\nfillGap=%d\nvecEraseWhole=%d\n", app.fillTol, app.fillOp, app.fillSrc, app.fillGrow, app.fillGap, app.cv.vecEraseWhole ? 1 : 0);
     o += buf;
+    o += "window=" + (app.winMode == 0 ? std::string("max") : app.winMode == 2 ? std::string("full") : std::to_string(app.winPW) + "x" + std::to_string(app.winPH)) + "\n";
     std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;
     o += "mouseRight=" + app.mouseRight + "\nmouseMiddle=" + app.mouseMiddle + "\npenBtn1=" + app.penBtn1 + "\npenBtn2=" + app.penBtn2 + "\n";

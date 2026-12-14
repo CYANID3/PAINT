@@ -187,8 +187,8 @@ void mixerSection() {
         bool alt = ImGui::GetIO().KeyAlt;
         float rs = alt ? 5 * S : g_size / k;
         dl->PushClipRect(a, ImVec2(a.x + w, a.y + h), true);
-        dl->AddCircle(mp, rs, IM_COL32(255, 255, 255, 200), 32, 2.5f * S);
-        dl->AddCircle(mp, rs, IM_COL32(30, 30, 30, 220), 32, 1.2f * S);
+        dl->AddCircle(mp, rs, IM_COL32(255, 255, 255, 200), 0, 2.5f * S);
+        dl->AddCircle(mp, rs, IM_COL32(30, 30, 30, 220), 0, 1.2f * S);
         dl->PopClipRect();
         if (!act) tip(g_mode == 0 ? "Краска основного цвета.\nПравая кнопка или Alt+щелчок — взять цвет смеси" : "Растушка: тянет и смешивает краску.\nПравая кнопка или Alt+щелчок — взять цвет смеси");
     }

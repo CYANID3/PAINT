@@ -60,8 +60,8 @@ static bool switchCtl(const char* id, bool* v) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), lerpCol(P.fill, P.ac, o), h / 2);
     float kx = a.x + h / 2 + (w - h) * o;
-    dl->AddCircleFilled(ImVec2(kx, a.y + h / 2 + .8f * S), h / 2 - 1.5f * S, IM_COL32(0, 0, 0, 40), 24);
-    dl->AddCircleFilled(ImVec2(kx, a.y + h / 2), h / 2 - 2 * S, IM_COL32_WHITE, 24);
+    dl->AddCircleFilled(ImVec2(kx, a.y + h / 2 + .8f * S), h / 2 - 1.5f * S, IM_COL32(0, 0, 0, 40), 0);
+    dl->AddCircleFilled(ImVec2(kx, a.y + h / 2), h / 2 - 2 * S, IM_COL32_WHITE, 0);
     return pr;
 }
 
@@ -96,9 +96,9 @@ static void mouseRow(const char* title, const char* desc, std::string* v) {
     rowEnd();
 }
 
-static const char* kClickOpts[] = {"none", "radial", "wheel", "pickHere", "eraser", "undo", "redo", "swap", "selNone", "fit", "flip"};
+static const char* kClickOpts[] = {"none", "radial", "wheel", "pickHere", "eraser", "undo", "redo", "swap", "selNone", "fit", "flip", "flipY"};
 static const char* kClickNames[] = {"Ничего", "Радиальное меню", "Цветовой круг", "Взять цвет под пером", "Ластик ↔ кисть", "Отменить", "Вернуть",
-                                    "Поменять цвета", "Снять выделение", "Вписать холст", "Отразить вид"};
+                                    "Поменять цвета", "Снять выделение", "Вписать холст", "Отразить вид ↔", "Отразить вид ↕"};
 static void clickRow(const char* title, const char* desc, std::string* v) {
     const int n = (int)(sizeof kClickOpts / sizeof *kClickOpts);
     row(title, desc, 200 * S);
@@ -139,8 +139,8 @@ static void generalPage() {
             ImGui::PopID();
             bool on = std::fabs(app.accent[0] - acs[i].c[0]) + std::fabs(app.accent[1] - acs[i].c[1]) + std::fabs(app.accent[2] - acs[i].c[2]) < .01f;
             ImVec2 cc(pos.x + d / 2, pos.y + d / 2);
-            dl->AddCircleFilled(cc, d / 2 - 3 * S, ImGui::ColorConvertFloat4ToU32(ImVec4(acs[i].c[0], acs[i].c[1], acs[i].c[2], 1)), 24);
-            if (on) dl->AddCircle(cc, d / 2 - .5f * S, P.ink, 24, 1.8f * S);
+            dl->AddCircleFilled(cc, d / 2 - 3 * S, ImGui::ColorConvertFloat4ToU32(ImVec4(acs[i].c[0], acs[i].c[1], acs[i].c[2], 1)), 0);
+            if (on) dl->AddCircle(cc, d / 2 - .5f * S, P.ink, 0, 1.8f * S);
         }
         {   // свой цвет: радужный кружок того же размера, внутри — текущий акцент
             ImVec2 pos(start.x + 7 * (d + gap), start.y);
@@ -151,16 +151,9 @@ static void generalPage() {
             for (auto& a : acs) if (std::fabs(app.accent[0] - a.c[0]) + std::fabs(app.accent[1] - a.c[1]) + std::fabs(app.accent[2] - a.c[2]) < .01f) custom = false;
             ImVec2 cc(pos.x + d / 2, pos.y + d / 2);
             float r = d / 2 - 3 * S;
-            const int N = 36;
-            for (int k = 0; k < N; ++k) {   // кольцо оттенков
-                float a0 = k * 6.2831853f / N, a1 = (k + 1) * 6.2831853f / N;
-                ImVec4 c; ImGui::ColorConvertHSVtoRGB(k / (float)N, .75f, .95f, c.x, c.y, c.z); c.w = 1;
-                dl->PathArcTo(cc, r, a0, a1 + .02f, 3);
-                dl->PathArcTo(cc, r * .55f, a1 + .02f, a0, 3);
-                dl->PathFillConvex(ImGui::ColorConvertFloat4ToU32(c));
-            }
-            dl->AddCircleFilled(cc, r * .5f, custom ? ImGui::ColorConvertFloat4ToU32(ImVec4(app.accent[0], app.accent[1], app.accent[2], 1)) : P.card, 20);
-            if (custom) dl->AddCircle(cc, d / 2 - .5f * S, P.ink, 24, 1.8f * S);
+            hueRing(dl, cc, r * .55f, r, .75f, .95f);
+            dl->AddCircleFilled(cc, r * .5f, custom ? ImGui::ColorConvertFloat4ToU32(ImVec4(app.accent[0], app.accent[1], app.accent[2], 1)) : P.card, 0);
+            if (custom) dl->AddCircle(cc, d / 2 - .5f * S, P.ink, 0, 1.8f * S);
             ImGui::SetNextWindowPos(ImVec2(pos.x + d / 2, pos.y + d + 6 * S), ImGuiCond_Appearing, ImVec2(.5f, 0));
             if (ImGui::BeginPopup("##accpick")) {
                 ImGui::SetNextItemWidth(220 * S);
@@ -170,22 +163,74 @@ static void generalPage() {
         }
     }
     rowEnd();
-    static float pending = -1;
-    if (pending < 0) pending = app.uiScale;
-    row("Масштаб интерфейса", "Размер панелей и текста. Применится, когда отпустите ползунок.", 220 * S);
-    valueSlider("scale", &pending, .75f, 1.75f, "%.0f%%", pending * 100, 220 * S);
-    if (!ImGui::IsAnyItemActive() && std::fabs(pending - app.uiScale) > .001f) { app.uiScale = std::round(pending * 20) / 20; pending = app.uiScale; saveSettings(); }
+    row("Масштаб интерфейса", "Размер панелей и текста — в дополнение к масштабу Windows.", 220 * S);
+    {
+        static const int sc[] = {75, 90, 100, 110, 125, 150, 175, 200};
+        char cur[32]; std::snprintf(cur, sizeof cur, "%d %%", (int)std::lround(app.uiScale * 100));
+        ImGui::SetNextItemWidth(220 * S);
+        if (comboBegin("##uiscale", cur)) {
+            for (int v : sc) {
+                char lb[32]; std::snprintf(lb, sizeof lb, v == 100 ? "%d %%  — обычный" : "%d %%", v);
+                if (ImGui::Selectable(lb, std::lround(app.uiScale * 100) == v)) { app.uiScale = v / 100.f; saveSettings(); }
+            }
+            ImGui::EndCombo();
+        }
+    }
     rowEnd();
+    row("Размер окна", "Каким открывать окно программы. Размеры больше экрана недоступны.", 220 * S);
+    {
+        int mw = 0, mh = 0; windowLimits(mw, mh);
+        struct Pre { int w, h; const char* name; };
+        static const Pre pre[] = {{1280, 720, "HD"}, {1600, 900, "HD+"}, {1920, 1080, "Full HD"}, {2560, 1440, "2K"}, {3840, 2160, "4K"}};
+        char cur[64];
+        if (app.winMode == 0) std::snprintf(cur, sizeof cur, "Развернуть");
+        else if (app.winMode == 2) std::snprintf(cur, sizeof cur, "Во весь экран");
+        else std::snprintf(cur, sizeof cur, "%d × %d", app.winPW, app.winPH);
+        ImGui::SetNextItemWidth(220 * S);
+        if (comboBegin("##winsize", cur)) {
+            if (ImGui::Selectable("Развернуть", app.winMode == 0)) { app.winMode = 0; applyWindowMode(); saveSettings(); }
+            if (ImGui::Selectable("Во весь экран", app.winMode == 2)) { app.winMode = 2; applyWindowMode(); saveSettings(); }
+            ImGui::Separator();
+            for (auto& p : pre) {
+                bool fits = p.w <= mw && p.h <= mh;
+                char lb[64]; std::snprintf(lb, sizeof lb, "%d × %d   %s", p.w, p.h, p.name);
+                if (ImGui::Selectable(lb, app.winMode == 1 && app.winPW == p.w && app.winPH == p.h, fits ? 0 : ImGuiSelectableFlags_Disabled)) {
+                    app.winMode = 1; app.winPW = p.w; app.winPH = p.h; applyWindowMode(); saveSettings();
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    rowEnd();
+    cardEnd();
+
+    cardTitle("Панели");
+    cardBegin("panels");
     row("Боковая панель", "Цвет, кисти, слои, история. Разделы можно переставлять и выносить в окна, потянув за заголовок.", 220 * S);
     {
         static const char* ps[2] = {"Слева", "Справа"};
         if (segmented("pside", ps, 2, &app.panelSide, 220 * S)) { saveSettings(); fitView(); }
     }
     rowEnd();
-    row("Панель инструментов", "Где стоят кнопки инструментов. Состав и порядок — правой кнопкой по панели.", 260 * S);
+    row("Панель инструментов", "Где стоят кнопки инструментов.", 260 * S);
     {
         static const char* ts[4] = {"Слева", "Справа", "Сверху", "Снизу"};
         if (segmented("tside", ts, 4, &app.toolbarSide, 260 * S)) { saveSettings(); fitView(); }
+    }
+    rowEnd();
+    row("Кнопки панели инструментов", "Какие кнопки есть и в каком порядке. То же — правой кнопкой по панели.", 150 * S);
+    if (ImGui::Button("Настроить…", ImVec2(150 * S, 0))) { app.showSettings = false; openToolbarEditor(); }
+    rowEnd();
+    row("Сбросить панели", "Исходные места, порядок, ширина и кнопки панелей; вынесенные окна вернутся. Кисти, цвета и рисунок не меняются.", 150 * S);
+    if (ImGui::Button("Сбросить", ImVec2(150 * S, 0))) {
+        app.panelOrder = {"color", "mixer", "brushes", "brush", "layers", "ref", "history"};
+        app.panelCollapsed = {{"ref", true}};
+        app.panelFloat.clear();
+        app.panelW = 300;
+        app.panelSide = 1; app.toolbarSide = 0;
+        app.toolbarItems.clear();
+        saveSettings(); fitView();
+        showToast("Панели сброшены");
     }
     rowEnd();
     cardEnd();
@@ -201,7 +246,7 @@ static void generalPage() {
         float h = ImGui::GetFrameHeight(), w = ts.x + 30 * S, x = p.x + 120 * S - w;
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(ImVec2(x, p.y), ImVec2(x + w, p.y + h), withA(col, .12f), h * .5f);
-        dl->AddCircleFilled(ImVec2(x + 12 * S, p.y + h * .5f), 4 * S, col, 12);
+        dl->AddCircleFilled(ImVec2(x + 12 * S, p.y + h * .5f), 4 * S, col, 0);
         dl->AddText(ImVec2(x + 22 * S, p.y + (h - ts.y) * .5f), P.ink, lab);
         ImGui::Dummy(ImVec2(120 * S, h));
         rowEnd();
@@ -260,17 +305,15 @@ static void generalPage() {
     cardTitle("Сброс");
     cardBegin("reset");
     row("Кисти по умолчанию", "Вернуть стандартный набор. Ваши кисти будут удалены.", 150 * S);
-    if (ImGui::Button("Сбросить кисти", ImVec2(150 * S, 0))) { app.brushes = defaultBrushes(); app.cur = 0; app.prev = 0; saveSettings(); showToast("Кисти сброшены"); }
-    rowEnd();
-    row("Боковая панель", "Вернуть исходный порядок разделов и развернуть их.", 150 * S);
-    if (ImGui::Button("Сбросить панель", ImVec2(150 * S, 0))) {
-        app.panelOrder = {"color", "mixer", "brushes", "brush", "layers", "ref", "history"};
-        app.panelCollapsed = {{"ref", true}};
-        app.panelFloat.clear();
-        app.panelW = 300;
-        app.panelSide = 1; app.toolbarSide = 0;
-        app.toolbarItems.clear();
-        saveSettings();
+    {   // удаляет пользовательские кисти — только вторым нажатием
+        static double armed = 0;
+        bool sure = ImGui::GetTime() - armed < 4;
+        if (sure) ImGui::PushStyleColor(ImGuiCol_Text, COLRGB(0xE5, 0x3B, 0x30));
+        if (ImGui::Button(sure ? "Да, сбросить" : "Сбросить кисти", ImVec2(150 * S, 0))) {
+            if (!sure) armed = ImGui::GetTime();
+            else { armed = 0; app.brushes = defaultBrushes(); app.cur = 0; app.prev = 0; saveSettings(); showToast("Кисти сброшены"); }
+        }
+        if (sure) { ImGui::PopStyleColor(); app.uiAnimating = true; }   // кадры идут, чтобы надпись вернулась сама
     }
     rowEnd();
     cardEnd();
@@ -601,8 +644,8 @@ static void radialPage() {
         ImGui::Dummy(ImVec2(0, 4 * S));
         ImVec2 p = ImGui::GetCursorScreenPos();
         float fh = ImGui::GetFrameHeight();
-        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + fh / 2, p.y + fh / 2), fh / 2, P.pn, 24);
-        ImGui::GetWindowDrawList()->AddCircle(ImVec2(p.x + fh / 2, p.y + fh / 2), fh / 2, P.edge, 24, 1.f);
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + fh / 2, p.y + fh / 2), fh / 2, P.pn, 0);
+        ImGui::GetWindowDrawList()->AddCircle(ImVec2(p.x + fh / 2, p.y + fh / 2), fh / 2, P.edge, 0, 1.f);
         drawIcon(ImGui::GetWindowDrawList(), ImVec2(p.x + fh / 2, p.y + fh / 2), 16 * S, itemIcon(items[i]), P.ink);
         ImGui::Dummy(ImVec2(fh, fh));
         ImGui::SameLine(0, 10 * S);
@@ -675,7 +718,13 @@ void settingsWindow() {
     if (right - left < W + 32 * S) { left = 0; right = (float)app.winW; }
     float top = wa.y1 - wa.y0 >= H + 32 * S ? wa.y0 : app.titleH, bot = wa.y1 - wa.y0 >= H + 32 * S ? wa.y1 : (float)app.winH;
     ImGui::SetNextWindowSize(ImVec2(W, H), ImGuiCond_Always);
-    ImGui::SetNextWindowPos(ImVec2((left + right) * .5f, (top + bot) * .5f), ImGuiCond_Always, ImVec2(.5f, .5f));
+    {   // место выбирается при открытии и при смене размера окна; смена мест панелей окно настроек не двигает — кнопка остаётся под пером
+        static int placedFrame = -2; static float pw = 0, ph = 0, pS = 0;
+        int fr = ImGui::GetFrameCount();
+        bool again = placedFrame < fr - 1 || pw != (float)app.winW || ph != (float)app.winH || pS != S;
+        placedFrame = fr; pw = (float)app.winW; ph = (float)app.winH; pS = S;
+        if (again) ImGui::SetNextWindowPos(ImVec2((left + right) * .5f, (top + bot) * .5f), ImGuiCond_Always, ImVec2(.5f, .5f));
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * S);
     bool open = ImGui::Begin("##settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |

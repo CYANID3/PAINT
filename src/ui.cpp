@@ -97,6 +97,29 @@ void softShadow(ImVec2 a, ImVec2 b, float r, ImDrawList* dl) {
     }
     if (own) dl->PopClipRect();
 }
+// Кольцо оттенков одним мешем: цвет плавно меняется от вершины к вершине (без ступенек секторов),
+// внутренний и внешний край — полупиксельная растушёвка (без лесенки). Число секторов — от длины окружности.
+void hueRing(ImDrawList* dl, ImVec2 c, float ri, float ro, float sat, float val) {
+    const int N = std::clamp((int)(ro * .9f), 48, 360);
+    const float rr[4] = {ri - .5f, ri + .5f, ro - .5f, ro + .5f};
+    dl->PrimReserve(N * 18, N * 4);
+    ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+    ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    for (int i = 0; i < N; ++i) {
+        float t = i / (float)N, an = -PI / 2 + t * 2 * PI, cs = std::cos(an), sn = std::sin(an);
+        float r, g, b; ImGui::ColorConvertHSVtoRGB(t, sat, val, r, g, b);
+        ImU32 col = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 1)), clear = col & ~IM_COL32_A_MASK;
+        for (int k = 0; k < 4; ++k) dl->PrimWriteVtx(ImVec2(c.x + cs * rr[k], c.y + sn * rr[k]), uv, (k == 0 || k == 3) ? clear : col);
+    }
+    for (int i = 0; i < N; ++i) {
+        ImDrawIdx a = base + i * 4, b = base + ((i + 1) % N) * 4;
+        for (int k = 0; k < 3; ++k) {
+            dl->PrimWriteIdx(a + k); dl->PrimWriteIdx(b + k); dl->PrimWriteIdx(b + k + 1);
+            dl->PrimWriteIdx(a + k); dl->PrimWriteIdx(b + k + 1); dl->PrimWriteIdx(a + k + 1);
+        }
+    }
+}
+
 void windowShadow() {
     ImVec2 a = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
     softShadow(a, ImVec2(a.x + sz.x, a.y + sz.y), ImGui::GetStyle().WindowRounding, ImGui::GetWindowDrawList());
@@ -118,6 +141,7 @@ void setupStyle(float scale) {
     st.WindowPadding = ImVec2(14, 14); st.FramePadding = ImVec2(8, 5); st.ItemSpacing = ImVec2(8, 7);
     st.ItemInnerSpacing = ImVec2(6, 6); st.ScrollbarSize = 8; st.GrabMinSize = 12;
     st.WindowTitleAlign = ImVec2(0, .5f); st.SeparatorTextBorderSize = 1;
+    st.DisplaySafeAreaPadding = ImVec2(8, 8);   // меню и подсказки не прилипают к краю окна
     ImVec4* c = st.Colors;
     c[ImGuiCol_Text] = V(P.ink); c[ImGuiCol_TextDisabled] = V(P.mut);
     c[ImGuiCol_WindowBg] = V(P.pn); c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0); c[ImGuiCol_PopupBg] = V(P.card);
@@ -140,7 +164,7 @@ void setupStyle(float scale) {
     c[ImGuiCol_TabDimmedSelectedOverline] = V(P.edge);
     st.TabBarOverlineSize = 2; st.TabBarBorderSize = 1; st.TabBorderSize = 1;
     st.ScaleAllSizes(scale);
-    st.FontScaleDpi = scale;
+    st.FontScaleDpi = std::round(15 * scale) / 15;   // размер шрифта — целое число пикселей: так хинтинг попадает в сетку экрана
     ImGui::GetStyle() = st;
 }
 
@@ -182,7 +206,10 @@ int checkIcons() {   // для самопроверки: сколько знач
 }
 void drawIcon(ImDrawList* dl, ImVec2 c, float size, Icon id, ImU32 col) {
     int px = (int)std::lround(size);
-    if (GLuint t = iconTexture(id, px)) {
+    // На экранах, где пикселей больше, чем точек окна (Retina, масштаб SDL), значок растеризуется под реальные пиксели.
+    float fb = ImGui::GetIO().DisplayFramebufferScale.x;
+    int rpx = fb > 1.01f ? (int)std::lround(size * fb) : px;
+    if (GLuint t = iconTexture(id, rpx)) {
         ImVec2 a(std::floor(c.x - px * .5f + .5f), std::floor(c.y - px * .5f + .5f));
         dl->AddImage((ImTextureID)(intptr_t)t, a, ImVec2(a.x + px, a.y + px), ImVec2(0, 0), ImVec2(1, 1), col);
     }
@@ -196,6 +223,7 @@ Icon itemIcon(const std::string& id) {
     if (id == "brush") return I_BRUSH;
     if (id == "fit") return I_FIT;
     if (id == "flip") return I_FLIP;
+    if (id == "flipY") return I_FLIPV;
     if (id == "rotR") return I_ROTATE;
     if (id == "rotL" || id == "rot0") return I_ROTL;
     if (id == "zoomIn") return I_ZOOMIN;
@@ -318,9 +346,9 @@ bool track(float* v, float lo, float hi, float full, bool log, const char* help)
     dl->AddRectFilled(ImVec2(x1 - th / 2, cy - th / 2), ImVec2(kx, cy + th / 2), P.ac, th);
     float g = animItem("##grow", act ? 1.f : hov ? .5f : 0.f, 26);
     float kr = r - 2 * S + g * 1.2f * S;
-    dl->AddCircleFilled(ImVec2(kx, cy + 1.2f * S), kr + .8f * S, IM_COL32(0, 0, 0, app.dark ? 90 : 38), 28);
-    dl->AddCircleFilled(ImVec2(kx, cy), kr, app.dark ? COLRGB(0xE9, 0xE9, 0xEC) : IM_COL32_WHITE, 28);
-    dl->AddCircle(ImVec2(kx, cy), kr, IM_COL32(0, 0, 0, 28), 28, 1.f);
+    dl->AddCircleFilled(ImVec2(kx, cy + 1.2f * S), kr + .8f * S, IM_COL32(0, 0, 0, app.dark ? 90 : 38), 0);
+    dl->AddCircleFilled(ImVec2(kx, cy), kr, app.dark ? COLRGB(0xE9, 0xE9, 0xEC) : IM_COL32_WHITE, 0);
+    dl->AddCircle(ImVec2(kx, cy), kr, IM_COL32(0, 0, 0, 28), 0, 1.f);
     return ch;
 }
 
@@ -353,8 +381,8 @@ bool toggle(const char* label, bool* v, const char* help) {
     ImVec2 a(pos.x + full - w, pos.y + 4 * S);
     dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), lerpCol(P.fill, P.ac, o), h / 2);
     float kx = a.x + h / 2 + (w - h) * o;
-    dl->AddCircleFilled(ImVec2(kx, a.y + h / 2 + .8f * S), h / 2 - 1.5f * S, IM_COL32(0, 0, 0, 40), 24);
-    dl->AddCircleFilled(ImVec2(kx, a.y + h / 2), h / 2 - 2 * S, IM_COL32_WHITE, 24);
+    dl->AddCircleFilled(ImVec2(kx, a.y + h / 2 + .8f * S), h / 2 - 1.5f * S, IM_COL32(0, 0, 0, 40), 0);
+    dl->AddCircleFilled(ImVec2(kx, a.y + h / 2), h / 2 - 2 * S, IM_COL32_WHITE, 0);
     ImGui::PopID();
     return pressed;
 }
@@ -812,13 +840,15 @@ static void viewMenu() {
             }
         } else if (popItem(I_PLUS, "Сохранить текущую…", nullptr, false, true, 300 * S)) { naming = true; std::snprintf(nbuf, sizeof nbuf, "Раскладка %d", (int)app.layouts.size() + 1); }
         if (popItem(I_ROTL, "Обычная раскладка", nullptr, false, true, 300 * S)) {
-            applyLayoutString("order=color,brushes,brush,layers,ref,history,;col=;float=;w=300;panel=1");
+            applyLayoutString("order=color,mixer,brushes,brush,layers,ref,history,;col=ref,;float=;w=300;panel=1;side=1;tb=0");
+            fitView();
             if (!app.menuStay) ImGui::CloseCurrentPopup();
         }
-        tip("Все разделы — в правой панели, по порядку, развёрнуты");
+        tip("Все разделы — в правой панели, по порядку; инструменты слева");
     }
     menuSep();
-    menuRow("flip", I_SWAP, "Отразить вид", app.v.f);
+    menuRow("flip", I_FLIP, "Отразить по горизонтали", app.v.f);
+    menuRow("flipY", I_FLIPV, "Отразить по вертикали", app.v.fy);
     menuRow("rot0", I_ROTL, "Сбросить поворот");
     menuRow("fit", I_FIT, "Вписать холст");
 }
@@ -991,6 +1021,7 @@ static void toolbar() {
 }
 
 // Окно настройки левой панели: порядок перетаскиванием, убрать, добавить любое действие, разделители.
+void openToolbarEditor() { g_tbEdit = true; }
 static void toolbarEditWindow() {
     if (app.testPop == "tbedit") { g_tbEdit = true; app.testPop.clear(); }
     if (!g_tbEdit) return;
@@ -1066,7 +1097,7 @@ static void toolbarEditWindow() {
         if (drop != dragI && drop != dragI + 1) {   // куда встанет
             float iy = o.y + drop * rowH - S;
             cl->AddLine(ImVec2(o.x + 6 * S, iy), ImVec2(o.x + rw - 6 * S, iy), P.ac, 2.5f * S);
-            cl->AddCircle(ImVec2(o.x + 6 * S, iy), 3.5f * S, P.ac, 12, 2 * S);
+            cl->AddCircle(ImVec2(o.x + 6 * S, iy), 3.5f * S, P.ac, 0, 2 * S);
         }
         // строка под курсором
         ImDrawList* fg = ImGui::GetForegroundDrawList();
@@ -1252,14 +1283,7 @@ static void colorRing() {
     }
     if (ImGui::IsItemDeactivated()) { drag = 0; addRecent(); }
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const int N = 96;
-    for (int i = 0; i < N; ++i) {
-        float a0 = -PI / 2 + i * 2 * PI / N, a1 = a0 + 2 * PI / N + .01f;
-        float r, g, bb; ImGui::ColorConvertHSVtoRGB((i + .5f) / N, 1, 1, r, g, bb);
-        ImU32 col = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, bb, 1));
-        dl->AddQuadFilled(ImVec2(c.x + std::cos(a0) * ri, c.y + std::sin(a0) * ri), ImVec2(c.x + std::cos(a0) * R, c.y + std::sin(a0) * R),
-                          ImVec2(c.x + std::cos(a1) * R, c.y + std::sin(a1) * R), ImVec2(c.x + std::cos(a1) * ri, c.y + std::sin(a1) * ri), col);
-    }
+    hueRing(dl, c, ri, R);
 
     float hr, hg, hb; ImGui::ColorConvertHSVtoRGB(h, 1, 1, hr, hg, hb);
     ImU32 hue = ImGui::ColorConvertFloat4ToU32(ImVec4(hr, hg, hb, 1));
@@ -1267,13 +1291,13 @@ static void colorRing() {
     dl->AddRectFilledMultiColor(p0, p1, IM_COL32_WHITE, hue, hue, IM_COL32_WHITE);
     dl->AddRectFilledMultiColor(p0, p1, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0), IM_COL32_BLACK, IM_COL32_BLACK);
     ImVec2 mk(c.x - q + sat * 2 * q, c.y + q - val * 2 * q);
-    dl->AddCircle(mk, 6.5f * S, IM_COL32(0, 0, 0, 70), 24, 1.f * S);
-    dl->AddCircle(mk, 5.5f * S, IM_COL32_WHITE, 24, 2 * S);
+    dl->AddCircle(mk, 6.5f * S, IM_COL32(0, 0, 0, 70), 0, 1.f * S);
+    dl->AddCircle(mk, 5.5f * S, IM_COL32_WHITE, 0, 2 * S);
     float ha = -PI / 2 + h * 2 * PI, hm = (ri + R) / 2;
     ImVec2 hp(c.x + std::cos(ha) * hm, c.y + std::sin(ha) * hm);
-    dl->AddCircleFilled(hp, (R - ri) / 2 - 1 * S, hue, 24);
-    dl->AddCircle(hp, (R - ri) / 2, IM_COL32_WHITE, 24, 2.5f * S);
-    dl->AddCircle(hp, (R - ri) / 2 + 1.5f * S, IM_COL32(0, 0, 0, 70), 24, 1.f);
+    dl->AddCircleFilled(hp, (R - ri) / 2 - 1 * S, hue, 0);
+    dl->AddCircle(hp, (R - ri) / 2, IM_COL32_WHITE, 0, 2.5f * S);
+    dl->AddCircle(hp, (R - ri) / 2 + 1.5f * S, IM_COL32(0, 0, 0, 70), 0, 1.f);
     ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + D + 6 * S));
     ImGui::Dummy(ImVec2(0, 0));
 }
@@ -1290,11 +1314,11 @@ static void colorPair(float sz) {
     tip(withKey("Второй цвет — щелчок или клавиша, чтобы поменять местами", "swap").c_str());
     float r = s1 / 2;
     ImVec2 c2(b0.x + r, b0.y + r), c1(a.x + r, a.y + r);
-    dl->AddCircleFilled(c2, r, col(app.color2), 32);
-    dl->AddCircle(c2, r, P.edge, 32, 1.f);
-    dl->AddCircleFilled(c1, r + 2 * S, P.card, 32);
-    dl->AddCircleFilled(c1, r, col(app.color), 32);
-    dl->AddCircle(c1, r, app.dark ? IM_COL32(255, 255, 255, 70) : P.edge, 32, 1.f);   // тёмный цвет на тёмной теме тоже виден
+    dl->AddCircleFilled(c2, r, col(app.color2), 0);
+    dl->AddCircle(c2, r, P.edge, 0, 1.f);
+    dl->AddCircleFilled(c1, r + 2 * S, P.card, 0);
+    dl->AddCircleFilled(c1, r, col(app.color), 0);
+    dl->AddCircle(c1, r, app.dark ? IM_COL32(255, 255, 255, 70) : P.edge, 0, 1.f);   // тёмный цвет на тёмной теме тоже виден
     ImGui::SetCursorScreenPos(ImVec2(a.x + sz + 8 * S, a.y));
 }
 
@@ -1522,7 +1546,7 @@ static void layerSection() {
             if (g_ldropW == 2) dl->AddRect(pos, ImVec2(pos.x + w, pos.y + rowH), P.ac, 8 * S, 0, 2 * S);
             else {
                 dl->AddLine(ImVec2(ix, iy), ImVec2(pos.x + w - 4 * S, iy), P.ac, 2.5f * S);
-                dl->AddCircle(ImVec2(ix, iy), 3.5f * S, P.ac, 12, 2 * S);
+                dl->AddCircle(ImVec2(ix, iy), 3.5f * S, P.ac, 0, 2 * S);
             }
         }
         ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + rowH + 2 * S));
@@ -1906,7 +1930,7 @@ static void sectionDragUpdate() {
             for (auto& r : g_rowsPrev) if (r.id == before) { iy = r.y0 - 4 * S; break; }
             float x0 = g_panelMin.x + 12 * S, x1 = g_panelMax.x - 12 * S;
             fg->AddLine(ImVec2(x0 + 4 * S, iy), ImVec2(x1, iy), P.ac, 2.5f * S);
-            fg->AddCircleFilled(ImVec2(x0, iy), 4 * S, P.ac, 12);
+            fg->AddCircleFilled(ImVec2(x0, iy), 4 * S, P.ac, 0);
         }
         if (!g_dragFromFloat) {
             if (overPanel) {   // заголовок под курсором, по ширине панели
@@ -2093,7 +2117,7 @@ static void selectionBar() {
 static void statusBar() {
     char b[160];
     std::snprintf(b, sizeof b, "%d%%     %d°%s     %d × %d     нажим %.2f", (int)std::lround(app.v.z * 100), (int)std::lround(app.v.r),
-                  app.v.f ? " ↔" : "", app.cv.w, app.cv.h, app.penIn ? app.penP : 0.f);
+                  app.v.f ? (app.v.fy ? " ↔↕" : " ↔") : app.v.fy ? " ↕" : "", app.cv.w, app.cv.h, app.penIn ? app.penP : 0.f);
     WorkArea wa = workArea();
     ImGui::SetNextWindowPos(ImVec2((wa.x0 + wa.x1) * .5f, wa.y1 - 12 * S), ImGuiCond_Always, ImVec2(.5f, 1));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * S, 6 * S));
@@ -2357,7 +2381,7 @@ static void confirmWindow() {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec2 p = ImGui::GetCursorScreenPos();
         float r = 16 * S;
-        dl->AddCircleFilled(ImVec2(p.x + r, p.y + r), r, withA(P.ac, .15f), 24);
+        dl->AddCircleFilled(ImVec2(p.x + r, p.y + r), r, withA(P.ac, .15f), 0);
         dl->AddLine(ImVec2(p.x + r, p.y + r - 7 * S), ImVec2(p.x + r, p.y + r + 2 * S), P.ac, 2.4f * S);
         dl->AddCircleFilled(ImVec2(p.x + r, p.y + r + 7 * S), 1.6f * S, P.ac);
         ImGui::Dummy(ImVec2(2 * r, 2 * r));
@@ -2442,9 +2466,9 @@ static void roundBase(ImDrawList* dl, ImVec2 c, float R) {
 // Кнопка-кружок по краю меню: значок или цвет; под курсором — акцентная обводка.
 static void roundSlot(ImDrawList* dl, ImVec2 m, float r, bool hot, ImU32 fill, Icon ic) {
     float rr = hot ? r * 1.12f : r;
-    dl->AddCircleFilled(ImVec2(m.x, m.y + 2 * S), rr, IM_COL32(0, 0, 0, hot ? 45 : 22), 32);
-    dl->AddCircleFilled(m, rr, fill, 32);
-    dl->AddCircle(m, rr, hot ? P.ac : P.edge, 32, hot ? 2.5f * S : 1.f);
+    dl->AddCircleFilled(ImVec2(m.x, m.y + 2 * S), rr, IM_COL32(0, 0, 0, hot ? 45 : 22), 0);
+    dl->AddCircleFilled(m, rr, fill, 0);
+    dl->AddCircle(m, rr, hot ? P.ac : P.edge, 0, hot ? 2.5f * S : 1.f);
     if (ic != I_NONE) drawIcon(dl, m, rr * .9f, ic, hot ? P.ac : P.ink);
 }
 
@@ -2474,8 +2498,8 @@ static void drawRadial() {
     }
     // центр: название пункта и указатель направления
     float cr = 40 * RS();
-    dl->AddCircleFilled(c, cr, cardBg(), 48);
-    dl->AddCircle(c, cr, P.edge, 48, 1.f);
+    dl->AddCircleFilled(c, cr, cardBg(), 0);
+    dl->AddCircle(c, cr, P.edge, 0, 1.f);
     if (hv >= 0) {
         float a = -PI / 2 + hv * step;
         dl->PathArcTo(c, cr - 1.5f * S, a - .35f, a + .35f, 12);
@@ -2587,14 +2611,7 @@ static void drawWheel() {
     ImVec2 c(w.cx, w.cy);
     float ro = wRo(), ri = wRi(), q = wQ(), R = wSw() + 22 * WS();
     roundBase(dl, c, R);
-    const int N = 120;
-    for (int i = 0; i < N; ++i) {   // кольцо оттенков
-        float a0 = -PI / 2 + i * 2 * PI / N, a1 = a0 + 2 * PI / N + .01f;
-        float r, g, b; ImGui::ColorConvertHSVtoRGB((i + .5f) / N, 1, 1, r, g, b);
-        ImU32 col = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 1));
-        dl->AddQuadFilled(ImVec2(c.x + std::cos(a0) * ri, c.y + std::sin(a0) * ri), ImVec2(c.x + std::cos(a0) * ro, c.y + std::sin(a0) * ro),
-                          ImVec2(c.x + std::cos(a1) * ro, c.y + std::sin(a1) * ro), ImVec2(c.x + std::cos(a1) * ri, c.y + std::sin(a1) * ri), col);
-    }
+    hueRing(dl, c, ri, ro);
     dl->AddCircle(c, ro, P.edge, 96, 1.f);
     dl->AddCircle(c, ri, P.edge, 96, 1.f);
     float h, s, v; wheelHSV(h, s, v);
@@ -2605,11 +2622,11 @@ static void drawWheel() {
     dl->AddRectFilledMultiColor(p0, p1, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0), IM_COL32_BLACK, IM_COL32_BLACK);
     dl->AddRect(p0, p1, P.edge, 0, 0, 1.f);
     ImVec2 m(c.x - q + s * 2 * q, c.y + q - v * 2 * q);
-    dl->AddCircle(m, 6 * S, v > .6f && s < .45f ? IM_COL32_BLACK : IM_COL32_WHITE, 20, 2 * S);
+    dl->AddCircle(m, 6 * S, v > .6f && s < .45f ? IM_COL32_BLACK : IM_COL32_WHITE, 0, 2 * S);
     float ha = -PI / 2 + h * 2 * PI, hm = (ri + ro) / 2;
     ImVec2 hp(c.x + std::cos(ha) * hm, c.y + std::sin(ha) * hm);
-    dl->AddCircle(hp, (ro - ri) / 2 + 1 * S, IM_COL32_WHITE, 20, 2.5f * S);
-    dl->AddCircle(hp, (ro - ri) / 2 + 2.5f * S, IM_COL32(0, 0, 0, 120), 20, 1.f);
+    dl->AddCircle(hp, (ro - ri) / 2 + 1 * S, IM_COL32_WHITE, 0, 2.5f * S);
+    dl->AddCircle(hp, (ro - ri) / 2 + 2.5f * S, IM_COL32(0, 0, 0, 120), 0, 1.f);
     for (auto& sp : wheelSpots()) {
         ImVec2 sc(sp.x, sp.y);
         bool hot = w.drag == 0 && std::hypot(app.hx - sp.x, app.hy - sp.y) <= sp.r + 3 * S;
@@ -2757,8 +2774,8 @@ static void drawGuides() {
         for (int i = 0; i < std::min(app.persp, 2); ++i) {
             ImVec2 v = scr(app.vp[i][0], app.vp[i][1]);
             bool hot = app.vpDrag == i || (app.mode == M_NONE && vpHit(app.hx, app.hy) == i);
-            dl->AddCircleFilled(v, (hot ? 9.f : 7.f) * S, IM_COL32_WHITE, 20);
-            dl->AddCircle(v, (hot ? 9.f : 7.f) * S, (cols[i] & 0x00FFFFFF) | 0xFF000000, 20, 2 * S);
+            dl->AddCircleFilled(v, (hot ? 9.f : 7.f) * S, IM_COL32_WHITE, 0);
+            dl->AddCircle(v, (hot ? 9.f : 7.f) * S, (cols[i] & 0x00FFFFFF) | 0xFF000000, 0, 2 * S);
             dl->AddCircleFilled(v, 2 * S, (cols[i] & 0x00FFFFFF) | 0xFF000000);
         }
     }
@@ -2774,8 +2791,8 @@ static void drawGuides() {
         }
         dl->PopClipRect();
         bool hot = app.mode == M_SYM || (app.mode == M_NONE && symHit(app.hx, app.hy));
-        dl->AddCircleFilled(c, (hot ? 9.f : 7.f) * S, IM_COL32_WHITE, 20);
-        dl->AddCircle(c, (hot ? 9.f : 7.f) * S, P.ac, 20, 2 * S);
+        dl->AddCircleFilled(c, (hot ? 9.f : 7.f) * S, IM_COL32_WHITE, 0);
+        dl->AddCircle(c, (hot ? 9.f : 7.f) * S, P.ac, 0, 2 * S);
         dl->AddCircleFilled(c, 2 * S, P.ac);
     }
     for (int ax = 0; ax < 2 && !cv.symRad; ++ax) {
@@ -2784,8 +2801,8 @@ static void drawGuides() {
         ImVec2 a = ax == 0 ? scr(cv.symCx, 0) : scr(0, cv.symCy), b = ax == 0 ? scr(cv.symCx, H) : scr(W, cv.symCy);
         dashLine(dl, a, b, withA(P.ac, .35f), P.ac, 1.5f * S, 6 * S);
         dl->AddLine(h, a, P.ac, 1.5f * S);
-        dl->AddCircleFilled(h, 7 * S, IM_COL32_WHITE, 18);
-        dl->AddCircle(h, 7 * S, P.ac, 18, 2 * S);
+        dl->AddCircleFilled(h, 7 * S, IM_COL32_WHITE, 0);
+        dl->AddCircle(h, 7 * S, P.ac, 0, 2 * S);
     }
     if (!cv.selEdges.empty() && !(app.place.active && app.place.kind == 1)) {   // граница выделения: светлая линия с тёмным пунктиром
         const auto& e = cv.selEdges;
@@ -2800,7 +2817,7 @@ static void drawGuides() {
         ImVec2 ga = scr(app.gradA[0], app.gradA[1]), gb = scr(app.gradB[0], app.gradB[1]);
         dl->AddLine(ga, gb, IM_COL32(255, 255, 255, 230), 3 * S);
         dl->AddLine(ga, gb, P.ac, 1.5f * S);
-        for (ImVec2 q : {ga, gb}) { dl->AddCircleFilled(q, 6 * S, IM_COL32_WHITE, 16); dl->AddCircle(q, 6 * S, P.ac, 16, 2 * S); }
+        for (ImVec2 q : {ga, gb}) { dl->AddCircleFilled(q, 6 * S, IM_COL32_WHITE, 0); dl->AddCircle(q, 6 * S, P.ac, 0, 2 * S); }
     }
     if (app.mode == M_SEL && app.selPts.size() >= 4) {
         const auto& v = app.selPts;
@@ -2843,8 +2860,8 @@ static void drawWarp(ImDrawList* bg) {
         bool corner = p.warp == 1 || k == 0 || k == 3 || k == 12 || k == 15;
         float r = ((hot == 10 + k) ? 7.f : corner ? 5.5f : 4.5f) * S;
         ImVec2 q = warpPt(k);
-        bg->AddCircleFilled(q, r + 1.5f * S, P.ac, 16);
-        bg->AddCircleFilled(q, r, corner ? IM_COL32_WHITE : withA(IM_COL32_WHITE, .85f), 16);
+        bg->AddCircleFilled(q, r + 1.5f * S, P.ac, 0);
+        bg->AddCircleFilled(q, r, corner ? IM_COL32_WHITE : withA(IM_COL32_WHITE, .85f), 0);
     }
     if (hot >= 10) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     else if (hot == 1) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
@@ -2877,13 +2894,13 @@ static void drawPlace() {
         ImVec2 rh = rotHandle(c), m((c[0].x + c[1].x) / 2, (c[0].y + c[1].y) / 2);
         bg->AddLine(m, rh, P.ac, 1.5f * S);
         float r = (hot == 6 ? 7.5f : 6.f) * S;
-        bg->AddCircleFilled(rh, r + 1.5f * S, P.ac, 18);
-        bg->AddCircleFilled(rh, r, IM_COL32_WHITE, 18);
+        bg->AddCircleFilled(rh, r + 1.5f * S, P.ac, 0);
+        bg->AddCircleFilled(rh, r, IM_COL32_WHITE, 0);
     }
     for (int i = 0; i < 4; ++i) {
         float r = (hot == 2 + i ? 7.f : 5.5f) * S;
-        bg->AddCircleFilled(c[i], r + 1.5f * S, P.ac, 16);
-        bg->AddCircleFilled(c[i], r, IM_COL32_WHITE, 16);
+        bg->AddCircleFilled(c[i], r + 1.5f * S, P.ac, 0);
+        bg->AddCircleFilled(c[i], r, IM_COL32_WHITE, 0);
     }
     if (hot == 6) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     else if (hot >= 2) ImGui::SetMouseCursor((hot == 2 || hot == 4) ? ImGuiMouseCursor_ResizeNWSE : ImGuiMouseCursor_ResizeNESW);
@@ -2995,8 +3012,8 @@ static void overlays() {
     };
     auto badge = [&](Icon ic, float dx = 16, float dy = 14) {
         ImVec2 c(x + dx * S, y + dy * S);
-        fg->AddCircleFilled(c, 12 * S, withA(P.pn, .94f), 20);
-        fg->AddCircle(c, 12 * S, P.edge, 20, 1.f);
+        fg->AddCircleFilled(c, 12 * S, withA(P.pn, .94f), 0);
+        fg->AddCircle(c, 12 * S, P.edge, 0, 1.f);
         drawIcon(fg, c, 15 * S, ic, P.ink);
     };
     bool paintTool = tool == "draw" || tool == "fill" || tool == "gradient" || tool == "liquify";
@@ -3052,8 +3069,8 @@ static void overlays() {
         }
     } else if (tool == "pick") {
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
-        fg->AddCircle(ImVec2(x, y), 9 * S, IM_COL32(255, 255, 255, 230), 32, 3);
-        fg->AddCircle(ImVec2(x, y), 9 * S, IM_COL32(0, 0, 0, 200), 32, 1.2f);
+        fg->AddCircle(ImVec2(x, y), 9 * S, IM_COL32(255, 255, 255, 230), 0, 3);
+        fg->AddCircle(ImVec2(x, y), 9 * S, IM_COL32(0, 0, 0, 200), 0, 1.2f);
         fg->AddCircleFilled(ImVec2(x, y), 6 * S, ImGui::ColorConvertFloat4ToU32(ImVec4(app.color[0], app.color[1], app.color[2], 1)));
     } else if (tool == "fill") {
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
@@ -3069,8 +3086,8 @@ static void overlays() {
         fg->AddCircleFilled(ImVec2(x, y), 1.5f, IM_COL32(0, 0, 0, 180));
         static const Icon mi[4] = {I_LQPUSH, I_LQBLOAT, I_LQPINCH, I_LQTWIRL};
         ImVec2 ic(x + std::max(r, 10.f) * .7071f + 12 * S, y + std::max(r, 10.f) * .7071f + 12 * S);
-        fg->AddCircleFilled(ic, 12 * S, withA(P.pn, .92f), 20);
-        fg->AddCircle(ic, 12 * S, P.edge, 20, 1.f);
+        fg->AddCircleFilled(ic, 12 * S, withA(P.pn, .92f), 0);
+        fg->AddCircle(ic, 12 * S, P.edge, 0, 1.f);
         drawIcon(fg, ic, 15 * S, mi[std::clamp(app.liqMode, 0, 3)], P.ink);
     } else ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
 }
@@ -3220,8 +3237,8 @@ static bool curveEditor(AdjP& a, int ch, const std::vector<float>& hist) {
     for (int i = 0; i < n; ++i) {
         ImVec2 q = toS(X[i], Y[i]);
         bool hot = i == drag || (hov && i == near);
-        dl->AddCircleFilled(q, (hot ? 6.5f : 5.f) * S, IM_COL32_WHITE, 18);
-        dl->AddCircle(q, (hot ? 6.5f : 5.f) * S, ch == 0 ? P.ink : cols[ch], 18, 2 * S);
+        dl->AddCircleFilled(q, (hot ? 6.5f : 5.f) * S, IM_COL32_WHITE, 0);
+        dl->AddCircle(q, (hot ? 6.5f : 5.f) * S, ch == 0 ? P.ink : cols[ch], 0, 2 * S);
     }
     if (hov && near >= 0) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     return ch0;
@@ -3252,8 +3269,8 @@ static bool balSlider(const char* l, const char* r, float* v, ImU32 cl, ImU32 cr
     dl->AddRectFilledMultiColor(ImVec2(x1, cy - 2.5f * S), ImVec2(x2, cy + 2.5f * S), cl, cr, cr, cl);
     dl->AddLine(ImVec2((x1 + x2) / 2, cy - 6 * S), ImVec2((x1 + x2) / 2, cy + 6 * S), withA(P.mut, .6f), 1.5f * S);
     float kx = x1 + (*v + 1) / 2 * (x2 - x1);
-    dl->AddCircleFilled(ImVec2(kx, cy + 1 * S), kh / 2, IM_COL32(0, 0, 0, 40), 24);
-    dl->AddCircleFilled(ImVec2(kx, cy), kh / 2 - .5f * S, IM_COL32_WHITE, 24);
+    dl->AddCircleFilled(ImVec2(kx, cy + 1 * S), kh / 2, IM_COL32(0, 0, 0, 40), 0);
+    dl->AddCircleFilled(ImVec2(kx, cy), kh / 2 - .5f * S, IM_COL32_WHITE, 0);
     ImGui::PopID();
     return ch;
 }

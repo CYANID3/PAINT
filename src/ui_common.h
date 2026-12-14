@@ -46,6 +46,8 @@ void tip(const char* t);
 bool toggle(const char* label, bool* v, const char* help = nullptr);
 bool track(float* v, float lo, float hi, float full, bool log, const char* help);
 void windowShadow();
+void openToolbarEditor();   // окно «Панель инструментов»: состав и порядок кнопок
+void hueRing(ImDrawList* dl, ImVec2 c, float ri, float ro, float sat = 1, float val = 1);   // плавное кольцо оттенков со сглаженными краями
 ImVec4 V(ImU32 c);
 ImU32 withA(ImU32 c, float a);
 ImU32 cardBg();

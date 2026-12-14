@@ -67,7 +67,8 @@ static const std::vector<Action> ACTS = {
     {"rotL", "Повернуть влево", ",", false, true, "Влево"},
     {"rotR", "Повернуть вправо", ".", false, true, "Вправо"},
     {"rot0", "Сбросить поворот", "/", false, false, "Поворот 0°"},
-    {"flip", "Отразить вид", "M", false, false, "Отразить"},
+    {"flip", "Отразить вид по горизонтали", "M", false, false, "Отразить вид ↔"},
+    {"flipY", "Отразить вид по вертикали", "", false, false, "Отразить вид ↕"},
     {"selAll", "Выделить всё", "Ctrl+A", false, false, "Выделить всё"},
     {"selNone", "Снять выделение", "Ctrl+D", false, false, "Снять выделение"},
     {"selInvert", "Инвертировать выделение", "Ctrl+I", false, false, "Инверсия"},
@@ -94,8 +95,8 @@ static const std::vector<Action> ACTS = {
     {"sharpenLayer", "Резкость слоя", "", false, false, "Резкость"},
     {"noiseLayer", "Шум на слое", "", false, false, "Шум"},
     {"library", "Библиотека кистей", "", false, false, "Библиотека"},
-    {"flipH", "Отразить слой по горизонтали", "", false, false, "Отразить слой"},
-    {"flipV", "Отразить слой по вертикали", "", false, false, "Отразить ↕"},
+    {"flipH", "Отразить слой по горизонтали", "", false, false, "Слой ↔"},
+    {"flipV", "Отразить слой по вертикали", "", false, false, "Слой ↕"},
     {"lNew", "Новый слой", "Shift+N", false, false, "Новый слой"},
     {"lVec", "Новый векторный слой", "Ctrl+Shift+N", false, false, "Векторный слой"},
     {"lRaster", "Растеризовать векторный слой", "", false, false, "Растеризовать"},
@@ -130,13 +131,13 @@ void showHud(float x, float y, const std::string& s) { app.hud = s; app.hudX = x
 // ---------------------------------------------------------------- вид
 static void docToScreen(float px, float py, float& sx, float& sy) {
     float c = std::cos(app.v.r * 3.14159265f / 180), s = std::sin(app.v.r * 3.14159265f / 180);
-    float zx = app.v.z * (app.v.f ? -1 : 1), z = app.v.z;
+    float zx = app.v.z * (app.v.f ? -1 : 1), z = app.v.z * (app.v.fy ? -1 : 1);
     sx = app.v.x + c * px * zx - s * py * z;
     sy = app.v.y + s * px * zx + c * py * z;
 }
 static void screenToDoc(float sx, float sy, float& px, float& py) {
     float c = std::cos(app.v.r * 3.14159265f / 180), s = std::sin(app.v.r * 3.14159265f / 180);
-    float zx = app.v.z * (app.v.f ? -1 : 1), z = app.v.z;
+    float zx = app.v.z * (app.v.f ? -1 : 1), z = app.v.z * (app.v.fy ? -1 : 1);
     float dx = sx - app.v.x, dy = sy - app.v.y;
     px = (c * dx + s * dy) / zx;
     py = (-s * dx + c * dy) / z;
@@ -166,13 +167,38 @@ void flipView() {
     app.v.f = !app.v.f;
     pinAt(px, py, cx, cy);
 }
+void flipViewV() {   // отражение сверху вниз: так видно ошибки в рисунке, которые глаз уже «привык» не замечать
+    float cx = app.winW * .5f, cy = app.winH * .5f, px, py;
+    screenToDoc(cx, cy, px, py);
+    app.v.fy = !app.v.fy;
+    pinAt(px, py, cx, cy);
+}
+void windowLimits(int& maxW, int& maxH) {
+    SDL_Rect r{0, 0, 1280, 720};
+    SDL_DisplayID d = SDL_GetDisplayForWindow(app.win);
+    if (!d || !SDL_GetDisplayUsableBounds(d, &r)) { if (d) SDL_GetDisplayBounds(d, &r); }
+    float pd = app.win ? SDL_GetWindowPixelDensity(app.win) : 1; if (pd <= 0) pd = 1;
+    maxW = (int)std::lround(r.w * pd); maxH = (int)std::lround(r.h * pd);
+}
+void applyWindowMode() {
+    if (!app.win) return;
+    if (app.winMode == 2) { SDL_SetWindowFullscreen(app.win, true); return; }
+    SDL_SetWindowFullscreen(app.win, false);
+    if (app.winMode == 0) { SDL_MaximizeWindow(app.win); return; }
+    SDL_RestoreWindow(app.win);
+    int mw, mh; windowLimits(mw, mh);
+    float pd = SDL_GetWindowPixelDensity(app.win); if (pd <= 0) pd = 1;   // размер задан в пикселях, окно меряется в точках
+    int w = (int)std::lround(std::min(app.winPW, mw) / pd), h = (int)std::lround(std::min(app.winPH, mh) / pd);
+    SDL_SetWindowSize(app.win, w, h);
+    SDL_SetWindowPosition(app.win, SDL_WINDOWPOS_CENTERED_DISPLAY(SDL_GetDisplayForWindow(app.win)), SDL_WINDOWPOS_CENTERED_DISPLAY(SDL_GetDisplayForWindow(app.win)));
+}
 void fitView() {
     float sc = SDL_GetWindowDisplayScale(app.win) * app.uiScale;
     WorkArea wa = workArea();
     if (wa.x1 - wa.x0 < 300 * sc) { wa.x0 = 0; wa.x1 = (float)app.winW; }   // окно узкое — на всю ширину
     float l = wa.x0, r = wa.x1;
     float top = wa.y0, hh = wa.y1 - wa.y0;
-    app.v.r = 0; app.v.f = false;
+    app.v.r = 0; app.v.f = false; app.v.fy = false;
     app.v.z = std::min({(r - l - 40 * sc) / app.cv.w, (hh - 80 * sc) / (float)app.cv.h, 4.f});
     app.v.x = l + (r - l - app.cv.w * app.v.z) / 2;
     app.v.y = top + (hh - app.cv.h * app.v.z) / 2;
@@ -1827,6 +1853,7 @@ void runAction(const std::string& id) {
     else if (id == "rotR") rotBy(15);
     else if (id == "rot0") rotBy(0, true);
     else if (id == "flip") flipView();
+    else if (id == "flipY") flipViewV();
     else if (id == "lNew") cv.addLayer();
     else if (id == "lVec") { if (app.place.active) placeCommit(); cv.addVectorLayer(); }
     else if (id == "lRaster") { if (cv.active().vec) { cv.rasterizeLayer(); vecSelClear(); } else showToast("Выбран не векторный слой"); }
@@ -2507,7 +2534,7 @@ static void pointerMove(float x, float y, float p) {
             p.cx = p.cx0 + bx - ax; p.cy = p.cy0 + by - ay;
         } else if (p.drag == 6) {   // поворот; с Shift — шагами по 15°
             float csx, csy; docToScreen(p.cx, p.cy, csx, csy);
-            float r = p.rot0 + (std::atan2(y - csy, x - csx) - p.a0) * (app.v.f ? -1.f : 1.f);
+            float r = p.rot0 + (std::atan2(y - csy, x - csx) - p.a0) * (app.v.f != app.v.fy ? -1.f : 1.f);
             if (SDL_GetModState() & SDL_KMOD_SHIFT) { float st = 3.14159265f / 12; r = std::round(r / st) * st; }
             p.rot = r;
         } else if (p.drag >= 2) {
@@ -2680,7 +2707,12 @@ static ImFont* loadFont(const std::vector<const char*>& paths, float size) {
         SDL_IOStream* f = SDL_IOFromFile(p, "rb");
         if (!f) continue;
         SDL_CloseIO(f);
-        if (ImFont* ft = ImGui::GetIO().Fonts->AddFontFromFileTTF(p, size)) return ft;
+        // Чёткость: шаг между буквами — целые пиксели. Иначе каждая буква встаёт со сдвигом в долю пикселя,
+        // при выводе её размывает по двум столбцам — текст выглядит зернистым (особенно при 125 %, 150 %).
+        ImFontConfig cfg;
+        cfg.PixelSnapH = true;
+        cfg.PixelSnapV = true;
+        if (ImFont* ft = ImGui::GetIO().Fonts->AddFontFromFileTTF(p, size, &cfg)) return ft;
     }
     return nullptr;
 }
@@ -2738,7 +2770,13 @@ int main(int argc, char** argv) {
         if (!app.perfModeSaved) app.perfMode = app.gpuClass < 2;
         SDL_Log("GPU: %s / %s (класс %d)", app.gpuName.c_str(), app.gpuVendor.c_str(), app.gpuClass);
     }
-    if (!getenv("MOLBERT_WINDOWED")) SDL_MaximizeWindow(app.win);
+    {   // наименьший размер окна: панели, строка состояния и холст ещё помещаются без наложений
+        float ds = SDL_GetWindowDisplayScale(app.win); if (ds <= 0) ds = 1;
+        int mw, mh; windowLimits(mw, mh);
+        float pd = SDL_GetWindowPixelDensity(app.win); if (pd <= 0) pd = 1;
+        SDL_SetWindowMinimumSize(app.win, std::min((int)(960 * ds / pd), (int)(mw / pd)), std::min((int)(600 * ds / pd), (int)(mh / pd)));
+    }
+    if (!getenv("MOLBERT_WINDOWED")) applyWindowMode();
     SDL_SetWindowHitTest(app.win, hitTest, nullptr);
     SDL_ShowWindow(app.win);
 
@@ -2895,11 +2933,14 @@ int main(int argc, char** argv) {
         if (app.wantQuit) break;
         if (zen != app.zen) {   // только холст: полный экран без заголовка и панелей
             zen = app.zen;
-            SDL_SetWindowFullscreen(app.win, zen);
+            SDL_SetWindowFullscreen(app.win, zen || app.winMode == 2);   // из «только холста» — обратно в выбранный режим окна
             app.titleH = zen ? 0 : 36 * scale * app.uiScale;
             if (zen) showToast("Только холст. Выход — " + (app.binds["zen"].empty() ? std::string("Esc") : app.binds["zen"]) + " или Esc");
         }
         if (vs != app.vsync) { vs = app.vsync; SDL_GL_SetSwapInterval(vs ? 1 : 0); }
+        if (float ds = SDL_GetWindowDisplayScale(app.win); ds > 0 && std::fabs(ds - scale) > .001f) {
+            scale = ds; uis = -1;   // окно перенесли на монитор с другим масштабом Windows — пересобрать стиль под него
+        }
         if (dark != app.dark || uis != app.uiScale || std::memcmp(acc, app.accent, sizeof acc) != 0) {
             dark = app.dark; uis = app.uiScale; std::memcpy(acc, app.accent, sizeof acc);
             setupStyle(scale * app.uiScale); app.titleH = app.zen ? 0 : 36 * scale * app.uiScale;
@@ -2956,7 +2997,7 @@ int main(int argc, char** argv) {
         if (app.dark) glClearColor(.067f, .067f, .075f, 1); else glClearColor(.863f, .863f, .878f, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         float c = std::cos(app.v.r * 3.14159265f / 180), s = std::sin(app.v.r * 3.14159265f / 180);
-        float zx = app.v.z * (app.v.f ? -1 : 1), z = app.v.z, W = (float)app.winW, H = (float)app.winH;
+        float zx = app.v.z * (app.v.f ? -1 : 1), z = app.v.z * (app.v.fy ? -1 : 1), W = (float)app.winW, H = (float)app.winH;
         float m[9] = {2 * c * zx / W, -2 * s * z / W, 2 * app.v.x / W - 1,
                       -2 * s * zx / H, -2 * c * z / H, 1 - 2 * app.v.y / H,
                       0, 0, 1};
@@ -3360,6 +3401,15 @@ int main(int argc, char** argv) {
                 if (ui == "floatPanels") { app.panelFloat["layers"] = {90, 110}; app.panelFloat["history"] = {420, 110}; app.layouts.push_back({"Работа", layoutString()}); app.testViewMenu = getenv("MOLBERT_MENU") != nullptr; }
                 if (ui == "viewMenu") { app.grid = true; app.persp = 2; perspReset(); app.cv.symRad = 8; app.testViewMenu = true; }
                 if (ui == "tbEdit") app.testPop = "tbedit";
+                if (ui == "flipY" || ui == "flipXY") {   // отражение вида: верх холста уходит вниз (и вправо при ↔)
+                    float ax, ay, bx, by;
+                    docToScreen(0, 0, ax, ay); docToScreen((float)app.cv.w, (float)app.cv.h, bx, by);
+                    SDL_Log("flip before: top-left %.0f,%.0f bottom-right %.0f,%.0f", ax, ay, bx, by);
+                    runAction("flipY"); if (ui == "flipXY") runAction("flip");
+                    docToScreen(0, 0, ax, ay); docToScreen((float)app.cv.w, (float)app.cv.h, bx, by);
+                    float qx, qy; screenToDoc(ax, ay, qx, qy);
+                    SDL_Log("flip after: top-left %.0f,%.0f bottom-right %.0f,%.0f back %.1f,%.1f", ax, ay, bx, by, qx, qy);
+                }
                 if (ui == "spray") {   // разброс у штампов: «Листва» зелёным, «Звёзды» жёлтым, «Листья» без разброса для сравнения
                     auto strokeWith = [&](const char* name, float y, const float* c, bool spray) {
                         int bi = brushIdx(name);
@@ -3379,8 +3429,8 @@ int main(int argc, char** argv) {
                 if (ui == "popPal" || ui == "popNewBrush" || ui == "popBrush") app.testPop = ui == "popPal" ? "pal" : ui == "popNewBrush" ? "newbrush" : "brushctx";
                 if (ui == "nav" || ui == "navOwn") { navOpen(); navSetModeForTest(ui == "nav" ? 0 : 1, ui == "navOwn"); app.v.z *= 2.5f; }
                 if (ui == "radialAll") {   // все действия сразу — проверить значки
-                    app.radialItems = {"fit", "flip", "rot0", "zoomIn", "zoomOut", "lUp", "open", "save", "import", "bigger", "opMore", "zen"};
-                    openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 0;
+                    app.radialItems = {"fit", "flip", "flipY", "rot0", "zoomIn", "zoomOut", "lUp", "open", "save", "import", "bigger", "opMore"};
+                    openRadial(app.winW * .45f, app.winH * .5f); app.radial.hover = 2;
                 }
             }
             if (profN && frame > 3 && frame < 8 + profN) { app.uiAnimating = true; if (frame == 8) profT0 = now(); }

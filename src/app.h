@@ -10,7 +10,8 @@
 
 struct View {
     float x = 0, y = 0, z = 1, r = 0;   // сдвиг (экранные точки), масштаб, поворот в градусах
-    bool f = false;                     // отражение
+    bool f = false;                     // отражение слева направо
+    bool fy = false;                    // отражение сверху вниз
 };
 
 struct Action {
@@ -237,6 +238,8 @@ struct App {
     bool showStart = true, showRadialSetup = false, showExport = false, showSettings = false;
     int settingsTab = -1;       // какую вкладку открыть (-1 — не менять)
     float uiScale = 1.f;        // масштаб интерфейса
+    int winMode = 0;            // окно при запуске: 0 — развёрнуто, 1 — заданный размер, 2 — во весь экран
+    int winPW = 1600, winPH = 900;   // заданный размер окна в пикселях экрана
     float accent[3] = {1.f, .353f, .212f};   // акцентный цвет интерфейса
     bool showStartup = true;    // показывать стартовое окно при запуске
     int exportFmt = 0, jpgQ = 92;
@@ -271,6 +274,9 @@ void fitView();
 void zoomAt(float sx, float sy, float z);
 void rotBy(float deg, bool reset = false);
 void flipView();
+void flipViewV();
+void applyWindowMode();   // применить app.winMode / winPW×winPH к окну (с учётом рабочей области монитора)
+void windowLimits(int& maxW, int& maxH);   // сколько пикселей доступно на мониторе окна
 void showToast(const std::string& s);
 void showHud(float x, float y, const std::string& s);
 std::string adjText(const std::string& t);

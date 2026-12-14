@@ -179,7 +179,7 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
         char k[256];
         int ww, hh; SDL_GetWindowSize(N.win, &ww, &hh);
         std::snprintf(k, sizeof k, "%llu|%g|%g|%g|%g|%d|%d|%d|%d|%d|%d|%g|%g|%g|%d|%d|%g|%d|%d", (unsigned long long)app.cv.version, app.v.x, app.v.y, app.v.z, app.v.r,
-                      (int)app.v.f, app.winW, app.winH, app.dark, app.gray, N.mode, N.x, N.y, N.z, (int)N.flip, (int)N.fitOwn, app.panelW, ww, hh);
+                      (int)app.v.f * 2 + (int)app.v.fy, app.winW, app.winH, app.dark, app.gray, N.mode, N.x, N.y, N.z, (int)N.flip, (int)N.fitOwn, app.panelW, ww, hh);
         bool same = N.lastKey == k;
         if (same && !snap && !test && !N.force && t > N.liveUntil) return;
         N.lastKey = k;
