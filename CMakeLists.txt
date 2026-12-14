@@ -20,7 +20,7 @@ FetchContent_Declare(nanosvg GIT_REPOSITORY https://github.com/memononen/nanosvg
 FetchContent_MakeAvailable(SDL3 imgui stb nanosvg)
 
 add_executable(molbert WIN32
-  src/main.cpp src/ui.cpp src/engine.cpp src/gl.cpp src/settings.cpp src/stb_impl.cpp src/abr.cpp src/ui_brush.cpp src/ui_settings.cpp src/palette.cpp src/navigator.cpp src/datadir.cpp
+  src/main.cpp src/ui.cpp src/engine.cpp src/gl.cpp src/settings.cpp src/stb_impl.cpp src/abr.cpp src/ui_brush.cpp src/ui_settings.cpp src/palette.cpp src/navigator.cpp src/datadir.cpp src/brushimport.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)

@@ -258,7 +258,10 @@ void resolveDataDir();
 bool installTo(const std::string& dir, bool desktop, bool startMenu, bool move, std::string& err);   // true — программа перезапускается оттуда
 void usePortableHere();
 bool hasLegacyData();
-int scanBrushInbox();                 // новые файлы кистей в папке Brushes — импорт; сколько добавлено
+int scanBrushInbox();
+bool isBrushFile(const std::string& p);                                  // .gbr .gih .bundle .brushset .brush (brushimport.cpp)
+int importBrushFile(const std::string& path, std::string& err);          // сколько кистей добавлено
+int importBrushFolder(const std::string& dir, std::string& err);         // папка картинок (SAI brushtex, elemap…) — набор кистей                 // новые файлы кистей в папке Brushes — импорт; сколько добавлено
 void savePalettesToFolder();
 void loadPalettesFromFolder();
 std::string defaultInstallDir();

@@ -855,7 +855,7 @@ void openFileDialog(int kind) {
     static const SDL_DialogFileFilter fBrush[] = {{"Набор кистей Molbert", "molbrush"}};
     static const SDL_DialogFileFilter fAvi[] = {{"Видео AVI", "avi"}};
     static const SDL_DialogFileFilter fMp4[] = {{"Видео MP4", "mp4"}};
-    static const SDL_DialogFileFilter fAbr[] = {{"Кисти Photoshop", "abr"}};
+    static const SDL_DialogFileFilter fAbr[] = {{"Кисти (Photoshop, GIMP, Krita, Procreate, Molbert)", "abr;gbr;gih;bundle;brushset;brush;molbrush"}};
     static const SDL_DialogFileFilter fPal[] = {{"Палитры GIMP и Adobe", "gpl;ase"}};
     static const SDL_DialogFileFilter fGpl[] = {{"Палитра GIMP", "gpl"}};
     static SDL_DialogFileFilter fExp[1];
@@ -919,7 +919,12 @@ static bool g_dropOpened = false;  // в этом перетаскивании �
 // Один файл. x, y — куда отпустили (в окне).
 static void dropFile(const std::string& p, float x, float y) {
     SDL_PathInfo info;
-    if (SDL_GetPathInfo(p.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY) { showToast("Это папка — перетащите сами файлы"); return; }
+    if (SDL_GetPathInfo(p.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY) {   // папка картинок (например, brushtex или elemap из SAI) — набор кистей
+        std::string err;
+        int n = importBrushFolder(p, err);
+        showToast(n ? "Добавлено кистей из папки: " + std::to_string(n) : err + " — перетащите сами файлы");
+        return;
+    }
     std::string ext = extOf(p);
     if (isProject(p)) {
         if (g_dropOpened) { showToast("Molbert открывает один рисунок за раз — открыт первый"); return; }
@@ -929,6 +934,14 @@ static void dropFile(const std::string& p, float x, float y) {
         if (ext == ".abr") importAbr(p); else loadBrushes(p);
         std::string keep = app.brushDir + "Imported/" + fileStem(p) + ext;
         if (!app.brushDir.empty() && keep != p) SDL_CopyFile(p.c_str(), keep.c_str());
+        return;
+    }
+    if (isBrushFile(p)) {   // GIMP, Krita, Procreate
+        std::string err;
+        int n = importBrushFile(p, err);
+        showToast(n ? "Добавлено кистей: " + std::to_string(n) + " — набор «" + app.brushSet + "»" : err);
+        std::string keep = app.brushDir + "Imported/" + fileStem(p) + ext;
+        if (n && !app.brushDir.empty() && keep != p) SDL_CopyFile(p.c_str(), keep.c_str());
         return;
     }
     if (ext == ".gpl" || ext == ".ase") { importPalette(p); return; }   // палитра сохранится в Palettes
@@ -947,7 +960,7 @@ static void dropFile(const std::string& p, float x, float y) {
         if (ext == ".psd") showToast("PSD вставлен одной картинкой: слои PSD пока не переносятся");
         return;
     }
-    showToast("Формат «" + (ext.empty() ? fileStem(p) : ext) + "» не поддерживается. Подойдут: PNG, JPG, BMP, GIF, TGA, PSD, .molbert, кисти .abr, палитры .gpl / .ase");
+    showToast("Формат «" + (ext.empty() ? fileStem(p) : ext) + "» не поддерживается. Подойдут: картинки PNG, JPG, BMP, GIF, TGA, PSD, рисунки .molbert, кисти .abr .gbr .gih .bundle .brushset, палитры .gpl .ase");
 }
 
 static std::string pctDecode(const std::string& u) {
@@ -1131,7 +1144,12 @@ static bool processDialogs() {
         case 7: refLoad(p); break;
         case 8: if (!hasExt(p, ".molbrush")) p += ".molbrush"; showToast(saveBrushes(p) ? "Набор кистей сохранён" : "Не удалось сохранить"); break;
         case 9: loadBrushes(p); break;
-        case 11: importAbr(p); break;
+        case 11: {
+            if (hasExt(p, ".abr")) importAbr(p);
+            else if (hasExt(p, ".molbrush")) loadBrushes(p);
+            else { std::string err; int n = importBrushFile(p, err); showToast(n ? "Добавлено кистей: " + std::to_string(n) + " — набор «" + app.brushSet + "»" : err); }
+            break;
+        }
         case 12: importPalette(p); break;
         case 13: if (!hasExt(p, ".gpl")) p += ".gpl"; showToast(savePaletteGpl(p, app.pals[app.palIdx]) ? "Палитра сохранена" : "Не удалось сохранить палитру"); break;
         case 10: {

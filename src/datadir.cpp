@@ -240,11 +240,30 @@ void usePortableHere() {
 int scanBrushInbox() {
     if (app.brushDir.empty()) return 0;
     int n = 0;
+    {   // папки с картинками (например, brushtex из SAI): каждая — набор кистей, потом уезжает в Imported
+        int cnt = 0;
+        char** g = SDL_GlobDirectory(app.brushDir.c_str(), nullptr, 0, &cnt);
+        std::vector<std::string> dirs;
+        for (int i = 0; g && i < cnt; ++i) {
+            std::string f = g[i];
+            if (f.find('/') != std::string::npos || f.find('\\') != std::string::npos || f == "Shapes" || f == "Imported") continue;
+            if (isDir(app.brushDir + f)) dirs.push_back(f);
+        }
+        SDL_free(g);
+        for (auto& dname : dirs) {
+            std::string err;
+            int got = importBrushFolder(app.brushDir + dname, err);
+            n += got;
+            std::string dst = app.brushDir + "Imported/" + dname;
+            if (got && !exists(dst)) SDL_RenamePath((app.brushDir + dname).c_str(), dst.c_str());
+        }
+    }
     for (auto& f : listDir(app.brushDir)) {
         std::string p = app.brushDir + f;
         size_t before = app.brushes.size();
         if (endsWith(f, ".abr")) importAbr(p);
         else if (endsWith(f, ".molbrush")) loadBrushes(p);
+        else if (isBrushFile(f)) { std::string err; importBrushFile(p, err); }
         else continue;
         n += (int)(app.brushes.size() - before);
         std::string dst = app.brushDir + "Imported/" + f;
