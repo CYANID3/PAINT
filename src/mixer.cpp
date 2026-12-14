@@ -181,7 +181,7 @@ void mixerSection() {
     upload();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddImageRounded((ImTextureID)(intptr_t)g_tex.tex, a, ImVec2(a.x + w, a.y + h), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8 * S);
-    dl->AddRect(a, ImVec2(a.x + w, a.y + h), P.edge, 8 * S);
+    dl->AddRect(a, ImVec2(a.x + w, a.y + h), P.edge, R_MD * S);
     if (hov || act) {   // круг кисти; с Alt — пипетка
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
         bool alt = ImGui::GetIO().KeyAlt;
@@ -203,7 +203,7 @@ void mixerSection() {
         bool r = ImGui::InvisibleButton(id, ImVec2(ib, bh));
         ImGui::EndDisabled();
         bool hv = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-        dl->AddRectFilled(p, ImVec2(p.x + ib, p.y + bh), hv && enabled ? P.hv : P.fill, 8 * S);
+        dl->AddRectFilled(p, ImVec2(p.x + ib, p.y + bh), hv && enabled ? P.hv : P.fill, R_MD * S);
         drawIcon(dl, ImVec2(p.x + ib / 2, p.y + bh / 2), 16 * S, ic, enabled ? P.ink : withA(P.mut, .5f));
         if (hv) tip(t);
         return r;

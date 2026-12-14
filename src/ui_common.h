@@ -19,6 +19,9 @@ static const float PI = 3.14159265f;
 struct Pal { ImU32 pn, ws, ink, mut, ln, edge, hv, ac, card, fill, sep; };
 extern Pal P;
 extern float S;            // масштаб интерфейса
+// Радиусы скругления — единая шкала (умножаются на S): мелкие метки и клавиши, элементы управления и строки,
+// карточки и всплывающие меню, панели и окна. Вложенная фигура с отступом g — радиус внешней минус g.
+constexpr float R_SM = 6, R_MD = 8, R_LG = 12, R_XL = 16;
 extern ImFont* g_bold;     // полужирный шрифт
 
 enum Icon { I_BRUSH, I_ERASER, I_PICK, I_HAND, I_UNDO, I_REDO, I_FILE, I_KEYS, I_PLUS, I_COPY, I_MERGE, I_UP, I_DOWN, I_TRASH,
@@ -46,6 +49,8 @@ void tip(const char* t);
 bool toggle(const char* label, bool* v, const char* help = nullptr);
 bool track(float* v, float lo, float hi, float full, bool log, const char* help);
 void windowShadow();
+void mutedWrapped(const char* t);   // пояснение серым с переносом строк по ширине окна
+ImVec2 dialogCenter(float W, float H);   // центр для окна W×H: над холстом между панелями, не влезает — по центру окна
 void openToolbarEditor();   // окно «Панель инструментов»: состав и порядок кнопок
 void hueRing(ImDrawList* dl, ImVec2 c, float ri, float ro, float sat = 1, float val = 1);   // плавное кольцо оттенков со сглаженными краями
 ImVec4 V(ImU32 c);

@@ -9,7 +9,7 @@ static void pixelPreview(const Brush& b) {
     float w = ImGui::GetContentRegionAvail().x, h = 62 * S;
     ImVec2 a = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), app.dark ? COLRGB(0x1C, 0x1C, 0x1E) : COLRGB(0xFA, 0xFA, 0xFC), 10 * S);
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), app.dark ? COLRGB(0x1C, 0x1C, 0x1E) : COLRGB(0xFA, 0xFA, 0xFC), R_LG * S);
     float cell = std::clamp(3.f * S + b.size * S, 3.f * S, 12.f * S);
     int n = std::max(1, (int)std::round(b.size));
     ImU32 col = b.erase ? P.mut : ImGui::ColorConvertFloat4ToU32(ImVec4(app.color[0], app.color[1], app.color[2], b.op));
@@ -96,8 +96,8 @@ static void brushPreview(const Brush& b) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
     if (g_pv) dl->AddImageRounded((ImTextureID)(intptr_t)g_pv->compTex(), a, ImVec2(a.x + W, a.y + H), ImVec2(0, 1), ImVec2(1, 0), IM_COL32_WHITE, 8 * S);
-    else dl->AddRectFilled(a, ImVec2(a.x + W, a.y + H), IM_COL32(247, 247, 249, 255), 8 * S);
-    dl->AddRect(a, ImVec2(a.x + W, a.y + H), P.sep, 8 * S);
+    else dl->AddRectFilled(a, ImVec2(a.x + W, a.y + H), IM_COL32(247, 247, 249, 255), R_MD * S);
+    dl->AddRect(a, ImVec2(a.x + W, a.y + H), P.sep, R_MD * S);
     ImGui::Dummy(ImVec2(w, h));
 }
 
@@ -247,8 +247,8 @@ static void brushCell(int i, float w, float h) {
     bool hov = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float hv = anim(ImGui::GetItemID(), hov ? 1.f : 0.f, 26), o = anim(ImGui::GetItemID() + 7, on ? 1.f : 0.f, 22);
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), lerpCol(lerpCol(P.fill, P.hv, hv), withA(P.ac, 1), o * .16f), 8 * S);
-    if (o > 0) dl->AddRect(a, ImVec2(a.x + w, a.y + h), withA(P.ac, o), 8 * S, 0, 1.6f * S);
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), lerpCol(lerpCol(P.fill, P.hv, hv), withA(P.ac, 1), o * .16f), R_MD * S);
+    if (o > 0) dl->AddRect(a, ImVec2(a.x + w, a.y + h), withA(P.ac, o), R_MD * S, 0, 1.6f * S);
     float fs = ImGui::GetFontSize() * .86f;
     dl->PushClipRect(a, ImVec2(a.x + w - 2 * S, a.y + h), true);
     // название в две строки, если длинное
@@ -318,14 +318,14 @@ void brushesSection() {
         float cw = gw / cols, gh = rows * fh;
         ImVec2 a = ImGui::GetCursorScreenPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(a, ImVec2(a.x + gw, a.y + gh), P.fill, 9 * S);
+        dl->AddRectFilled(a, ImVec2(a.x + gw, a.y + gh), P.fill, R_MD * S);
         int cur = 0;
         for (int q = 0; q < n; ++q) if (sets[q] == app.brushSet) cur = q;
         float px = anim(ImGui::GetID("##setx"), (float)(cur % cols), 22), py = anim(ImGui::GetID("##sety"), (float)(cur / cols), 22);
         {   // белая «таблетка» выбранного набора плавно переезжает
             ImVec2 p0(a.x + px * cw + 2 * S, a.y + py * fh + 2 * S), p1(p0.x + cw - 4 * S, p0.y + fh - 4 * S);
-            dl->AddRectFilled(ImVec2(p0.x, p0.y + 1 * S), ImVec2(p1.x, p1.y + 1 * S), IM_COL32(0, 0, 0, app.dark ? 70 : 22), 7 * S);
-            dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : IM_COL32_WHITE, 7 * S);
+            dl->AddRectFilled(ImVec2(p0.x, p0.y + 1 * S), ImVec2(p1.x, p1.y + 1 * S), IM_COL32(0, 0, 0, app.dark ? 70 : 22), (R_MD - 2) * S);
+            dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : IM_COL32_WHITE, (R_MD - 2) * S);
         }
         for (int q = 0; q < n; ++q) {
             int c = q % cols, r = q / cols;
@@ -363,7 +363,7 @@ void brushesSection() {
         float h2 = anim(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.f : 0.f, 26);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImU32 lc = lerpCol(P.mut, P.ink, h2);
-        if (h2 > 0) dl->AddRectFilled(pb, ImVec2(pb.x + cw, pb.y + ch), withA(P.fill, h2), 8 * S);
+        if (h2 > 0) dl->AddRectFilled(pb, ImVec2(pb.x + cw, pb.y + ch), withA(P.fill, h2), R_MD * S);
         dashRoundRect(dl, pb, ImVec2(pb.x + cw, pb.y + ch), 8 * S, withA(lc, .55f), 1.2f * S, 4 * S, 3.5f * S);   // пунктирная рамка
         drawIcon(dl, ImVec2(pb.x + cw / 2, pb.y + ch / 2), 18 * S, I_PLUS, lc);
         tip("Новая кисть или штамп, библиотека, наборы");
@@ -489,7 +489,7 @@ static void pressureCurve(Brush& b) {
     tip("Потяните вверх — мягче (легко получить толстую линию), вниз — жёстче.\nДвойной щелчок — прямая.");
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) b.pcurve = 1;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), P.fill, 8 * S);
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), P.fill, R_MD * S);
     for (int i = 1; i < 4; ++i) {
         dl->AddLine(ImVec2(a.x + w * i / 4, a.y + 4 * S), ImVec2(a.x + w * i / 4, a.y + h - 4 * S), P.sep, 1);
         dl->AddLine(ImVec2(a.x + 4 * S, a.y + h * i / 4), ImVec2(a.x + w - 4 * S, a.y + h * i / 4), P.sep, 1);
@@ -533,7 +533,7 @@ static void bsShape(Brush& b) {
     float s = 44 * S;
     ImVec2 a = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, ImVec2(a.x + s, a.y + s), P.fill, 8 * S);
+    dl->AddRectFilled(a, ImVec2(a.x + s, a.y + s), P.fill, R_MD * S);
     if (tt.mask) dl->AddImage((ImTextureID)(intptr_t)(b.keep ? tt.color : tt.mask), ImVec2(a.x + 3 * S, a.y + 3 * S), ImVec2(a.x + s - 3 * S, a.y + s - 3 * S),
                               ImVec2(0, 0), ImVec2(1, 1), b.keep ? IM_COL32_WHITE : P.ink);
     else dl->AddCircleFilled(ImVec2(a.x + s / 2, a.y + s / 2), s * .32f, P.ink);
@@ -643,8 +643,11 @@ void brushStudio() {
     if (app.testPop == "studioShape") { section = 1; app.testPop.clear(); }
     Brush& b = app.brushes[app.cur];
     if (backupIdx != app.cur) { backup = b; backupIdx = app.cur; }
-    ImGui::SetNextWindowSize(ImVec2(940 * S, 600 * S), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    {   // не шире и не выше окна; место — над холстом, панели не перекрывает, если помещается
+        float W = std::min(940 * S, app.winW - 24 * S), H = std::min(600 * S, app.winH - app.titleH - 24 * S);
+        ImGui::SetNextWindowSize(ImVec2(W, H), ImGuiCond_Appearing);
+        ImGui::SetNextWindowPos(dialogCenter(W, H), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     bool open = true;
     bool vis = ImGui::Begin("##studio", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
@@ -673,8 +676,8 @@ void brushStudio() {
             if (ImGui::InvisibleButton("sec", ImVec2(sideW - 16 * S, 34 * S))) section = i;
             float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.f : 0.f, 26), on = anim(ImGui::GetItemID() + 1, section == i ? 1.f : 0.f, 22);
             ImGui::PopID();
-            if (on > 0) dl->AddRectFilled(a, ImVec2(a.x + sideW - 16 * S, a.y + 34 * S), withA(P.ac, .15f * on), 8 * S);
-            else if (hv > 0) dl->AddRectFilled(a, ImVec2(a.x + sideW - 16 * S, a.y + 34 * S), withA(P.hv, hv), 8 * S);
+            if (on > 0) dl->AddRectFilled(a, ImVec2(a.x + sideW - 16 * S, a.y + 34 * S), withA(P.ac, .15f * on), R_MD * S);
+            else if (hv > 0) dl->AddRectFilled(a, ImVec2(a.x + sideW - 16 * S, a.y + 34 * S), withA(P.hv, hv), R_MD * S);
             ImU32 c = lerpCol(P.ink, P.ac, on);
             drawIcon(dl, ImVec2(a.x + 18 * S, a.y + 17 * S), 16 * S, sic[i], c);
             dl->AddText(ImVec2(a.x + 34 * S, a.y + (34 * S - ImGui::GetFontSize()) / 2), c, secs[i]);
@@ -739,7 +742,7 @@ void brushStudio() {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             dl = ImGui::GetWindowDrawList();
             dl->AddImageRounded((ImTextureID)(intptr_t)g_pad->compTex(), pa, ImVec2(pa.x + PW, pa.y + PH), ImVec2(0, 1), ImVec2(1, 0), IM_COL32_WHITE, 10 * S);
-            dl->AddRect(pa, ImVec2(pa.x + PW, pa.y + PH), P.sep, 10 * S);
+            dl->AddRect(pa, ImVec2(pa.x + PW, pa.y + PH), P.sep, R_LG * S);
             if (!padUsed) {
                 const char* t = "Попробуйте кисть здесь — изменения\nв настройках видны сразу";
                 ImVec2 ts = ImGui::CalcTextSize(t);
