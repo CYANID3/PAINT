@@ -192,26 +192,54 @@ void Canvas::vecBegin(const Brush& b, Pt p, const float col[3]) {
     std::memcpy(vcur.col, col, sizeof vcur.col);
     vcur.op = std::clamp(b.op, .05f, 1.f);
     vcur.hard = std::clamp(b.hard, 0.f, 1.f);
-    vbase = read(L.t, Rect{0, 0, w, h});
-    vcov.assign(size_t(w) * h, 0);
+    vtiles.clear();
     vcopies.clear();
     vecAdd(p);
 }
 
+static const int kVT = 256;
+
+Canvas::VTile& Canvas::vtile(int tx, int ty) {
+    int key = ty * 4096 + tx;
+    auto it = vtiles.find(key);
+    if (it != vtiles.end()) return it->second;
+    VTile& t = vtiles[key];
+    t.r = Rect{tx * kVT, ty * kVT, std::min(w, (tx + 1) * kVT), std::min(h, (ty + 1) * kVT)};
+    t.base = read(active().t, t.r);
+    t.cov.assign(size_t(t.r.w()) * t.r.h(), 0);
+    return t;
+}
+
+void Canvas::vecRestoreTiles(bool clearCov) {
+    for (auto& kv : vtiles) {
+        VTile& t = kv.second;
+        write(active().t, t.r, t.base);
+        dirty.add((float)t.r.x0, (float)t.r.y0, (float)t.r.x1, (float)t.r.y1);
+        if (clearCov) std::fill(t.cov.begin(), t.cov.end(), 0);
+    }
+}
+
 void Canvas::vecPaintSeg(const VPt& a, const VPt& b) {
-    Rect full{0, 0, w, h};
-    capsule(vcov.data(), w, full, a, b, vcur.hard);
     FRect f; f.add(std::min(a.x, b.x) - std::max(a.r, b.r) - 2, std::min(a.y, b.y) - std::max(a.r, b.r) - 2, std::max(a.x, b.x) + std::max(a.r, b.r) + 2, std::max(a.y, b.y) + std::max(a.r, b.r) + 2);
     Rect r = clampR(f);
     if (r.empty()) return;
     vbox.add(f.x0, f.y0, f.x1, f.y1);
-    std::vector<uint8_t> px(size_t(r.w()) * r.h() * 4), cv(size_t(r.w()) * r.h());
-    for (int y = r.y0; y < r.y1; ++y) {
-        std::memcpy(&px[size_t(y - r.y0) * r.w() * 4], &vbase[(size_t(y) * w + r.x0) * 4], size_t(r.w()) * 4);
-        std::memcpy(&cv[size_t(y - r.y0) * r.w()], &vcov[size_t(y) * w + r.x0], r.w());
-    }
-    blendCov(px.data(), cv.data(), cv.size(), vcur);
-    write(active().t, r, px);
+    for (int ty = r.y0 / kVT; ty <= (r.y1 - 1) / kVT; ++ty)
+        for (int tx = r.x0 / kVT; tx <= (r.x1 - 1) / kVT; ++tx) {
+            VTile& t = vtile(tx, ty);
+            int TW = t.r.w();
+            capsule(t.cov.data(), TW, t.r, a, b, vcur.hard);
+            Rect q{std::max(r.x0, t.r.x0), std::max(r.y0, t.r.y0), std::min(r.x1, t.r.x1), std::min(r.y1, t.r.y1)};
+            if (q.empty()) continue;
+            std::vector<uint8_t> px(size_t(q.w()) * q.h() * 4), cv(size_t(q.w()) * q.h());
+            for (int y = q.y0; y < q.y1; ++y) {
+                size_t o = size_t(y - t.r.y0) * TW + (q.x0 - t.r.x0);
+                std::memcpy(&px[size_t(y - q.y0) * q.w() * 4], &t.base[o * 4], size_t(q.w()) * 4);
+                std::memcpy(&cv[size_t(y - q.y0) * q.w()], &t.cov[o], q.w());
+            }
+            blendCov(px.data(), cv.data(), cv.size(), vcur);
+            write(active().t, q, px);
+        }
     dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
 }
 
@@ -256,16 +284,7 @@ void Canvas::vecPath(const std::vector<Pt>& pts) {   // прямая и фигу
         for (size_t i = 1; i < pts.size(); ++i) vecAdd(pts[i]);
         return;
     }
-    if (vbox.set) {
-        Rect r = clampR(vbox);
-        std::vector<uint8_t> px(size_t(r.w()) * r.h() * 4);
-        for (int y = r.y0; y < r.y1; ++y) {
-            std::memcpy(&px[size_t(y - r.y0) * r.w() * 4], &vbase[(size_t(y) * w + r.x0) * 4], size_t(r.w()) * 4);
-            std::memset(&vcov[size_t(y) * w + r.x0], 0, r.w());
-        }
-        write(active().t, r, px);
-        dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
-    }
+    vecRestoreTiles(true);
     vbox = FRect{};
     vcopies.clear();
     for (auto& p : pts) vecAdd(p);
@@ -283,7 +302,7 @@ void Canvas::vecEnd(bool cancel) {
     }
     vdraw = false;
     if (cancel || vcopies.empty() || vcopies[0].pts.empty()) {
-        if (vbox.set) { Rect r = clampR(vbox); write(L.t, r, [&] { std::vector<uint8_t> px(size_t(r.w()) * r.h() * 4); for (int y = r.y0; y < r.y1; ++y) std::memcpy(&px[size_t(y - r.y0) * r.w() * 4], &vbase[(size_t(y) * w + r.x0) * 4], size_t(r.w()) * 4); return px; }()); dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1); }
+        vecRestoreTiles(false);
     } else {
         std::vector<VStroke> before = L.vs;
         for (auto& c : vcopies) {
@@ -301,7 +320,7 @@ void Canvas::vecEnd(bool cancel) {
         vecCommit(L, std::move(before), vbox, sb.name.empty() ? "Линия" : sb.name.c_str());
     }
     vcur = VStroke{}; vcopies.clear();
-    vbase.clear(); vbase.shrink_to_fit(); vcov.clear(); vcov.shrink_to_fit();
+    vtiles.clear();
 }
 
 // Ластик: задетая линия убирается целиком или от ближайшего пересечения до ближайшего пересечения.

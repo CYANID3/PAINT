@@ -352,7 +352,10 @@ private:
     std::vector<VStroke> vcopies;
     int symPoints(float x, float y, float* xs, float* ys) const;   // точка и её отражения при симметрии
     std::vector<VStroke> vorig;
-    std::vector<uint8_t> vbase, vcov;
+    struct VTile { Rect r; std::vector<uint8_t> base, cov; };   // кусок слоя 256×256 под линией: пиксели до линии и покрытие
+    std::unordered_map<int, VTile> vtiles;                         // читаются с видеокарты, только когда линия до них дошла
+    VTile& vtile(int tx, int ty);
+    void vecRestoreTiles(bool clearCov);                           // вернуть слой как до линии
     FRect vbox;
     void vecBegin(const Brush& b, Pt p, const float col[3]);
     void vecAdd(Pt p);

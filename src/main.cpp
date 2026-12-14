@@ -3277,6 +3277,21 @@ int main(int argc, char** argv) {
                     long lasso = app.cv.fillPoly(poly, blue, 1);
                     SDL_Log("fillGap: leak=%ld tight=%ld lasso=%ld", leak, tight, lasso);
                 }
+                if (ui == "vectorBig") {   // начало линии на холсте 8000×8000 не должно ждать копирования слоя
+                    Canvas& cv = app.cv;
+                    cv.newDoc(8000, 8000); cv.addVectorLayer();
+                    Brush b = app.brushes[0]; b.size = 20; b.erase = false; b.kind = K_NORMAL; b.pixel = false; b.stab = 0;
+                    cv.update(); glFinish();
+                    double t0 = now();
+                    cv.beginStroke(b, {4000, 4000, 1}, app.color, TipTex{});
+                    glFinish();
+                    double t1 = now();
+                    for (int i = 1; i <= 200; ++i) cv.moveStroke({4000.f + i * 15, 4000.f + i * 5, 1});
+                    glFinish();
+                    double t2 = now();
+                    cv.endStroke(); glFinish();
+                    SDL_Log("vectorBig: begin %.1f ms, 200 moves %.1f ms, end %.1f ms, strokes=%zu", (t1 - t0) * 1000, (t2 - t1) * 1000, (now() - t2) * 1000, cv.active().vs.size());
+                }
                 if (ui == "vector") {   // векторный слой: три линии, ластик до пересечения, сдвиг, толщина, отмена, файл
                     Canvas& cv = app.cv;
                     cv.addVectorLayer();
