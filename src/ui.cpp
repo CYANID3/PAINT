@@ -772,6 +772,43 @@ static void viewMenu() {
     menuRow("minimap", I_MAP, "Миникарта", app.showMap);
     menuRow("navigator", I_NAV, "Навигатор в окне", navIsOpen());
     menuSep();
+    {   // раскладки панелей: сохранить текущую, переключиться, вернуть обычную
+        static bool naming = false;
+        static char nbuf[48];
+        popHeader("Раскладка панелей");
+        std::string cur = layoutString();
+        int del = -1;
+        for (size_t i = 0; i < app.layouts.size(); ++i) {
+            ImGui::PushID((int)i);
+            if (popItem(I_LAYOUT, app.layouts[i].name.c_str(), nullptr, app.layouts[i].data == cur, true, 300 * S)) { applyLayoutString(app.layouts[i].data); if (!app.menuStay) ImGui::CloseCurrentPopup(); }
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) del = (int)i;
+            if (ImGui::IsItemHovered()) tip("Правая кнопка — удалить раскладку");
+            ImGui::PopID();
+        }
+        if (del >= 0) { app.layouts.erase(app.layouts.begin() + del); saveSettings(); }
+        if (naming) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 8 * S);
+            ImGui::SetNextItemWidth(284 * S);
+            if (!ImGui::IsAnyItemActive()) ImGui::SetKeyboardFocusHere();
+            if (ImGui::InputTextWithHint("##lname", "Название, Enter — сохранить", nbuf, sizeof nbuf, ImGuiInputTextFlags_EnterReturnsTrue)) {
+                std::string n = nbuf;
+                for (char& c : n) if (c == '|') c = ' ';
+                if (!n.empty()) {
+                    bool found = false;
+                    for (auto& l : app.layouts) if (l.name == n) { l.data = cur; found = true; }
+                    if (!found && app.layouts.size() < 16) app.layouts.push_back({n, cur});
+                    saveSettings(); showToast("Раскладка «" + n + "» сохранена");
+                }
+                naming = false;
+            }
+        } else if (popItem(I_PLUS, "Сохранить текущую…", nullptr, false, true, 300 * S)) { naming = true; std::snprintf(nbuf, sizeof nbuf, "Раскладка %d", (int)app.layouts.size() + 1); }
+        if (popItem(I_ROTL, "Обычная раскладка", nullptr, false, true, 300 * S)) {
+            applyLayoutString("order=color,brushes,brush,layers,ref,history,;col=;float=;w=300;panel=1");
+            if (!app.menuStay) ImGui::CloseCurrentPopup();
+        }
+        tip("Все разделы — в правой панели, по порядку, развёрнуты");
+    }
+    menuSep();
     menuRow("flip", I_SWAP, "Отразить вид", app.v.f);
     menuRow("rot0", I_ROTL, "Сбросить поворот");
     menuRow("fit", I_FIT, "Вписать холст");
@@ -1463,6 +1500,84 @@ static void historySection() {
     grpEnd();
 }
 
+struct Sec { const char* id; const char* title; void (*fn)(); };
+static const std::vector<Sec>& panelSecs() {
+    static const std::vector<Sec> v = {{"color", "Цвет", colorSection}, {"brushes", "Кисти", brushesSection}, {"brush", "Свойства кисти", brushSection},
+                                       {"layers", "Слои", layerSection}, {"ref", "Референс", refSection}, {"history", "История", historySection}};
+    return v;
+}
+static std::string g_floatMenu;   // раздел, по заголовку которого щёлкнули правой кнопкой
+
+// Меню заголовка раздела: отдельным окном / обратно в панель.
+static void sectionMenu(const std::string& id, bool floating) {
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { g_floatMenu = id; ImGui::OpenPopup("##secmenu"); }
+    if (g_floatMenu != id) return;
+    if (ImGui::BeginPopup("##secmenu")) {
+        windowShadow();
+        if (!floating && popItem(I_WINDOW, "Отдельным окном")) {
+            ImVec2 m = ImGui::GetMousePos();
+            app.panelFloat[id] = {std::max(80.f, (m.x - app.panelW * S - 40 * S)) / S, m.y / S};
+            saveSettings(); ImGui::CloseCurrentPopup();
+        }
+        if (floating && popItem(I_DOCK, "Вернуть в панель")) { app.panelFloat.erase(id); saveSettings(); ImGui::CloseCurrentPopup(); }
+        popSep();
+        bool c = app.panelCollapsed[id];
+        if (popItem(I_CHEVRON, c ? "Развернуть" : "Свернуть")) { app.panelCollapsed[id] = !c; saveSettings(); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+}
+
+// Разделы, вынесенные отдельными окнами поверх холста: таскать за заголовок, кнопка — обратно в панель.
+static void floatingPanels() {
+    if (app.zen) return;
+    std::vector<std::string> back;
+    for (auto& [id, pos] : app.panelFloat) {
+        const Sec* sec = nullptr;
+        for (auto& sc : panelSecs()) if (id == sc.id) sec = &sc;
+        if (!sec) continue;
+        float w = app.panelW * S, hh = 34 * S;
+        ImVec2 p(std::clamp(pos[0] * S, 0.f, app.winW - 120 * S), std::clamp(pos[1] * S, app.titleH, app.winH - 60 * S));
+        ImGui::SetNextWindowPos(p, ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0), ImVec2(w, app.winH - p.y - 12 * S));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * S, 6 * S));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * S);
+        std::string wid = "##float_" + id;
+        ImGui::Begin(wid.c_str(), nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav);
+        windowShadow();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * S, 6 * S));
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        float fw = ImGui::GetContentRegionAvail().x;
+        ImVec2 hp = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("fhdr", ImVec2(fw - 30 * S, hh));
+        bool hov = ImGui::IsItemHovered();
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 2 * S)) {   // тянуть окно за заголовок
+            ImVec2 d = ImGui::GetIO().MouseDelta;
+            pos[0] += d.x / S; pos[1] += d.y / S;
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        } else if (ImGui::IsItemDeactivated() && ImGui::GetMouseDragDelta(0).x == 0 && ImGui::GetMouseDragDelta(0).y == 0) app.panelCollapsed[id] = !app.panelCollapsed[id];
+        if (ImGui::IsItemDeactivated()) saveSettings();
+        if (hov) tip("Тяните — переставить окно. Щелчок — свернуть.\nПравая кнопка — вернуть в панель.");
+        sectionMenu(id, true);
+        bool collapsed = app.panelCollapsed[id];
+        sectionHeader(dl, hp, fw - 30 * S, hh, sec->title, collapsed, hov, false);
+        ImGui::SameLine(0, 4 * S);
+        {   // кнопка «в панель»
+            ImVec2 b = ImGui::GetCursorScreenPos();
+            if (ImGui::InvisibleButton("dock", ImVec2(26 * S, hh))) back.push_back(id);
+            bool bh = ImGui::IsItemHovered();
+            if (bh) dl->AddRectFilled(ImVec2(b.x, b.y + 4 * S), ImVec2(b.x + 26 * S, b.y + hh - 4 * S), P.fill, 6 * S);
+            drawIcon(dl, ImVec2(b.x + 13 * S, b.y + hh / 2), 15 * S, I_DOCK, bh ? P.ink : P.mut);
+            if (bh) tip("Вернуть в панель");
+        }
+        if (!collapsed) { sec->fn(); ImGui::Dummy(ImVec2(0, 2 * S)); }
+        ImGui::PopStyleVar();
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+    }
+    for (auto& id : back) app.panelFloat.erase(id);
+    if (!back.empty()) saveSettings();
+}
+
 static void panel() {
     float w = app.panelW * S, top = app.titleH + 12 * S;
     ImGui::SetNextWindowPos(ImVec2(app.winW - 12 * S, top), ImGuiCond_Always, ImVec2(1, 0));
@@ -1473,9 +1588,7 @@ static void panel() {
     ImGui::PopStyleVar();
     windowShadow();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * S, 6 * S));
-    struct Sec { const char* id; const char* title; void (*fn)(); };
-    static const Sec secs[] = {{"color", "Цвет", colorSection}, {"brushes", "Кисти", brushesSection}, {"brush", "Свойства кисти", brushSection},
-                               {"layers", "Слои", layerSection}, {"ref", "Референс", refSection}, {"history", "История", historySection}};
+    const auto& secs = panelSecs();
     auto& order = app.panelOrder;
     order.erase(std::remove(order.begin(), order.end(), std::string("pen")), order.end());   // перо — в настройках, не дублируем
     bool dragging = !g_dragSec.empty();
@@ -1488,7 +1601,7 @@ static void panel() {
     for (size_t k = 0; k < order.size(); ++k) {
         const Sec* sec = nullptr;
         for (auto& sc : secs) if (order[k] == sc.id) sec = &sc;
-        if (!sec) continue;
+        if (!sec || app.panelFloat.count(sec->id)) continue;   // вынесен отдельным окном
         ImGui::PushID(sec->id);
         bool collapsed = app.panelCollapsed[sec->id];
         ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -1507,7 +1620,8 @@ static void panel() {
             g_dragSec.clear();
             saveSettings();
         }
-        if (!dragging) tip("Щелчок — свернуть или развернуть.\nПотяните вверх или вниз, чтобы переставить раздел.");
+        if (!dragging) tip("Щелчок — свернуть или развернуть.\nПотяните вверх или вниз, чтобы переставить раздел,\nили влево на холст — отдельным окном. Правая кнопка — меню.");
+        sectionMenu(sec->id, false);
         if (g_dragSec == sec->id) {   // место, куда встанет раздел
             ImVec2 a(pos.x, ay);
             dl->AddRectFilled(a, ImVec2(a.x + fw, a.y + hh), withA(P.ac, .10f), 10 * S);
@@ -1547,7 +1661,20 @@ static void panel() {
     }
     if (!g_dragSec.empty()) {
         app.uiAnimating = true;   // заголовок под курсором — рисуем каждый кадр
-        if (ImGui::IsMouseDown(0)) {
+        ImVec2 mp = ImGui::GetIO().MousePos;
+        bool outside = mp.x < ImGui::GetWindowPos().x - 50 * S;   // увели на холст — станет отдельным окном
+        if (ImGui::IsMouseDown(0) && outside) {
+            const Sec* ds = nullptr;
+            for (auto& sc : secs) if (g_dragSec == sc.id) ds = &sc;
+            ImDrawList* fg = ImGui::GetForegroundDrawList();
+            ImVec2 a(mp.x - fw * .5f, mp.y - hh * .5f);
+            if (ds) sectionHeader(fg, a, fw, hh, ds->title, true, false, true);
+            dashRoundRect(fg, ImVec2(a.x - 6 * S, a.y - 6 * S), ImVec2(a.x + fw + 6 * S, a.y + hh + 80 * S), 14 * S, withA(P.ac, .8f), 2 * S, 8 * S, 6 * S);
+            fg->AddText(ImVec2(a.x + 8 * S, a.y + hh + 12 * S), P.ac, "Отпустите — отдельным окном");
+        } else if (!ImGui::IsMouseDown(0) && outside) {
+            app.panelFloat[g_dragSec] = {(mp.x - fw * .5f) / S, (mp.y - hh * .5f) / S};
+            g_dragSec.clear(); saveSettings();
+        } else if (ImGui::IsMouseDown(0)) {
             float gy = std::clamp(ImGui::GetIO().MousePos.y - g_dragGrab, firstY - 6 * S, lastY + 6 * S);
             const Sec* ds = nullptr;
             for (auto& sc : secs) if (g_dragSec == sc.id) ds = &sc;
@@ -3249,6 +3376,7 @@ void drawUI() {
     drawGuides();
     fillLassoPreview();
     if (!app.zen) { titleBar(); panel(); statusBar(); selectionBar(); }
+    floatingPanels();
     minimap();
     toolbar();   // в режиме «только холст» остаётся одна левая панель
     fileWindow(true);

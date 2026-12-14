@@ -181,6 +181,14 @@ static void generalPage() {
     row("Записывать таймлапс", "Процесс рисования сохраняется в файл. Видео — «Файл → Таймлапс…».", 36 * S);
     if (switchCtl("tl", &app.timelapse)) saveSettings();
     rowEnd();
+#ifdef _WIN32
+    row("Формат таймлапса", "MP4 — открывается везде, файл меньше. AVI — если MP4 не проигрывается.", 220 * S);
+    {
+        static const char* tf[2] = {"AVI", "MP4"};
+        if (segmented("tlfmt", tf, 2, &app.tlFormat, 220 * S)) saveSettings();
+    }
+    rowEnd();
+#endif
     row("Размер нового холста", "Предлагается в окне «Новый холст».", 220 * S);
     ImGui::SetNextItemWidth(96 * S); ImGui::InputInt("##dw", &app.newW, 0); ImGui::SameLine(); ImGui::TextDisabled("×"); ImGui::SameLine();
     ImGui::SetNextItemWidth(96 * S); ImGui::InputInt("##dh", &app.newH, 0);

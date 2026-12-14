@@ -22,6 +22,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <urlmon.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
 #endif
 
 App app;
@@ -850,6 +854,7 @@ void openFileDialog(int kind) {
     static const SDL_DialogFileFilter fProj[] = {{"Проект Molbert", "molbert"}};
     static const SDL_DialogFileFilter fBrush[] = {{"Набор кистей Molbert", "molbrush"}};
     static const SDL_DialogFileFilter fAvi[] = {{"Видео AVI", "avi"}};
+    static const SDL_DialogFileFilter fMp4[] = {{"Видео MP4", "mp4"}};
     static const SDL_DialogFileFilter fAbr[] = {{"Кисти Photoshop", "abr"}};
     static const SDL_DialogFileFilter fPal[] = {{"Палитры GIMP и Adobe", "gpl;ase"}};
     static const SDL_DialogFileFilter fGpl[] = {{"Палитра GIMP", "gpl"}};
@@ -862,7 +867,7 @@ void openFileDialog(int kind) {
     case 11: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fAbr, 1, nullptr, false); break;
     case 12: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fPal, 1, nullptr, false); break;
     case 13: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fGpl, 1, nullptr); break;
-    case 10: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fAvi, 1, nullptr); break;
+    case 10: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, app.tlFormat == 1 ? fMp4 : fAvi, 1, nullptr); break;
     case 1: case 4: case 5: case 6: case 7: SDL_ShowOpenFileDialog(dlgCallback, ud, app.win, fImg, 1, nullptr, false); break;
     case 2: SDL_ShowSaveFileDialog(dlgCallback, ud, app.win, fProj, 1, app.docPath.empty() ? nullptr : app.docPath.c_str()); break;
     case 3:
@@ -879,6 +884,8 @@ static bool hasExt(std::string p, const char* ext) {
 }
 
 static bool isProject(const std::string& p) { return hasExt(p, ".molbert"); }
+
+static std::atomic<int> g_workers{0};   // фоновые задачи (сохранение, видео, загрузка картинок)
 
 // ---------------------------------------------------------------- перетаскивание файлов, картинок и ссылок
 void importAbr(const std::string& path);
@@ -1127,7 +1134,12 @@ static bool processDialogs() {
         case 11: importAbr(p); break;
         case 12: importPalette(p); break;
         case 13: if (!hasExt(p, ".gpl")) p += ".gpl"; showToast(savePaletteGpl(p, app.pals[app.palIdx]) ? "Палитра сохранена" : "Не удалось сохранить палитру"); break;
-        case 10: if (!hasExt(p, ".avi")) p += ".avi"; saveTimelapse(p); break;
+        case 10: {
+            const char* ext = app.tlFormat == 1 ? ".mp4" : ".avi";
+            if (!hasExt(p, ext)) p += ext;
+            saveTimelapse(p);
+            break;
+        }
         case 4: loadTipFromImage(p, 0); break;
         case 5: loadTipFromImage(p, 1); break;
         case 6: loadTipFromImage(p, 2); break;
@@ -1143,7 +1155,6 @@ void saveProject(bool as) {
 }
 
 // ---------------------------------------------------------------- фоновые задачи
-static std::atomic<int> g_workers{0};
 static std::atomic<bool> g_autosaving{false};
 
 static std::string autosavePath() { return app.autoDir + "autosave.molbert"; }
@@ -1279,6 +1290,69 @@ static bool writeAvi(const std::string& path, const std::vector<std::vector<uint
     return SDL_SaveFile(path.c_str(), o.data(), o.size());
 }
 
+#ifdef _WIN32
+// MP4 (H.264) через Media Foundation — кодировщик есть в Windows 10 и 11.
+static bool writeMp4(const std::string& path, const std::vector<std::vector<uint8_t>>& frames, int w, int h, int fps) {
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);   // фоновый поток: COM нужен Media Foundation
+    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_FULL))) { if (SUCCEEDED(com)) CoUninitialize(); return false; }
+    bool ok = false;
+    IMFSinkWriter* sw = nullptr;
+    IMFMediaType *out = nullptr, *in = nullptr;
+    DWORD si = 0;
+    int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring wp(n, L'\0'); MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wp.data(), n);
+    do {
+        if (FAILED(MFCreateSinkWriterFromURL(wp.c_str(), nullptr, nullptr, &sw))) break;
+        MFCreateMediaType(&out);
+        out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+        out->SetUINT32(MF_MT_AVG_BITRATE, (UINT32)std::clamp(w * h * fps / 3, 800000, 12000000));
+        out->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        MFSetAttributeSize(out, MF_MT_FRAME_SIZE, w, h);
+        MFSetAttributeRatio(out, MF_MT_FRAME_RATE, fps, 1);
+        MFSetAttributeRatio(out, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        if (FAILED(sw->AddStream(out, &si))) break;
+        MFCreateMediaType(&in);
+        in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+        in->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        in->SetUINT32(MF_MT_DEFAULT_STRIDE, (UINT32)(w * 4));   // строки сверху вниз
+        MFSetAttributeSize(in, MF_MT_FRAME_SIZE, w, h);
+        MFSetAttributeRatio(in, MF_MT_FRAME_RATE, fps, 1);
+        MFSetAttributeRatio(in, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        if (FAILED(sw->SetInputMediaType(si, in, nullptr))) break;
+        if (FAILED(sw->BeginWriting())) break;
+        const LONGLONG dur = 10000000LL / fps;
+        bool good = true;
+        for (size_t i = 0; i < frames.size() && good; ++i) {
+            int iw, ih, c;
+            uint8_t* img = stbi_load_from_memory(frames[i].data(), (int)frames[i].size(), &iw, &ih, &c, 3);
+            if (!img || iw != w || ih != h) { if (img) stbi_image_free(img); continue; }
+            IMFMediaBuffer* buf = nullptr; IMFSample* smp = nullptr;
+            good = SUCCEEDED(MFCreateMemoryBuffer(DWORD(w * h * 4), &buf));
+            BYTE* d = nullptr;
+            if (good && SUCCEEDED(buf->Lock(&d, nullptr, nullptr))) {
+                for (size_t k = 0; k < size_t(w) * h; ++k) { d[k * 4] = img[k * 3 + 2]; d[k * 4 + 1] = img[k * 3 + 1]; d[k * 4 + 2] = img[k * 3]; d[k * 4 + 3] = 255; }
+                buf->Unlock();
+                buf->SetCurrentLength(DWORD(w * h * 4));
+                good = SUCCEEDED(MFCreateSample(&smp)) && SUCCEEDED(smp->AddBuffer(buf)) && SUCCEEDED(smp->SetSampleTime(LONGLONG(i) * dur)) &&
+                       SUCCEEDED(smp->SetSampleDuration(dur)) && SUCCEEDED(sw->WriteSample(si, smp));
+            } else good = false;
+            if (smp) smp->Release();
+            if (buf) buf->Release();
+            stbi_image_free(img);
+        }
+        ok = good && SUCCEEDED(sw->Finalize());
+    } while (false);
+    if (in) in->Release();
+    if (out) out->Release();
+    if (sw) sw->Release();
+    MFShutdown();
+    if (SUCCEEDED(com)) CoUninitialize();
+    return ok;
+}
+#endif
+
 static void saveTimelapse(const std::string& path) {
     std::vector<std::vector<uint8_t>> frames;
     { std::lock_guard<std::mutex> lk(app.cv.tlMx); frames = app.cv.tl; }
@@ -1307,8 +1381,21 @@ static void saveTimelapse(const std::string& path) {
         }
         int fps = std::clamp((int)frames.size() / 15, 6, 30);
         for (int i = 0; i < fps * 2; ++i) frames.push_back(frames.back());   // готовый рисунок пару секунд
-        bool ok = writeAvi(path, frames, w, h, fps);
-        { std::lock_guard<std::mutex> lk(g_toastMx); g_pendingToast = ok ? "Таймлапс сохранён" : "Не удалось сохранить видео"; }
+        bool ok = false;
+        std::string msg;
+#ifdef _WIN32
+        if (hasExt(path, ".mp4")) {
+            ok = writeMp4(path, frames, w, h, fps);
+            if (!ok) {   // кодировщика нет (например, Windows N без медиа-компонентов) — сохраняем AVI рядом
+                std::string avi = path.substr(0, path.size() - 4) + ".avi";
+                ok = writeAvi(avi, frames, w, h, fps);
+                msg = ok ? "MP4 не получилось — сохранено в AVI рядом" : "";
+            }
+        } else
+#endif
+        ok = writeAvi(path, frames, w, h, fps);
+        if (msg.empty()) msg = ok ? "Таймлапс сохранён" : "Не удалось сохранить видео";
+        { std::lock_guard<std::mutex> lk(g_toastMx); g_pendingToast = msg; }
         --g_workers;
     }).detach();
 }
@@ -3037,6 +3124,7 @@ int main(int argc, char** argv) {
                     app.cv.selectLayer(1);
                     runAction("gradMap");
                 }
+                if (ui == "floatPanels") { app.panelFloat["layers"] = {90, 110}; app.panelFloat["history"] = {420, 110}; app.layouts.push_back({"Работа", layoutString()}); app.testViewMenu = getenv("MOLBERT_MENU") != nullptr; }
                 if (ui == "viewMenu") { app.grid = true; app.persp = 2; perspReset(); app.cv.symRad = 8; app.testViewMenu = true; }
                 if (ui == "popPal" || ui == "popNewBrush" || ui == "popBrush") app.testPop = ui == "popPal" ? "pal" : ui == "popNewBrush" ? "newbrush" : "brushctx";
                 if (ui == "nav" || ui == "navOwn") { navOpen(); navSetModeForTest(ui == "nav" ? 0 : 1, ui == "navOwn"); app.v.z *= 2.5f; }

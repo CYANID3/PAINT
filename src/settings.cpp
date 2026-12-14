@@ -149,7 +149,7 @@ void loadSettings() {
     app.panelCollapsed = {{"ref", true}};
     g_explicitBinds.clear();
     app.recent = {{.11f, .11f, .13f}, {1, 1, 1}, {1, .35f, .21f}, {.18f, .44f, .93f}, {.95f, .76f, .31f}, {.23f, .62f, .36f}};
-    app.pals.clear(); app.palIdx = 0; app.gmUser.clear();
+    app.pals.clear(); app.palIdx = 0; app.gmUser.clear(); app.layouts.clear(); app.panelFloat.clear();
     size_t n = 0;
     char* data = (char*)SDL_LoadFile(path().c_str(), &n);
     if (!data) { app.palette(); fixBindConflicts(); return; }
@@ -241,6 +241,7 @@ void loadSettings() {
         else if (k == "wandAll") app.wandAll = v == "1";
         else if (k == "autosaveMin") app.autosaveMin = std::clamp(std::atoi(v.c_str()), 0, 60);
         else if (k == "timelapse") app.timelapse = v == "1";
+        else if (k == "tlFormat") app.tlFormat = std::clamp(std::atoi(v.c_str()), 0, 1);
         else if (k == "perspSnap") app.perspSnap = v == "1";
         else if (k == "uiScale") { f(app.uiScale); app.uiScale = std::clamp(app.uiScale, .75f, 1.75f); }
         else if (k == "showStartup") app.showStartup = v == "1";
@@ -268,6 +269,11 @@ void loadSettings() {
             for (auto* kn : known) if (std::find(o.begin(), o.end(), kn) == o.end()) o.push_back(kn);
             app.panelOrder = o;
         } else if (k.rfind("collapsed.", 0) == 0) app.panelCollapsed[k.substr(10)] = v == "1";
+        else if (k == "float") {   // id x y|…
+            app.panelFloat.clear();
+            for (auto& x : split(v, '|')) { char id[32]; float fx, fy; if (std::sscanf(x.c_str(), "%31s %f %f", id, &fx, &fy) == 3) app.panelFloat[id] = {fx, fy}; }
+        }
+        else if (k == "layout") { size_t bar = v.find('|'); if (bar != std::string::npos && app.layouts.size() < 16) app.layouts.push_back({v.substr(0, bar), v.substr(bar + 1)}); }
     }
     if (!br.empty()) app.brushes = br;
     else brushVer = 1000;   // кистей в настройках нет — стандартные уже новые, переносить нечего
@@ -368,6 +374,7 @@ void saveSettingsNow() {
     o += "brushVer=13\n";
     o += "selEdge=" + std::to_string(app.selEdge) + "\n";
     o += "nav=" + std::to_string(app.navX) + " " + std::to_string(app.navY) + " " + std::to_string(app.navW) + " " + std::to_string(app.navH) + "\nnavOpen=" + std::string(app.navOpen ? "1" : "0") + "\n";
+    o += "tlFormat=" + std::to_string(app.tlFormat) + "\n";
     o += std::string("menuStay=") + (app.menuStay ? "1" : "0") + "\n";
     o += std::string("pxPerfect=") + (app.pxPerfect ? "1" : "0") + "\npxGrid=" + (app.pxGrid ? "1" : "0") + "\ncrispZoom=" + (app.crispZoom ? "1" : "0") + "\n";
     o += "symRays=" + std::to_string(app.symRays) + "\nsymKaleido=" + std::string(app.symKaleido ? "1" : "0") + "\n";
@@ -393,6 +400,9 @@ void saveSettingsNow() {
     o += "exportFmt=" + std::to_string(app.exportFmt) + "\njpgQ=" + std::to_string(app.jpgQ) + "\n";
     o += "radial=";
     for (auto& r : app.radialItems) o += r + "|";
+    o += "\nfloat=";
+    for (auto& [id, pos] : app.panelFloat) { std::snprintf(buf, sizeof buf, "%s %g %g|", id.c_str(), pos[0], pos[1]); o += buf; }
+    for (auto& l : app.layouts) o += "\nlayout=" + l.name + "|" + l.data;
     o += "\npanelOrder=";
     for (auto& r : app.panelOrder) o += r + "|";
     o += "\n";
@@ -401,4 +411,39 @@ void saveSettingsNow() {
     std::string tmp = path() + ".tmp";
     if (!SDL_SaveFile(tmp.c_str(), o.data(), o.size())) return;
     if (!SDL_RenamePath(tmp.c_str(), path().c_str())) { SDL_RemovePath(path().c_str()); SDL_RenamePath(tmp.c_str(), path().c_str()); }
+}
+
+// Раскладка одной строкой: порядок; свёрнутые; отдельные окна; ширина панели; панель видна.
+// Пример: order=color,brushes,…;col=ref,history;float=layers 40 200,…;w=300;panel=1
+std::string layoutString() {
+    std::string o = "order=";
+    for (auto& id : app.panelOrder) o += id + ",";
+    o += ";col=";
+    for (auto& [id, c] : app.panelCollapsed) if (c) o += id + ",";
+    o += ";float=";
+    char b[96];
+    for (auto& [id, p] : app.panelFloat) { std::snprintf(b, sizeof b, "%s %g %g,", id.c_str(), p[0], p[1]); o += b; }
+    std::snprintf(b, sizeof b, ";w=%g;panel=%d", app.panelW, app.showPanel ? 1 : 0);
+    return o + b;
+}
+void applyLayoutString(const std::string& str) {
+    for (auto& part : split(str, ';')) {
+        size_t eq = part.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = part.substr(0, eq), v = part.substr(eq + 1);
+        if (k == "order") {
+            std::vector<std::string> o;
+            for (auto& x : split(v, ',')) if (!x.empty() && std::find(app.panelOrder.begin(), app.panelOrder.end(), x) != app.panelOrder.end()) o.push_back(x);
+            for (auto& x : app.panelOrder) if (std::find(o.begin(), o.end(), x) == o.end()) o.push_back(x);   // разделы, которых тогда не было
+            app.panelOrder = o;
+        } else if (k == "col") {
+            for (auto& [id, c] : app.panelCollapsed) c = false;
+            for (auto& x : split(v, ',')) if (!x.empty()) app.panelCollapsed[x] = true;
+        } else if (k == "float") {
+            app.panelFloat.clear();
+            for (auto& x : split(v, ',')) { char id[32]; float fx, fy; if (std::sscanf(x.c_str(), "%31s %f %f", id, &fx, &fy) == 3) app.panelFloat[id] = {fx, fy}; }
+        } else if (k == "w") app.panelW = std::clamp((float)std::atof(v.c_str()), 240.f, 600.f);
+        else if (k == "panel") app.showPanel = v == "1";
+    }
+    saveSettings();
 }

@@ -158,6 +158,11 @@ struct App {
     std::string recoveryPath;      // найденный после сбоя файл
     std::string recoveryDoc;
     bool timelapse = true;
+#ifdef _WIN32
+    int tlFormat = 1;               // таймлапс: 0 — AVI (MJPEG), 1 — MP4 (H.264, через Windows)
+#else
+    int tlFormat = 0;
+#endif
 
     std::map<std::string, TipTex> tips;
     std::string prefDir;    // корень данных: settings.ini (рядом с exe после установки)
@@ -209,6 +214,9 @@ struct App {
     float gradOp = 1;
     float gradA[2] = {0, 0}, gradB[2] = {0, 0};
     std::map<std::string, bool> panelCollapsed;
+    std::map<std::string, std::array<float, 2>> panelFloat;   // разделы отдельными окнами: где стоят (в точках интерфейса, без масштаба)
+    struct Layout { std::string name, data; };                // сохранённые раскладки панелей (data — как в settings.ini)
+    std::vector<Layout> layouts;
     bool showStart = true, showRadialSetup = false, showExport = false, showSettings = false;
     int settingsTab = -1;       // какую вкладку открыть (-1 — не менять)
     float uiScale = 1.f;        // масштаб интерфейса
@@ -243,6 +251,8 @@ TipTex tipTexture(const std::string& name);
 void loadTipFromImage(const std::string& path, int mode);   // 0 форма текущей кисти, 1 новая кисть, 2 новый штамп
 void openFileDialog(int kind);   // 0 открыть, 1 импорт слоя, 2 сохранить проект, 3 экспорт png, 4 форма кисти, 5 новая кисть, 6 новый штамп, 12/13 импорт/экспорт палитры
 void importPalette(const std::string& path);
+std::string layoutString();                 // текущая раскладка панелей одной строкой
+void applyLayoutString(const std::string& s);
 // данные рядом с exe, установка, папки кистей и палитр (datadir.cpp)
 void resolveDataDir();
 bool installTo(const std::string& dir, bool desktop, bool startMenu, bool move, std::string& err);   // true — программа перезапускается оттуда
