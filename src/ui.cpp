@@ -877,6 +877,17 @@ WorkArea workArea() {
 static bool g_tbEdit = false;
 static std::string g_tbMenuItem;
 
+// Меню кнопки панели инструментов открывается в сторону холста.
+static void tbMenuPos(ImVec2 bp, float sz) {
+    float d = (sz + 8) * S;
+    switch (app.toolbarSide) {
+    case 0: ImGui::SetNextWindowPos(ImVec2(bp.x + d, bp.y), ImGuiCond_Appearing); break;
+    case 1: ImGui::SetNextWindowPos(ImVec2(bp.x - 8 * S, bp.y), ImGuiCond_Appearing, ImVec2(1, 0)); break;
+    case 2: ImGui::SetNextWindowPos(ImVec2(bp.x, bp.y + d), ImGuiCond_Appearing); break;
+    default: ImGui::SetNextWindowPos(ImVec2(bp.x, bp.y - 8 * S), ImGuiCond_Appearing, ImVec2(0, 1)); break;
+    }
+}
+
 static void toolbarItem(const std::string& id, float sz) {
     std::string t = curTool();
     bool er = app.brushes[app.cur].erase;
@@ -900,14 +911,14 @@ static void toolbarItem(const std::string& id, float sz) {
     else if (id == "image") {
         ImVec2 bp = ImGui::GetCursorScreenPos();
         if (iconButton(c, I_IMAGE, ImGui::IsPopupOpen("##imgmenu"), "Изображение: размер, обрезка, коррекция, отражение", sz) || g_openImgMenu) { ImGui::OpenPopup("##imgmenu"); g_openImgMenu = false; }
-        ImGui::SetNextWindowPos(ImVec2(bp.x + (sz + 8) * S, bp.y), ImGuiCond_Appearing);
+        tbMenuPos(bp, sz);
         if (ImGui::BeginPopup("##imgmenu")) { imageMenu(); ImGui::EndPopup(); }
     }
     else if (id == "view") {
         ImVec2 bp = ImGui::GetCursorScreenPos();
         if (iconButton(c, I_VIEW, ImGui::IsPopupOpen("##viewmenu") || app.grid || app.persp || app.gray || app.cv.symOn(),
                        "Вид: сетка, перспектива, симметрия, оттенки серого, референс", sz)) ImGui::OpenPopup("##viewmenu");
-        ImGui::SetNextWindowPos(ImVec2(bp.x + (sz + 8) * S, bp.y), ImGuiCond_Appearing);
+        tbMenuPos(bp, sz);
         if (app.testViewMenu) { ImGui::OpenPopup("##viewmenu"); app.testViewMenu = false; }
         if (ImGui::BeginPopup("##viewmenu")) { viewMenu(); ImGui::EndPopup(); }
     }
