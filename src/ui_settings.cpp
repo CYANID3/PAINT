@@ -303,7 +303,7 @@ static void penCheck() {   // живая проверка: что приходи
     else line("Наклон", "нет — у многих планшетов его нет", false);
     line("Кнопки", app.penLastBtn.empty() ? "пока не нажимали" : app.penLastBtn + (SDL_GetTicks() / 1000.0 - app.penLastBtnT < 2 ? "" : " (раньше)"), !app.penLastBtn.empty());
     line("Ластик на пере", app.penEraserSeen ? "работает" : "не замечен", app.penEraserSeen);
-    if (app.penLastBtn.empty()) hint("Кнопки не видны? В драйвере XP-Pen оставьте им «Windows Ink» / «Кнопка мыши», а не клавиши.");
+    if (app.penLastBtn.empty()) hint("Кнопки не видны? В драйвере планшета (XENX, XP-Pen, Huion, Wacom) оставьте им «Windows Ink» / «Кнопка мыши», а не клавиши.");
     cardEnd();
     if (app.penIn) app.uiAnimating = true;
 }
@@ -691,7 +691,7 @@ void settingsWindow() {
         dl->AddLine(ImVec2(o.x + navW, o.y), ImVec2(o.x + navW, o.y + H), P.ln, 1);
         // заголовок раздела навигации
         ImGui::SetCursorPos(ImVec2(20 * S, 18 * S));
-        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
+        ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * 1.3f);
         ImGui::TextUnformatted("Настройки");
         ImGui::PopFont();
         struct Pg { const char* n; Icon ic; } pages[4] = {{"Общие", I_SETTINGS}, {"Перо и мышь", I_PEN}, {"Клавиши", I_KEYS}, {"Круговые меню", I_RADIAL}};
@@ -714,7 +714,7 @@ void settingsWindow() {
         }
         // справа — шапка страницы и закрыть
         ImGui::SetCursorPos(ImVec2(navW + 24 * S, 18 * S));
-        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
+        ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * 1.3f);
         ImGui::TextUnformatted(pages[page].n);
         ImGui::PopFont();
         {

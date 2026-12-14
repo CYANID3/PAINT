@@ -994,7 +994,7 @@ static void toolbarEditWindow() {
     windowShadow();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     {
-        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.2f);
+        ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * 1.2f);
         ImGui::TextUnformatted("Панель инструментов");
         ImGui::PopFont();
         float cb = 28 * S;
@@ -2098,14 +2098,49 @@ static void statusBar() {
 }
 
 // ---------------------------------------------------------------- окна
+// Диалог в едином стиле программы: крупный заголовок, крестик, тянется за шапку, по центру холста.
 static bool beginDialog(const char* title, bool* open, float w) {
+    WorkArea wa = workArea();
+    float maxH = app.winH - app.titleH - 24 * S;   // выше окна программы не бывает: лишнее прокручивается
     ImGui::SetNextWindowSize(ImVec2(w * S, 0), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * S, 14 * S));
-    bool r = ImGui::Begin(title, open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::PopStyleVar();
-    if (r) windowShadow();
-    return r;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(w * S, 0), ImVec2(w * S, maxH));
+    ImGui::SetNextWindowPos(ImVec2((wa.x0 + wa.x1) * .5f, (wa.y0 + wa.y1) * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20 * S, 16 * S));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6 * S);
+    bool r = ImGui::Begin(title, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                                              ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar(3);
+    {   // не даём уехать за края окна программы
+        ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
+        ImVec2 q(std::clamp(p.x, 0.f, std::max(0.f, app.winW - sz.x)), std::clamp(p.y, app.titleH, std::max(app.titleH, app.winH - sz.y)));
+        if (q.x != p.x || q.y != p.y) ImGui::SetWindowPos(q);
+    }
+    if (!r) return false;
+    windowShadow();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 wp = ImGui::GetWindowPos();
+    float W = ImGui::GetWindowWidth(), cb = 30 * S, hh = 30 * S;
+    ImVec2 c0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##dlgdrag", ImVec2(std::max(1.f, W - 40 * S - cb - 8 * S), hh));   // шапка: потянуть — подвинуть окно
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 1)) {
+        ImVec2 d = ImGui::GetIO().MouseDelta;
+        ImGui::SetWindowPos(ImVec2(wp.x + d.x, std::max(app.titleH, wp.y + d.y)));
+    }
+    ImFont* f = g_bold ? g_bold : ImGui::GetFont();
+    float fs = ImGui::GetFontSize() * 1.2f;
+    dl->AddText(f, fs, ImVec2(c0.x, c0.y + (hh - fs) * .5f), P.ink, title);
+    ImVec2 a(wp.x + W - cb - 12 * S, wp.y + 12 * S);
+    ImGui::SetCursorScreenPos(a);
+    if (ImGui::InvisibleButton("##dlgclose", ImVec2(cb, cb))) *open = false;
+    if (ImGui::IsItemHovered()) dl->AddRectFilled(a, ImVec2(a.x + cb, a.y + cb), P.hv, 8 * S);
+    float rr = 5.5f * S; ImVec2 c(a.x + cb / 2, a.y + cb / 2);
+    dl->AddLine(ImVec2(c.x - rr, c.y - rr), ImVec2(c.x + rr, c.y + rr), P.ink, 1.6f * S);
+    dl->AddLine(ImVec2(c.x - rr, c.y + rr), ImVec2(c.x + rr, c.y - rr), P.ink, 1.6f * S);
+    tip("Закрыть (Esc)");
+    ImGui::SetCursorScreenPos(ImVec2(c0.x, c0.y + hh + 8 * S));
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive()) *open = false;
+    return true;
 }
 
 static std::string shortPath(const std::string& p) {
@@ -2140,7 +2175,11 @@ static void fileWindow(bool start) {
     if (!*open) return;
     const float pad = 22 * S, gap = 14 * S, cardW = 300 * S, cardH = 292 * S, W = pad * 2 + cardW * 2 + gap;
     ImGui::SetNextWindowSize(ImVec2(W, 0), ImGuiCond_Always);
-    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.titleH + (app.winH - app.titleH) * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    {
+        WorkArea wa = workArea();
+        float cx = wa.x1 - wa.x0 >= W + 24 * S ? (wa.x0 + wa.x1) * .5f : app.winW * .5f;
+        ImGui::SetNextWindowPos(ImVec2(cx, (wa.y0 + wa.y1) * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, 18 * S));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * S);
     bool vis = ImGui::Begin(start ? "##start" : "##file", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
@@ -2150,7 +2189,7 @@ static void fileWindow(bool start) {
     if (!vis) { ImGui::End(); return; }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // шапка
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
+    ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * 1.3f);
     ImGui::TextUnformatted(start ? "Molbert" : "Файл");
     ImGui::PopFont();
     ImGui::TextDisabled(start ? "Создайте новый рисунок или продолжите начатый." : "Новый холст, открыть, сохранить или экспортировать.");
@@ -2219,7 +2258,7 @@ static void fileWindow(bool start) {
             dl->AddRectFilled(a, ImVec2(a.x + bw, a.y + bh), hov ? P.hv : P.pn, 8 * S);
             dl->AddRect(a, ImVec2(a.x + bw, a.y + bh), on ? P.ac : P.edge, 8 * S, 0, on ? 1.6f * S : 1.f);
             ImVec2 ts = ImGui::CalcTextSize(pr[i].n);
-            dl->AddText(ImVec2(a.x + (bw - ts.x) / 2, a.y + (bh - ts.y) / 2), on ? P.ink : P.mut, pr[i].n);
+            dl->AddText(ImVec2(a.x + (bw - ts.x) / 2, a.y + (bh - ts.y) / 2), on ? P.ac : P.ink, pr[i].n);
             ImGui::PopID();
         }
         if (!start && app.cv.modified) ImGui::TextDisabled("Рисунок не сохранён — спросим.");
@@ -2271,20 +2310,21 @@ static void fileWindow(bool start) {
     if (!start) {
         ImGui::Dummy(ImVec2(0, 4 * S));
         ImGui::TextDisabled("Этот рисунок");
-        float bw = (W - pad * 2 - 4 * 8 * S) / 5, bh = 40 * S;
-        if (iconTextButton("save", I_SAVE, "Сохранить", ImVec2(bw, bh))) { saveProject(false); app.showFile = false; }
-        ImGui::SameLine(0, 8 * S);
-        if (iconTextButton("saveas", I_SAVE, "Как…", ImVec2(bw, bh))) { saveProject(true); app.showFile = false; }
+        float full = W - pad * 2, bh = 40 * S, g = 8 * S;   // два ровных ряда, подписи целиком
+        float b3 = (full - 2 * g) / 3, b2 = (full - g) / 2;
+        if (iconTextButton("save", I_SAVE, "Сохранить", ImVec2(b3, bh))) { saveProject(false); app.showFile = false; }
+        tip(withKey("Сохранить проект .molbert со слоями", "save").c_str());
+        ImGui::SameLine(0, g);
+        if (iconTextButton("saveas", I_SAVE, "Сохранить как…", ImVec2(b3, bh))) { saveProject(true); app.showFile = false; }
         tip("Сохранить как новый файл");
-        ImGui::SameLine(0, 8 * S);
-        if (iconTextButton("exp", I_EXPORT, "Экспорт…", ImVec2(bw, bh))) { app.showExport = true; app.showFile = false; }
-        tip("PNG, JPEG, PSD со слоями…");
-        ImGui::SameLine(0, 8 * S);
-        if (iconTextButton("imp", I_IMAGE, "Слой…", ImVec2(bw, bh))) { openFileDialog(1); app.showFile = false; }
+        ImGui::SameLine(0, g);
+        if (iconTextButton("exp", I_EXPORT, "Экспорт…", ImVec2(b3, bh))) { app.showExport = true; app.showFile = false; }
+        tip("PNG, JPEG, BMP, TGA, PSD со слоями");
+        if (iconTextButton("imp", I_IMAGE, "Картинку слоем…", ImVec2(b2, bh))) { openFileDialog(1); app.showFile = false; }
         tip("Добавить картинку новым слоем. Можно просто перетащить файл в окно или вставить Ctrl+V.");
-        ImGui::SameLine(0, 8 * S);
-        if (iconTextButton("tl", I_VIDEO, "Таймлапс…", ImVec2(bw, bh))) { exportTimelapse(); app.showFile = false; }
-        tip("Видео процесса рисования (AVI). Записывается само, пока вы рисуете, и хранится в файле .molbert.");
+        ImGui::SameLine(0, g);
+        if (iconTextButton("tl", I_VIDEO, "Таймлапс…", ImVec2(b2, bh))) { exportTimelapse(); app.showFile = false; }
+        tip("Видео процесса рисования (MP4 или AVI — в настройках). Записывается само, пока вы рисуете, и хранится в файле .molbert.");
     } else {
         ImGui::Dummy(ImVec2(0, 2 * S));
         ImGui::TextDisabled("Позже это окно открывается кнопкой «Файл» слева или Ctrl+N.");
