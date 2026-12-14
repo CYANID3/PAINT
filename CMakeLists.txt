@@ -17,21 +17,32 @@ FetchContent_Declare(SDL3  GIT_REPOSITORY https://github.com/libsdl-org/SDL.git 
 FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.93.1 GIT_SHALLOW TRUE)
 FetchContent_Declare(stb   GIT_REPOSITORY https://github.com/nothings/stb.git GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799)
 FetchContent_Declare(nanosvg GIT_REPOSITORY https://github.com/memononen/nanosvg.git GIT_TAG 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 SOURCE_SUBDIR none)
-FetchContent_MakeAvailable(SDL3 imgui stb nanosvg)
+# FreeType: шрифт интерфейса с хинтингом — текст чёткий, не «мыльный» на любом масштабе
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(freetype GIT_REPOSITORY https://github.com/freetype/freetype.git GIT_TAG VER-2-13-3 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(SDL3 imgui stb nanosvg freetype)
 
 add_executable(molbert WIN32
   src/main.cpp src/ui.cpp src/engine.cpp src/gl.cpp src/settings.cpp src/stb_impl.cpp src/abr.cpp src/ui_brush.cpp src/ui_settings.cpp src/palette.cpp src/navigator.cpp src/datadir.cpp src/brushimport.cpp src/vector.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+  ${imgui_SOURCE_DIR}/misc/freetype/imgui_freetype.cpp)
+target_compile_definitions(molbert PRIVATE IMGUI_ENABLE_FREETYPE)
 if(WIN32)
   target_sources(molbert PRIVATE res/molbert.rc)
   target_link_libraries(molbert PRIVATE urlmon ole32 uuid shell32 mfplat mfreadwrite mfuuid)   # ссылки из браузера; ярлыки при установке
 endif()
 target_include_directories(molbert PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR} ${nanosvg_SOURCE_DIR}/src)
-target_link_libraries(molbert PRIVATE SDL3::SDL3-static)
+target_link_libraries(molbert PRIVATE SDL3::SDL3-static freetype)
 set_target_properties(molbert PROPERTIES OUTPUT_NAME "Molbert")
 if(MSVC)
+  target_link_options(molbert PRIVATE /MANIFEST:NO)   # свой манифест в res/molbert.rc: современные диалоги Windows и чёткость на любом DPI
   target_compile_options(molbert PRIVATE /utf-8 /W3)
   target_compile_definitions(molbert PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()

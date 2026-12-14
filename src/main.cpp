@@ -168,9 +168,10 @@ void flipView() {
 }
 void fitView() {
     float sc = SDL_GetWindowDisplayScale(app.win) * app.uiScale;
-    bool wide = app.winW > 760 * sc;
-    float l = wide ? 70 * sc : 0, r = (wide && !app.zen) ? app.winW - (app.panelW + 16) * sc : (float)app.winW;
-    float top = app.titleH, hh = app.winH - top;
+    WorkArea wa = workArea();
+    if (wa.x1 - wa.x0 < 300 * sc) { wa.x0 = 0; wa.x1 = (float)app.winW; }   // окно узкое — на всю ширину
+    float l = wa.x0, r = wa.x1;
+    float top = wa.y0, hh = wa.y1 - wa.y0;
     app.v.r = 0; app.v.f = false;
     app.v.z = std::min({(r - l - 40 * sc) / app.cv.w, (hh - 80 * sc) / (float)app.cv.h, 4.f});
     app.v.x = l + (r - l - app.cv.w * app.v.z) / 2;
@@ -1632,7 +1633,8 @@ static void syncHold() {
     if (h.empty()) {
         std::string m = modStr(SDL_GetModState());
         // с инструментом выделения Shift и Alt — добавить и вычесть, а не удержание
-        bool selMods = app.tool == "select" && (m == "Shift" || m == "Alt");
+        // у выделения и правки линий Shift — добавить к выбору, Alt — вычесть: жесты на этих клавишах тут не включаются
+        bool selMods = (app.tool == "select" && (m == "Shift" || m == "Alt")) || (app.tool == "vecEdit" && m == "Shift");
         if (!m.empty() && !selMods) for (auto& a : ACTS) if (a.hold && app.binds[a.id] == m) { h = a.id; break; }
     }
     if (h == "holdErase" && app.hold != "holdErase") {   // ластик на время: запоминаем кисть и вернёмся к ней
@@ -1829,6 +1831,8 @@ void runAction(const std::string& id) {
     else if (id == "lVec") { if (app.place.active) placeCommit(); cv.addVectorLayer(); }
     else if (id == "lRaster") { if (cv.active().vec) { cv.rasterizeLayer(); vecSelClear(); } else showToast("Выбран не векторный слой"); }
     else if (id == "lClear" && curTool() == "vecEdit" && vecSelValid()) vecDeleteSel();
+    else if (id == "selAll" && curTool() == "vecEdit" && !cv.layers.empty() && cv.active().vec) vecSelectAll();   // в правке линий Ctrl+A выбирает все линии
+    else if (id == "selNone" && curTool() == "vecEdit" && !app.vecSel.empty()) vecSelClear();
     else if (id == "lClear") { std::string why; if (cv.canPaint(&why, true)) cv.clearLayer(); else showToast(why); }
     else if (id == "lMerge") { if (!cv.active().folder && cv.ai > 0 && cv.layers[cv.ai - 1]->vec) showToast("Нижний слой векторный — сначала растеризуйте его (правая кнопка по слою)"); else cv.mergeDown(); }
     else if (id == "lUp") cv.selectLayer(cv.ai + 1);
@@ -2718,6 +2722,22 @@ int main(int argc, char** argv) {
     }
     SDL_GL_MakeCurrent(app.win, gl);
     SDL_GL_SetSwapInterval(app.vsync ? 1 : 0);
+    {   // какая видеокарта: слабой сразу включаем режим производительности (если пользователь его ещё не трогал)
+        typedef const unsigned char*(GLAPIENTRY * GetStr)(unsigned);
+        auto gs = (GetStr)SDL_GL_GetProcAddress("glGetString");
+        auto str = [&](unsigned e) { const unsigned char* p = gs ? gs(e) : nullptr; return p ? std::string((const char*)p) : std::string(); };
+        app.gpuName = str(0x1F01); app.gpuVendor = str(0x1F00);
+        std::string l = app.gpuName + " " + app.gpuVendor;
+        for (char& c : l) c = (char)std::tolower((unsigned char)c);
+        auto has = [&](const char* k) { return l.find(k) != std::string::npos; };
+        if (has("llvmpipe") || has("softpipe") || has("swiftshader") || has("microsoft basic") || has("gdi generic") || has("software")) {
+            app.gpuClass = 0; app.gpuVerdict = "Программная отрисовка — видеокарта не используется. Обновите драйвер видеокарты.";
+        } else if (has("intel") || has("mali") || has("adreno") || has("powervr") || (has("radeon") && (has("vega 3") || has("vega 6") || has("vega 8") || has("r5") || has("r7")))) {
+            app.gpuClass = 1; app.gpuVerdict = "Встроенная видеокарта — режим производительности сделает работу плавнее.";
+        } else { app.gpuClass = 2; app.gpuVerdict = "Видеокарта справится и с полной красотой интерфейса."; }
+        if (!app.perfModeSaved) app.perfMode = app.gpuClass < 2;
+        SDL_Log("GPU: %s / %s (класс %d)", app.gpuName.c_str(), app.gpuVendor.c_str(), app.gpuClass);
+    }
     if (!getenv("MOLBERT_WINDOWED")) SDL_MaximizeWindow(app.win);
     SDL_SetWindowHitTest(app.win, hitTest, nullptr);
     SDL_ShowWindow(app.win);
@@ -2778,7 +2798,7 @@ int main(int argc, char** argv) {
         bool got = idle ? SDL_WaitEventTimeout(&e, 500) : SDL_PollEvent(&e);
         bool hadEvent = got;
         while (got) {
-            busy = 3;
+            busy = 6;   // несколько кадров после события: новым окнам ImGui нужно 2–3 кадра, чтобы встать по размеру
             if (navEvent(e)) { got = SDL_PollEvent(&e); continue; }   // событие окна навигатора
             ImGui_ImplSDL3_ProcessEvent(&e);
             switch (e.type) {
@@ -2942,6 +2962,7 @@ int main(int argc, char** argv) {
                       0, 0, 1};
         app.cv.selHatch = app.selHatch;
         app.cv.crisp = app.crispZoom; app.cv.pxPerfect = app.pxPerfect;
+        app.cv.viewTaps = app.perfMode ? 2 : 6;
         app.cv.drawView(m, fbw, fbh, app.v.z, app.dark, app.gray);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (profN) glFinish();
@@ -3337,6 +3358,7 @@ int main(int argc, char** argv) {
                 }
                 if (ui == "floatPanels") { app.panelFloat["layers"] = {90, 110}; app.panelFloat["history"] = {420, 110}; app.layouts.push_back({"Работа", layoutString()}); app.testViewMenu = getenv("MOLBERT_MENU") != nullptr; }
                 if (ui == "viewMenu") { app.grid = true; app.persp = 2; perspReset(); app.cv.symRad = 8; app.testViewMenu = true; }
+                if (ui == "tbEdit") app.testPop = "tbedit";
                 if (ui == "popPal" || ui == "popNewBrush" || ui == "popBrush") app.testPop = ui == "popPal" ? "pal" : ui == "popNewBrush" ? "newbrush" : "brushctx";
                 if (ui == "nav" || ui == "navOwn") { navOpen(); navSetModeForTest(ui == "nav" ? 0 : 1, ui == "navOwn"); app.v.z *= 2.5f; }
                 if (ui == "radialAll") {   // все действия сразу — проверить значки

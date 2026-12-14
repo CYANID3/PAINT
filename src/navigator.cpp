@@ -58,8 +58,8 @@ void navToDoc(float sx, float sy, float& px, float& py) {
 
 // Середина рабочей области главного окна (между инструментами и панелью).
 void mainCenter(float& cx, float& cy) {
-    float right = app.zen || !app.showPanel ? (float)app.winW : app.winW - (app.panelW + 24) * S;
-    cx = (70 * S + right) * .5f; cy = app.titleH + (app.winH - app.titleH) * .5f;
+    WorkArea wa = workArea();
+    cx = (wa.x0 + wa.x1) * .5f; cy = (wa.y0 + wa.y1) * .5f;
 }
 
 void centerMainOn(float px, float py) {
@@ -234,8 +234,8 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* bg = ImGui::GetBackgroundDrawList();
     {   // рамка того, что видно в главном окне
-        float right = app.zen || !app.showPanel ? (float)app.winW : app.winW - (app.panelW + 24) * S;
-        float pts[4][2] = {{70 * S, app.titleH}, {right, app.titleH}, {right, (float)app.winH}, {70 * S, (float)app.winH}};
+        WorkArea wa = workArea();
+        float pts[4][2] = {{wa.x0, wa.y0}, {wa.x1, wa.y0}, {wa.x1, wa.y1}, {wa.x0, wa.y1}};
         ImVec2 q[4];
         for (int i = 0; i < 4; ++i) { float px, py; toDoc(pts[i][0], pts[i][1], px, py); navToScreen(px, py, q[i].x, q[i].y); }
         for (int i = 0; i < 4; ++i) bg->AddLine(q[i], q[(i + 1) % 4], IM_COL32(255, 255, 255, 220), 3.5f * S);

@@ -184,6 +184,13 @@ struct App {
     Place place;
     ColorWheel wheel;
     std::vector<std::string> radialItems;
+    std::vector<std::string> toolbarItems;
+    bool perfMode = false;
+    bool perfModeSaved = false;   // пользователь уже выбирал (иначе — по видеокарте)
+    std::string gpuName, gpuVendor, gpuVerdict;   // что за видеокарта и что о ней думает программа
+    int gpuClass = 2;             // 0 программная отрисовка, 1 встроенная/слабая, 2 нормальная // режим производительности: без анимаций и теней, проще отрисовка холста
+    int panelSide = 1;     // боковая панель: 0 слева, 1 справа
+    int toolbarSide = 0;   // панель инструментов: 0 слева, 1 справа, 2 сверху, 3 снизу   // кнопки левой панели по порядку; «|» — разделитель
     std::vector<std::string> recentFiles;
     std::vector<std::string> panelOrder;          // порядок разделов боковой панели
     float panelW = 300;                           // ширина боковой панели (без масштаба)
@@ -249,6 +256,8 @@ std::string curTool();
 void setColor(const float c[3]);
 void addRecent();
 void selectBrush(int i);
+struct WorkArea { float x0, y0, x1, y1; };
+WorkArea workArea();                   // свободная для холста часть окна: без панели инструментов и боковой панели (ui.cpp)
 bool vecSelValid();                    // правка линий (main.cpp)
 void vecSelClear();
 void vecDeleteSel();

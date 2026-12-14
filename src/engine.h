@@ -272,7 +272,8 @@ struct Canvas {
     void update();  // композит, если что-то изменилось
     uint64_t version = 0;   // растёт при каждом изменении рисунка (для навигатора: перерисовать, только если есть что)
     GLuint compTex() const { return comp.tex; }
-    void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray, GLuint fbo = 0);   // fbo — свой буфер (окно навигатора)
+    void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray, GLuint fbo = 0);
+    int viewTaps = 6;   // уменьшение холста: до viewTaps×viewTaps выборок на пиксель экрана (режим производительности — 2)   // fbo — свой буфер (окно навигатора)
     bool pick(float x, float y, float rgb[3]);
     long fill(float x, float y, const float rgb[3], float tol, int all, int grow, float opacity, int gap = 0);   // gap — закрывать зазоры в линиях до стольких px
     long fillPoly(const std::vector<float>& xy, const float rgb[3], float opacity);   // заливка лассо: обведённая область, сглаженный край

@@ -125,7 +125,7 @@ layout(location=0) in vec2 aP; uniform mat3 uM; uniform vec2 uDoc; uniform float
 void main(){ vD=mix(vec2(-uMargin), uDoc+vec2(uMargin), aP); vec3 s=uM*vec3(vD,1.0); gl_Position=vec4(s.xy,0.0,1.0); })";
 
 static const char* VIEW_FS = R"(#version 330 core
-in vec2 vD; out vec4 o; uniform sampler2D uComp, uSelV; uniform vec2 uDoc; uniform float uZoom; uniform int uDark, uGray, uHatch;
+in vec2 vD; out vec4 o; uniform sampler2D uComp, uSelV; uniform vec2 uDoc; uniform float uZoom; uniform int uDark, uGray, uHatch, uTaps;
 void main(){
   vec2 q=max(max(-vD, vD-uDoc), vec2(0.0));
   if(q.x>0.0 || q.y>0.0){
@@ -136,7 +136,7 @@ void main(){
   vec4 c;
   if(uZoom>=1.0) c=texture(uComp, vD/uDoc);
   else { // уменьшение без мип-карт: усредняем след пикселя экрана
-    float fp=1.0/uZoom; int n=int(clamp(ceil(fp*0.5),1.0,6.0)); vec4 acc=vec4(0.0);
+    float fp=1.0/uZoom; int n=int(clamp(ceil(fp*0.5),1.0,float(uTaps))); vec4 acc=vec4(0.0);
     for(int i=0;i<n;i++) for(int j=0;j<n;j++){ vec2 o=(vec2(i,j)+0.5)/float(n)-0.5; acc+=texture(uComp,(vD+o*fp)/uDoc); }
     c=acc/float(n*n);
   }
@@ -1223,6 +1223,7 @@ void Canvas::drawView(const float m[9], int fbw, int fbh, float zoom, bool dark,
     glUniform2f(glGetUniformLocation(progView, "uDoc"), (float)w, (float)h);
     glUniform1f(glGetUniformLocation(progView, "uMargin"), 40.f / zoom);
     glUniform1f(glGetUniformLocation(progView, "uZoom"), zoom);
+    glUniform1i(glGetUniformLocation(progView, "uTaps"), std::clamp(viewTaps, 1, 6));
     glUniform1i(glGetUniformLocation(progView, "uDark"), dark ? 1 : 0);
     glUniform1i(glGetUniformLocation(progView, "uGray"), gray ? 1 : 0);
     glUniform1i(glGetUniformLocation(progView, "uComp"), 0);

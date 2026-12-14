@@ -142,18 +142,76 @@ static void generalPage() {
             dl->AddCircleFilled(cc, d / 2 - 3 * S, ImGui::ColorConvertFloat4ToU32(ImVec4(acs[i].c[0], acs[i].c[1], acs[i].c[2], 1)), 24);
             if (on) dl->AddCircle(cc, d / 2 - .5f * S, P.ink, 24, 1.8f * S);
         }
-        ImGui::SetCursorScreenPos(ImVec2(start.x + 7 * (d + gap), start.y + (d - ImGui::GetFrameHeight()) / 2));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 13 * S);
-        if (ImGui::ColorEdit3("##accent", app.accent, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoTooltip)) saveSettings();
-        ImGui::PopStyleVar();
+        {   // свой цвет: радужный кружок того же размера, внутри — текущий акцент
+            ImVec2 pos(start.x + 7 * (d + gap), start.y);
+            ImGui::SetCursorScreenPos(pos);
+            if (ImGui::InvisibleButton("acc", ImVec2(d, d))) ImGui::OpenPopup("##accpick");
+            tip("Свой цвет");
+            bool custom = true;
+            for (auto& a : acs) if (std::fabs(app.accent[0] - a.c[0]) + std::fabs(app.accent[1] - a.c[1]) + std::fabs(app.accent[2] - a.c[2]) < .01f) custom = false;
+            ImVec2 cc(pos.x + d / 2, pos.y + d / 2);
+            float r = d / 2 - 3 * S;
+            const int N = 36;
+            for (int k = 0; k < N; ++k) {   // кольцо оттенков
+                float a0 = k * 6.2831853f / N, a1 = (k + 1) * 6.2831853f / N;
+                ImVec4 c; ImGui::ColorConvertHSVtoRGB(k / (float)N, .75f, .95f, c.x, c.y, c.z); c.w = 1;
+                dl->PathArcTo(cc, r, a0, a1 + .02f, 3);
+                dl->PathArcTo(cc, r * .55f, a1 + .02f, a0, 3);
+                dl->PathFillConvex(ImGui::ColorConvertFloat4ToU32(c));
+            }
+            dl->AddCircleFilled(cc, r * .5f, custom ? ImGui::ColorConvertFloat4ToU32(ImVec4(app.accent[0], app.accent[1], app.accent[2], 1)) : P.card, 20);
+            if (custom) dl->AddCircle(cc, d / 2 - .5f * S, P.ink, 24, 1.8f * S);
+            ImGui::SetNextWindowPos(ImVec2(pos.x + d / 2, pos.y + d + 6 * S), ImGuiCond_Appearing, ImVec2(.5f, 0));
+            if (ImGui::BeginPopup("##accpick")) {
+                ImGui::SetNextItemWidth(220 * S);
+                if (ImGui::ColorPicker3("##accent", app.accent, ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoInputs)) saveSettings();
+                ImGui::EndPopup();
+            }
+        }
     }
-    tip("Свой цвет");
     rowEnd();
     static float pending = -1;
     if (pending < 0) pending = app.uiScale;
     row("Масштаб интерфейса", "Размер панелей и текста. Применится, когда отпустите ползунок.", 220 * S);
     valueSlider("scale", &pending, .75f, 1.75f, "%.0f%%", pending * 100, 220 * S);
     if (!ImGui::IsAnyItemActive() && std::fabs(pending - app.uiScale) > .001f) { app.uiScale = std::round(pending * 20) / 20; pending = app.uiScale; saveSettings(); }
+    rowEnd();
+    row("Боковая панель", "Цвет, кисти, слои, история. Разделы можно переставлять и выносить в окна, потянув за заголовок.", 220 * S);
+    {
+        static const char* ps[2] = {"Слева", "Справа"};
+        if (segmented("pside", ps, 2, &app.panelSide, 220 * S)) { saveSettings(); fitView(); }
+    }
+    rowEnd();
+    row("Панель инструментов", "Где стоят кнопки инструментов. Состав и порядок — правой кнопкой по панели.", 260 * S);
+    {
+        static const char* ts[4] = {"Слева", "Справа", "Сверху", "Снизу"};
+        if (segmented("tside", ts, 4, &app.toolbarSide, 260 * S)) { saveSettings(); fitView(); }
+    }
+    rowEnd();
+    cardEnd();
+
+    cardTitle("Производительность");
+    cardBegin("perf");
+    {   // какая видеокарта и что о ней думает программа: имя, вывод, цветная метка справа
+        std::string desc = (app.gpuName.empty() ? std::string("Не удалось определить") : app.gpuName) + (app.gpuVerdict.empty() ? "" : "\n" + app.gpuVerdict);
+        row("Видеокарта", desc.c_str(), 120 * S);
+        const char* lab = app.gpuClass == 0 ? "Без ускорения" : app.gpuClass == 1 ? "Встроенная" : "Мощная";
+        ImU32 col = app.gpuClass == 0 ? COLRGB(0xE5, 0x3B, 0x30) : app.gpuClass == 1 ? COLRGB(0xD9, 0x8A, 0x0B) : COLRGB(0x2E, 0x9E, 0x5B);
+        ImVec2 p = ImGui::GetCursorScreenPos(), ts = ImGui::CalcTextSize(lab);
+        float h = ImGui::GetFrameHeight(), w = ts.x + 30 * S, x = p.x + 120 * S - w;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(ImVec2(x, p.y), ImVec2(x + w, p.y + h), withA(col, .12f), h * .5f);
+        dl->AddCircleFilled(ImVec2(x + 12 * S, p.y + h * .5f), 4 * S, col, 12);
+        dl->AddText(ImVec2(x + 22 * S, p.y + (h - ts.y) * .5f), P.ink, lab);
+        ImGui::Dummy(ImVec2(120 * S, h));
+        rowEnd();
+    }
+    row("Режим производительности", app.gpuClass < 2 ? "Без анимаций и теней, холст при отдалении рисуется проще. Для вашей видеокарты — рекомендуется."
+                                                      : "Без анимаций и теней, холст при отдалении рисуется проще. Для слабых компьютеров.", 36 * S);
+    if (switchCtl("perf", &app.perfMode)) { app.perfModeSaved = true; saveSettings(); }
+    rowEnd();
+    row("Синхронизация кадров (VSync)", "Без разрывов картинки. Выключите, если линия отстаёт от пера.", 36 * S);
+    switchCtl("vsync", &app.vsync);
     rowEnd();
     cardEnd();
 
@@ -162,9 +220,7 @@ static void generalPage() {
     row("Стартовое окно", "При запуске предлагать создать холст или открыть файл.", 36 * S);
     switchCtl("start", &app.showStartup);
     rowEnd();
-    row("Синхронизация кадров (VSync)", "Без разрывов картинки. Выключите, если линия отстаёт от пера.", 36 * S);
-    switchCtl("vsync", &app.vsync);
-    rowEnd();
+
     row("Закрывать меню", "Меню «Вид», «Изображение», палитры: сразу после выбора пункта или только щелчком мимо меню — удобно переключить несколько пунктов подряд.", 250 * S);
     {
         static const char* mm[2] = {"После выбора", "Щелчком мимо"};
@@ -190,8 +246,13 @@ static void generalPage() {
     rowEnd();
 #endif
     row("Размер нового холста", "Предлагается в окне «Новый холст».", 220 * S);
-    ImGui::SetNextItemWidth(96 * S); ImGui::InputInt("##dw", &app.newW, 0); ImGui::SameLine(); ImGui::TextDisabled("×"); ImGui::SameLine();
-    ImGui::SetNextItemWidth(96 * S); ImGui::InputInt("##dh", &app.newH, 0);
+    {   // два поля и знак между ними — на одной линии
+        float y = ImGui::GetCursorPosY(), fh = ImGui::GetFrameHeight();
+        ImGui::SetNextItemWidth(98 * S); ImGui::InputInt("##dw", &app.newW, 0);
+        ImGui::SameLine(0, 8 * S); ImGui::SetCursorPosY(y + (fh - ImGui::GetTextLineHeight()) * .5f); ImGui::TextDisabled("×");
+        ImGui::SameLine(0, 8 * S); ImGui::SetCursorPosY(y);
+        ImGui::SetNextItemWidth(98 * S); ImGui::InputInt("##dh", &app.newH, 0);
+    }
     app.newW = std::clamp(app.newW, 16, app.cv.maxTex); app.newH = std::clamp(app.newH, 16, app.cv.maxTex);
     rowEnd();
     cardEnd();
@@ -203,9 +264,12 @@ static void generalPage() {
     rowEnd();
     row("Боковая панель", "Вернуть исходный порядок разделов и развернуть их.", 150 * S);
     if (ImGui::Button("Сбросить панель", ImVec2(150 * S, 0))) {
-        app.panelOrder = {"color", "brushes", "brush", "layers", "ref"};
+        app.panelOrder = {"color", "brushes", "brush", "layers", "ref", "history"};
         app.panelCollapsed = {{"ref", true}};
+        app.panelFloat.clear();
         app.panelW = 300;
+        app.panelSide = 1; app.toolbarSide = 0;
+        app.toolbarItems.clear();
         saveSettings();
     }
     rowEnd();
@@ -604,9 +668,14 @@ void settingsWindow() {
     if (!app.showSettings) { app.capture.clear(); return; }
     static int page = 0;
     if (app.settingsTab >= 0) { page = app.settingsTab; app.settingsTab = -1; }
-    float W = std::min(780 * S, app.winW - 40 * S), H = std::min(580 * S, app.winH - app.titleH - 40 * S);
+    // по центру холста — между панелью инструментов и боковой панелью; не влезает — по центру окна
+    WorkArea wa = workArea();
+    float left = wa.x0, right = wa.x1;
+    float W = std::min(780 * S, app.winW - 40 * S), H = std::min(600 * S, app.winH - app.titleH - 32 * S);
+    if (right - left < W + 32 * S) { left = 0; right = (float)app.winW; }
+    float top = wa.y1 - wa.y0 >= H + 32 * S ? wa.y0 : app.titleH, bot = wa.y1 - wa.y0 >= H + 32 * S ? wa.y1 : (float)app.winH;
     ImGui::SetNextWindowSize(ImVec2(W, H), ImGuiCond_Always);
-    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.titleH + (app.winH - app.titleH) * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    ImGui::SetNextWindowPos(ImVec2((left + right) * .5f, (top + bot) * .5f), ImGuiCond_Always, ImVec2(.5f, .5f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * S);
     bool open = ImGui::Begin("##settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
@@ -634,10 +703,12 @@ void settingsWindow() {
             float iw = navW - 20 * S, ih = 38 * S;
             if (ImGui::InvisibleButton("nav", ImVec2(iw, ih))) { page = i; app.capture.clear(); }
             bool hov = ImGui::IsItemHovered(), sel = page == i;
-            if (sel) { dl->AddRectFilled(a, ImVec2(a.x + iw, a.y + ih), P.pn, 10 * S); dl->AddRect(a, ImVec2(a.x + iw, a.y + ih), P.ln, 10 * S); }
-            else if (hov) dl->AddRectFilled(a, ImVec2(a.x + iw, a.y + ih), P.hv, 10 * S);
-            drawIcon(dl, ImVec2(a.x + 20 * S, a.y + ih / 2), 18 * S, pages[i].ic, sel ? P.ac : P.mut);
-            dl->AddText(ImVec2(a.x + 38 * S, a.y + (ih - ImGui::GetFontSize()) / 2), sel ? P.ink : P.mut, pages[i].n);
+            float hv = anim(ImGui::GetItemID(), sel ? 0.f : hov ? 1.f : 0.f, 24);
+            if (sel) dl->AddRectFilled(a, ImVec2(a.x + iw, a.y + ih), withA(P.ac, .13f), 10 * S);
+            else if (hv > 0) dl->AddRectFilled(a, ImVec2(a.x + iw, a.y + ih), withA(P.hv, hv), 10 * S);
+            drawIcon(dl, ImVec2(a.x + 20 * S, a.y + ih / 2), 18 * S, pages[i].ic, sel ? P.ac : P.ink);
+            ImFont* nf = sel && g_bold ? g_bold : ImGui::GetFont();
+            dl->AddText(nf, ImGui::GetFontSize(), ImVec2(a.x + 38 * S, a.y + (ih - ImGui::GetFontSize()) / 2), P.ink, pages[i].n);
             ImGui::PopID();
             y += ih + 4 * S;
         }
@@ -659,8 +730,11 @@ void settingsWindow() {
         }
         ImGui::SetCursorPos(ImVec2(navW + 1, head));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24 * S, 8 * S));
-        ImGui::BeginChild("page", ImVec2(W - navW - 2, H - head - 6 * S), ImGuiChildFlags_AlwaysUseWindowPadding);
-        ImGui::PopStyleVar();
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6 * S);
+        ImGui::BeginChild("page", ImVec2(W - navW - 2, H - head - 14 * S), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar(2);
+        ImVec2 cp = ImGui::GetWindowPos(), cs = ImGui::GetWindowSize();
+        float sy = ImGui::GetScrollY(), smax = ImGui::GetScrollMaxY();
         switch (page) {
         case 0: generalPage(); break;
         case 1: penPage(); break;
@@ -668,6 +742,15 @@ void settingsWindow() {
         case 3: radialPage(); break;
         }
         ImGui::Dummy(ImVec2(0, 12 * S));
+        {   // край прокрутки — мягкое затухание вместо резкого обреза
+            ImDrawList* cdl = ImGui::GetWindowDrawList();
+            ImU32 bg = ImGui::GetColorU32(ImGuiCol_WindowBg), clr = bg & 0x00FFFFFF;
+            float fh = 18 * S, sw = 10 * S;
+            cdl->PushClipRect(cp, ImVec2(cp.x + cs.x, cp.y + cs.y), false);
+            if (sy > 1) cdl->AddRectFilledMultiColor(cp, ImVec2(cp.x + cs.x - sw, cp.y + fh), bg, bg, clr, clr);
+            if (sy < smax - 1) cdl->AddRectFilledMultiColor(ImVec2(cp.x, cp.y + cs.y - fh), ImVec2(cp.x + cs.x - sw, cp.y + cs.y), clr, clr, bg, bg);
+            cdl->PopClipRect();
+        }
         ImGui::EndChild();
         if (app.capture.empty() && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape)) app.showSettings = false;
     }

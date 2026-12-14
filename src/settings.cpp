@@ -75,6 +75,80 @@ std::string brushLine(const Brush& b) {
 
 static std::vector<std::string> split(const std::string& s, char c);
 
+// ---------------------------------------------------------------- Brushes/brushes.ini: каждая кисть — блок [brush] с понятными ключами
+static std::string brushesIniPath() { return app.brushDir.empty() ? std::string() : app.brushDir + "brushes.ini"; }
+
+static std::string brushIni(const Brush& b) {
+    std::string o = "[brush]\n";
+    char buf[96];
+    auto s = [&](const char* k, const std::string& v) { o += k; o += "="; o += v; o += "\n"; };
+    auto f = [&](const char* k, float v) { std::snprintf(buf, sizeof buf, "%g", v); s(k, buf); };
+    auto i = [&](const char* k, int v) { s(k, std::to_string(v)); };
+    s("name", b.name); s("set", b.set); s("key", b.key); s("tip", b.tip);
+    f("size", b.size); f("opacity", b.op); f("flow", b.flow); f("hardness", b.hard); f("spacing", b.sp); i("stabilizer", b.stab);
+    i("pressureSize", b.ps); i("pressureOpacity", b.po); f("minSize", b.minSize); f("pressureCurve", b.pcurve); f("speedSize", b.speedSize);
+    i("eraser", b.erase); i("kind", b.kind); f("mix", b.mix); f("persist", b.persist); i("pigment", b.pigment);
+    f("angle", b.angle); f("jitter", b.jitter); f("scatter", b.scatter); i("followDirection", b.follow); i("keepColors", b.keep); i("singleStamp", b.single);
+    f("ratio", b.ratio); f("grain", b.grain); f("grainScale", b.grainScale); i("pixel", b.pixel); i("pixelRound", b.pxRound);
+    return o;
+}
+
+static std::vector<Brush> parseBrushesIni(const std::string& text) {
+    std::vector<Brush> out;
+    std::istringstream in(text);
+    std::string line;
+    Brush* b = nullptr;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line == "[brush]") { out.push_back(Brush{}); b = &out.back(); b->set.clear(); continue; }
+        auto eq = line.find('=');
+        if (!b || eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+        float x = (float)std::atof(v.c_str());
+        int n = std::atoi(v.c_str());
+        if (k == "name") b->name = v; else if (k == "set") b->set = v; else if (k == "key") b->key = v; else if (k == "tip") b->tip = v;
+        else if (k == "size") b->size = std::max(1.f, x); else if (k == "opacity") b->op = std::clamp(x, 0.f, 1.f); else if (k == "flow") b->flow = std::clamp(x, 0.f, 1.f);
+        else if (k == "hardness") b->hard = std::clamp(x, 0.f, 1.f); else if (k == "spacing") b->sp = std::max(.01f, x); else if (k == "stabilizer") b->stab = std::clamp(n, 0, 15);
+        else if (k == "pressureSize") b->ps = n; else if (k == "pressureOpacity") b->po = n; else if (k == "minSize") b->minSize = std::clamp(x, 0.f, 1.f);
+        else if (k == "pressureCurve") b->pcurve = std::clamp(x, .2f, 5.f); else if (k == "speedSize") b->speedSize = std::clamp(x, -1.f, 1.f);
+        else if (k == "eraser") b->erase = n; else if (k == "kind") b->kind = std::clamp(n, 0, K_COUNT - 1); else if (k == "mix") b->mix = std::clamp(x, 0.f, 1.f);
+        else if (k == "persist") b->persist = std::clamp(x, 0.f, 1.f); else if (k == "pigment") b->pigment = n;
+        else if (k == "angle") b->angle = x; else if (k == "jitter") b->jitter = x; else if (k == "scatter") b->scatter = x;
+        else if (k == "followDirection") b->follow = n; else if (k == "keepColors") b->keep = n; else if (k == "singleStamp") b->single = n;
+        else if (k == "ratio") b->ratio = std::clamp(x, .1f, 1.f); else if (k == "grain") b->grain = std::clamp(x, 0.f, 1.f); else if (k == "grainScale") b->grainScale = std::clamp(x, .1f, 8.f);
+        else if (k == "pixel") b->pixel = n; else if (k == "pixelRound") b->pxRound = n;
+    }
+    for (auto& q : out) if (q.set.empty()) q.set = "Основные";
+    out.erase(std::remove_if(out.begin(), out.end(), [](const Brush& q) { return q.name.empty(); }), out.end());
+    return out;
+}
+
+// Строки «ключ=значение» раскладываем по разделам, чтобы файл читался глазами.
+static const char* iniSection(const std::string& k) {
+    auto pre = [&](const char* p) { return k.rfind(p, 0) == 0; };
+    if (pre("bind.") || pre("btnClick") || pre("btnDbl") || pre("mouse") || pre("penBtn") || k == "radial" || pre("radial") || pre("wheel") || k == "curve" || k == "holdPick" || k == "holdDelay") return "Keys";
+    if (pre("panel") || pre("collapsed.") || k == "float" || k == "layout" || pre("toolbar") || k == "showMap" || pre("nav")) return "Panels";
+    if (k == "recentFile" || k == "recent" || k == "refPath" || k == "palIdx" || k == "gmPreset") return "Recent";
+    if (pre("fill") || pre("liq") || pre("grad") || pre("sel") || pre("wand") || pre("sym") || pre("px") || pre("grid") || pre("persp") || k == "quickShape" ||
+        k == "vecEraseWhole" || k == "brushSet" || k == "cur" || k == "prev" || k == "color" || k == "color2" || k == "crispZoom" || k == "brushVer") return "Tools";
+    return "General";
+}
+static std::string iniArrange(const std::string& flat) {
+    static const char* order[] = {"General", "Panels", "Tools", "Keys", "Recent"};
+    std::map<std::string, std::string> sec;
+    std::istringstream in(flat);
+    std::string line;
+    while (std::getline(in, line)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        sec[iniSection(line.substr(0, eq))] += line + "\n";
+    }
+    std::string o = "; Molbert — настройки. Можно править вручную, пока программа закрыта.\n; Кисти — в Brushes/brushes.ini, палитры — в Palettes.\n";
+    for (auto* n : order) if (sec.count(n)) o += std::string("\n[") + n + "]\n" + sec[n];
+    return o;
+}
+
 bool parseBrushLine(const std::string& v, Brush& b) {
     auto p = split(v, '\t');
     if (p.size() < 10) return false;
@@ -105,6 +179,7 @@ bool parseBrushLine(const std::string& v, Brush& b) {
 }
 
 std::vector<std::string> g_explicitBinds;
+std::vector<std::string> defaultToolbar();   // ui.cpp
 
 // Одно сочетание — одно действие. Сочетание, заданное пользователем, важнее стандартного.
 void fixBindConflicts() {
@@ -112,9 +187,12 @@ void fixBindConflicts() {
         std::string& k = app.brushes[i].key;
         if (k.empty()) continue;
         for (size_t j = 0; j < i; ++j) if (app.brushes[j].key == k) { k.clear(); break; }
-        for (auto& a : actions()) if (!k.empty() && app.binds[a.id] == k) { k.clear(); break; }
     }
     auto isExplicit = [](const std::string& id) { return std::find(g_explicitBinds.begin(), g_explicitBinds.end(), id) != g_explicitBinds.end(); };
+    for (auto& b : app.brushes) {   // клавиша кисти, назначенная пользователем, важнее стандартной клавиши нового действия
+        if (b.key.empty()) continue;
+        for (auto& a : actions()) if (app.binds[a.id] == b.key) { if (isExplicit(a.id)) b.key.clear(); else app.binds[a.id].clear(); break; }
+    }
     const auto& A = actions();
     for (size_t i = 0; i < A.size(); ++i) {
         std::string k = app.binds[A[i].id];
@@ -161,6 +239,7 @@ void loadSettings() {
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;   // комментарии и заголовки разделов
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
@@ -255,6 +334,10 @@ void loadSettings() {
         else if (k.size() == 7 && k.rfind("btnDbl", 0) == 0 && k[6] >= '0' && k[6] <= '3') app.btnDbl[k[6] - '0'] = v;
         else if (k == "exportFmt") app.exportFmt = std::clamp(std::atoi(v.c_str()), 0, 4);
         else if (k == "jpgQ") app.jpgQ = std::clamp(std::atoi(v.c_str()), 1, 100);
+        else if (k == "perfMode") { app.perfMode = v == "1"; app.perfModeSaved = true; }
+        else if (k == "panelSide") app.panelSide = std::clamp(std::atoi(v.c_str()), 0, 1);
+        else if (k == "toolbarSide") app.toolbarSide = std::clamp(std::atoi(v.c_str()), 0, 3);
+        else if (k == "toolbar") { app.toolbarItems.clear(); for (auto& s : split(v, ',')) if (!s.empty()) app.toolbarItems.push_back(s); }
         else if (k == "radial") { app.radialItems.clear(); for (auto& s : split(v, '|')) if (!s.empty()) app.radialItems.push_back(s); }
         else if (k == "recentFile") { if (app.recentFiles.size() < 10) app.recentFiles.push_back(v); }
         else if (k == "panelOrder") {
@@ -275,6 +358,11 @@ void loadSettings() {
             for (auto& x : split(v, '|')) { char id[32]; float fx, fy; if (std::sscanf(x.c_str(), "%31s %f %f", id, &fx, &fy) == 3) app.panelFloat[id] = {fx, fy}; }
         }
         else if (k == "layout") { size_t bar = v.find('|'); if (bar != std::string::npos && app.layouts.size() < 16) app.layouts.push_back({v.substr(0, bar), v.substr(bar + 1)}); }
+    }
+    if (br.empty()) {   // кисти — в отдельном файле (старые версии держали их в settings.ini)
+        std::string bp = brushesIniPath();
+        size_t bn = 0;
+        if (char* bd = bp.empty() ? nullptr : (char*)SDL_LoadFile(bp.c_str(), &bn)) { br = parseBrushesIni(std::string(bd, bn)); SDL_free(bd); }
     }
     if (!br.empty()) app.brushes = br;
     else brushVer = 1000;   // кистей в настройках нет — стандартные уже новые, переносить нечего
@@ -358,7 +446,14 @@ void saveSettingsNow() {
     savePalettesToFolder();   // палитры — отдельными .gpl в Palettes
     std::string o;
     char buf[512];
-    for (auto& b : app.brushes) o += "brush=" + brushLine(b) + "\n";
+    std::string bp = brushesIniPath();
+    if (bp.empty()) for (auto& b : app.brushes) o += "brush=" + brushLine(b) + "\n";
+    else {
+        std::string bo = "; Кисти Molbert. Каждая кисть — блок [brush]. Формы отпечатков — в папке Shapes.\n";
+        for (auto& b : app.brushes) bo += "\n" + brushIni(b);
+        std::string btmp = bp + ".tmp";
+        if (SDL_SaveFile(btmp.c_str(), bo.data(), bo.size()) && !SDL_RenamePath(btmp.c_str(), bp.c_str())) { SDL_RemovePath(bp.c_str()); SDL_RenamePath(btmp.c_str(), bp.c_str()); }
+    }
     std::snprintf(buf, sizeof buf, "cur=%d\nprev=%d\ncolor=%g %g %g\ncurve=%g\ndark=%d\nvsync=%d\nnewW=%d\nnewH=%d\n", app.cur, app.prev,
                   app.color[0], app.color[1], app.color[2], app.curve, app.dark, app.vsync, app.newW, app.newH);
     o += buf;
@@ -399,6 +494,13 @@ void saveSettingsNow() {
     o += "mouseRight=" + app.mouseRight + "\nmouseMiddle=" + app.mouseMiddle + "\npenBtn1=" + app.penBtn1 + "\npenBtn2=" + app.penBtn2 + "\n";
     for (int i = 0; i < 4; ++i) o += "btnClick" + std::to_string(i) + "=" + app.btnClick[i] + "\nbtnDbl" + std::to_string(i) + "=" + app.btnDbl[i] + "\n";
     o += "exportFmt=" + std::to_string(app.exportFmt) + "\njpgQ=" + std::to_string(app.jpgQ) + "\n";
+    o += std::string("perfMode=") + (app.perfMode ? "1" : "0") + "\n";
+    o += "panelSide=" + std::to_string(app.panelSide) + "\ntoolbarSide=" + std::to_string(app.toolbarSide) + "\n";
+    if (!app.toolbarItems.empty() && app.toolbarItems != defaultToolbar()) {   // свой состав панели инструментов (стандартный не пишем — обновится вместе с программой)
+        o += "toolbar=";
+        for (auto& t : app.toolbarItems) o += t + ",";
+        o += "\n";
+    }
     o += "radial=";
     for (auto& r : app.radialItems) o += r + "|";
     o += "\nfloat=";
@@ -409,6 +511,7 @@ void saveSettingsNow() {
     o += "\n";
     for (auto& [k, v] : app.panelCollapsed) o += "collapsed." + k + "=" + (v ? "1\n" : "0\n");
     for (auto& f : app.recentFiles) o += "recentFile=" + f + "\n";
+    o = iniArrange(o);
     std::string tmp = path() + ".tmp";
     if (!SDL_SaveFile(tmp.c_str(), o.data(), o.size())) return;
     if (!SDL_RenamePath(tmp.c_str(), path().c_str())) { SDL_RemovePath(path().c_str()); SDL_RenamePath(tmp.c_str(), path().c_str()); }
@@ -424,7 +527,7 @@ std::string layoutString() {
     o += ";float=";
     char b[96];
     for (auto& [id, p] : app.panelFloat) { std::snprintf(b, sizeof b, "%s %g %g,", id.c_str(), p[0], p[1]); o += b; }
-    std::snprintf(b, sizeof b, ";w=%g;panel=%d", app.panelW, app.showPanel ? 1 : 0);
+    std::snprintf(b, sizeof b, ";w=%g;panel=%d;side=%d;tb=%d", app.panelW, app.showPanel ? 1 : 0, app.panelSide, app.toolbarSide);
     return o + b;
 }
 void applyLayoutString(const std::string& str) {
@@ -445,6 +548,8 @@ void applyLayoutString(const std::string& str) {
             for (auto& x : split(v, ',')) { char id[32]; float fx, fy; if (std::sscanf(x.c_str(), "%31s %f %f", id, &fx, &fy) == 3) app.panelFloat[id] = {fx, fy}; }
         } else if (k == "w") app.panelW = std::clamp((float)std::atof(v.c_str()), 240.f, 600.f);
         else if (k == "panel") app.showPanel = v == "1";
+        else if (k == "side") app.panelSide = std::clamp(std::atoi(v.c_str()), 0, 1);
+        else if (k == "tb") app.toolbarSide = std::clamp(std::atoi(v.c_str()), 0, 3);
     }
     saveSettings();
 }
