@@ -28,8 +28,8 @@ void main(){ o=texture(uSrc,vUV); })";
 // обтравочная маска, непрозрачность, режим наложения.
 static const char* LAYER_FS = R"(#version 330 core
 in vec2 vUV; out vec4 o;
-uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex, uLut;
-uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn, uLutOn;
+uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex, uLut, uGm;
+uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn, uLutOn, uGmOn; uniform float uGmAmt;
 uniform float uSOp, uLOp, uGrain, uGrainScale; uniform vec2 uDocSize;
 uniform vec4 uA1, uA2;   // оттенок, насыщенность, светлота, контраст | чёрная точка, белая точка, гамма, инверсия
 float lum(vec3 c){ return dot(c, vec3(0.3,0.59,0.11)); }
@@ -52,6 +52,7 @@ vec4 adjust(vec4 L){
   c = uA1.z>0.0 ? mix(c,vec3(1.0),uA1.z) : c*(1.0+uA1.z);
   c=clamp((c-0.5)*(uA1.w>0.0 ? 1.0/max(1.0-uA1.w,0.02) : 1.0+uA1.w)+0.5,0.0,1.0);
   if(uA2.w>0.5) c=1.0-c;
+  if(uGmOn==1){ float l=clamp(dot(c,vec3(0.299,0.587,0.114)),0.0,1.0); vec3 g=texture(uGm,vec2((l*255.0+0.5)/256.0,0.5)).rgb; c=mix(c,g,uGmAmt); }
   return vec4(c*L.a, L.a);
 }
 void main(){
@@ -326,7 +327,7 @@ void Canvas::freeAll() {
     for (auto& L : layers) m[L.get()].first = L;
     for (auto& [p, x] : m) freeLayerTex(*p);
     layers.clear();
-    hist.clear(); redoS.clear();
+    hist.clear(); redoS.clear(); histTrimmed = false;
     freeTex(stroke); freeTex(comp); freeTex(nav); freeTex(tlTex); freeTex(selTex);
     for (auto& t : levels) freeTex(t);
     levels.clear();
@@ -417,6 +418,18 @@ void Canvas::orderCommit(UndoE&& e) {
     e.aia = ai;
     push(std::move(e));
     touched();
+}
+
+void AdjP::gmColor(float t, float out[3]) const {
+    if (gn <= 0) { out[0] = out[1] = out[2] = t; return; }
+    if (t <= gpos[0]) { for (int k = 0; k < 3; ++k) out[k] = gcol[0][k]; return; }
+    for (int i = 0; i + 1 < gn; ++i)
+        if (t <= gpos[i + 1]) {
+            float u = (t - gpos[i]) / std::max(1e-5f, gpos[i + 1] - gpos[i]);
+            for (int k = 0; k < 3; ++k) out[k] = gcol[i][k] + (gcol[i + 1][k] - gcol[i][k]) * u;
+            return;
+        }
+    for (int k = 0; k < 3; ++k) out[k] = gcol[gn - 1][k];
 }
 
 // ---------------------------------------------------------------- кривые
@@ -987,7 +1000,7 @@ void Canvas::endStroke() {
     if (cpu) {
         cpu = false;
         if (!r.empty()) {
-            UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r;
+            UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r; e.label = sb.name.empty() ? "Мазок" : sb.name;
             e.b = subRect(corig, w, r); e.a = toBytes(fbuf, w, r);
             push(std::move(e));
             dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
@@ -997,7 +1010,7 @@ void Canvas::endStroke() {
         return;
     }
     if (r.empty()) return;
-    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r;
+    UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r; e.label = nextLabel.empty() ? (sb.name.empty() ? std::string("Мазок") : sb.name) : nextLabel;
     e.b = read(L.t, r);
     Tex& tmp = levelTex(0)[0];
     glDisable(GL_BLEND);
@@ -1075,6 +1088,24 @@ void Canvas::layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStrok
     glUniform1i(U("uLut"), 6);
     glUniform1i(U("uLutOn"), lutOn ? 1 : 0);
     bindTex(6, lutOn ? lutTex.tex : whiteTex);
+    bool gmOn = adjust && adj.gm && adj.gn >= 2;
+    if (gmOn && (!gmReady || std::memcmp(&gmFor, &adj, sizeof adj) != 0)) {   // полоса карты градиента: 256 цветов
+        uint8_t g[256 * 4];
+        for (int i = 0; i < 256; ++i) {
+            float t = i / 255.f, c[3];
+            adj.gmColor(adj.gmRev ? 1 - t : t, c);
+            for (int k = 0; k < 3; ++k) g[i * 4 + k] = (uint8_t)std::lround(std::clamp(c[k], 0.f, 1.f) * 255);
+            g[i * 4 + 3] = 255;
+        }
+        if (!gmTex.tex) gmTex = makeTex(256, 1, false, g);
+        else { glBindTexture(GL_TEXTURE_2D, gmTex.tex); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA, GL_UNSIGNED_BYTE, g); }
+        gmFor = adj; gmReady = true;
+        target(dst);   // makeTex переключает буфер кадра — вернуть свой
+    }
+    glUniform1i(U("uGm"), 7);
+    glUniform1i(U("uGmOn"), gmOn ? 1 : 0);
+    glUniform1f(U("uGmAmt"), std::clamp(adj.gmAmt, 0.f, 1.f));
+    bindTex(7, gmOn ? gmTex.tex : whiteTex);
     glUniform1f(U("uGrain"), withStroke && sb.kind == K_NORMAL ? std::clamp(sb.grain, 0.f, 1.f) : 0.f);
     glUniform1f(U("uGrainScale"), std::clamp(sb.grainScale, .1f, 8.f));
     glUniform2f(U("uDocSize"), (float)w, (float)h);
@@ -1211,8 +1242,97 @@ bool Canvas::pick(float x, float y, float rgb[3]) {
 
 // ---------------------------------------------------------------- заливка и волшебная палочка
 // src: 0 — текущий слой, 1 — всё видимое
-bool Canvas::flood(int sx, int sy, float tol, int srcMode, std::vector<uint8_t>& mask, Rect& bb) {
+bool Canvas::flood(int sx, int sy, float tol, int srcMode, std::vector<uint8_t>& mask, Rect& bb, int gap) {
     if (sx < 0 || sy < 0 || sx >= w || sy >= h) return false;
+    if (gap > 0) {   // закрытие зазоров: стены (линии) мысленно утолщаем на gap — заливка не протекает через дырки уже 2·gap,
+                     // потом возвращаем ей эти gap пикселей у самых линий
+        std::vector<uint8_t> open;
+        Rect obb;
+        if (!flood(sx, sy, tol, srcMode, open, obb, 0)) return false;   // без зазоров — чтобы узнать «свой» цвет
+        update();
+        Rect full{0, 0, w, h};
+        std::vector<uint8_t> src = read(srcMode == 1 ? comp : active().t, full);
+        const size_t N = size_t(w) * h;
+        const uint8_t* seed = &src[(size_t(sy) * w + sx) * 4];
+        int lim = (int)std::lround(std::clamp(tol, 0.f, 1.f) * 255);
+        std::vector<uint8_t> isOpen(N);
+        for (size_t i = 0; i < N; ++i) {
+            const uint8_t* p = &src[i * 4];
+            isOpen[i] = std::abs(p[0] - seed[0]) <= lim && std::abs(p[1] - seed[1]) <= lim && std::abs(p[2] - seed[2]) <= lim && std::abs(p[3] - seed[3]) <= lim;
+        }
+        // расстояние до ближайшей стены (фаска 3-4, в «шагах» ×3)
+        const int INF = 1 << 28;
+        std::vector<int> d(N);
+        for (size_t i = 0; i < N; ++i) d[i] = isOpen[i] ? INF : 0;
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            int& v = d[size_t(y) * w + x];
+            if (!v) continue;
+            if (x > 0) v = std::min(v, d[size_t(y) * w + x - 1] + 3);
+            if (y > 0) {
+                v = std::min(v, d[size_t(y - 1) * w + x] + 3);
+                if (x > 0) v = std::min(v, d[size_t(y - 1) * w + x - 1] + 4);
+                if (x < w - 1) v = std::min(v, d[size_t(y - 1) * w + x + 1] + 4);
+            }
+        }
+        for (int y = h - 1; y >= 0; --y) for (int x = w - 1; x >= 0; --x) {
+            int& v = d[size_t(y) * w + x];
+            if (!v) continue;
+            if (x < w - 1) v = std::min(v, d[size_t(y) * w + x + 1] + 3);
+            if (y < h - 1) {
+                v = std::min(v, d[size_t(y + 1) * w + x] + 3);
+                if (x < w - 1) v = std::min(v, d[size_t(y + 1) * w + x + 1] + 4);
+                if (x > 0) v = std::min(v, d[size_t(y + 1) * w + x - 1] + 4);
+            }
+        }
+        int lim3 = gap * 3;
+        size_t s0 = size_t(sy) * w + sx;
+        if (d[s0] <= lim3) {   // щёлкнули у самой линии — ищем рядом место посвободнее
+            int best = -1; size_t bi = s0;
+            for (int dy = -gap * 2; dy <= gap * 2; ++dy) for (int dx = -gap * 2; dx <= gap * 2; ++dx) {
+                int x = sx + dx, y = sy + dy;
+                if (x < 0 || y < 0 || x >= w || y >= h) continue;
+                size_t i = size_t(y) * w + x;
+                if (open[i] && d[i] > lim3 && (best < 0 || dx * dx + dy * dy < best)) { best = dx * dx + dy * dy; bi = i; }
+            }
+            if (best < 0) { mask.swap(open); bb = obb; return true; }   // места нет — обычная заливка
+            s0 = bi;
+        }
+        // заливка по «утолщённым» стенам (4-связность)
+        mask.assign(N, 0);
+        std::vector<size_t> st{s0};
+        mask[s0] = 255;
+        while (!st.empty()) {
+            size_t i = st.back(); st.pop_back();
+            int x = int(i % w), y = int(i / w);
+            auto go = [&](int nx, int ny) {
+                if (nx < 0 || ny < 0 || nx >= w || ny >= h) return;
+                size_t j = size_t(ny) * w + nx;
+                if (!mask[j] && d[j] > lim3) { mask[j] = 255; st.push_back(j); }
+            };
+            go(x - 1, y); go(x + 1, y); go(x, y - 1); go(x, y + 1);
+        }
+        // вернуть край: на gap шагов по своему цвету — заливка снова доходит до линий
+        std::vector<size_t> front;
+        for (size_t i = 0; i < N; ++i) if (mask[i]) front.push_back(i);
+        for (int g = 0; g < gap + 1 && !front.empty(); ++g) {
+            std::vector<size_t> nf;
+            for (size_t i : front) {
+                int x = int(i % w), y = int(i / w);
+                for (int k = 0; k < 4; ++k) {
+                    int nx = x + (k == 0) - (k == 1), ny = y + (k == 2) - (k == 3);
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    size_t j = size_t(ny) * w + nx;
+                    if (!mask[j] && isOpen[j]) { mask[j] = 255; nf.push_back(j); }
+                }
+            }
+            front.swap(nf);
+        }
+        int x0 = w, y0 = h, x1 = -1, y1 = -1;
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) if (mask[size_t(y) * w + x]) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+        if (x1 < 0) return false;
+        bb = Rect{x0, y0, x1 + 1, y1 + 1};
+        return true;
+    }
     update();
     Rect full{0, 0, w, h};
     std::vector<uint8_t> src = read(srcMode == 1 ? comp : active().t, full);
@@ -1256,12 +1376,12 @@ bool Canvas::flood(int sx, int sy, float tol, int srcMode, std::vector<uint8_t>&
     return count > 0;
 }
 
-long Canvas::fill(float fx, float fy, const float rgb[3], float tol, int all, int grow, float opacity) {
+long Canvas::fill(float fx, float fy, const float rgb[3], float tol, int all, int grow, float opacity, int gap) {
     int sx = (int)std::floor(fx), sy = (int)std::floor(fy);
     if (drawing || !canPaint()) return 0;
     std::vector<uint8_t> mask;
     Rect bb;
-    if (!flood(sx, sy, tol, all, mask, bb)) return 0;
+    if (!flood(sx, sy, tol, all, mask, bb, gap)) return 0;
     int x0 = bb.x0, y0 = bb.y0, x1 = bb.x1 - 1, y1 = bb.y1 - 1;
     for (int g = 0; g < grow; ++g) {   // расширяем край, чтобы не было светлой каймы у сглаженных линий
         std::vector<uint8_t> m2 = mask;
@@ -1275,15 +1395,51 @@ long Canvas::fill(float fx, float fy, const float rgb[3], float tol, int all, in
         mask.swap(m2);
         x0 = gx0; x1 = gx1; y0 = gy0; y1 = gy1;
     }
-    Layer& L = active();
-    Rect r{x0, y0, x1 + 1, y1 + 1};
+    return applyFill(active(), mask, Rect{x0, y0, x1 + 1, y1 + 1}, rgb, opacity);
+}
+
+// Заливка лассо: многоугольник (x, y по очереди, координаты холста), 4×4 пробы на пиксель — сглаженный край.
+long Canvas::fillPoly(const std::vector<float>& xy, const float rgb[3], float opacity) {
+    if (drawing || !canPaint() || xy.size() < 6) return 0;
+    size_t n = xy.size() / 2;
+    float fx0 = 1e9f, fy0 = 1e9f, fx1 = -1e9f, fy1 = -1e9f;
+    for (size_t i = 0; i < n; ++i) { fx0 = std::min(fx0, xy[i * 2]); fx1 = std::max(fx1, xy[i * 2]); fy0 = std::min(fy0, xy[i * 2 + 1]); fy1 = std::max(fy1, xy[i * 2 + 1]); }
+    Rect r{std::max(0, (int)std::floor(fx0)), std::max(0, (int)std::floor(fy0)), std::min(w, (int)std::ceil(fx1) + 1), std::min(h, (int)std::ceil(fy1) + 1)};
+    if (r.empty()) return 0;
+    std::vector<uint8_t> mask(size_t(w) * h, 0);
+    const int SS = 4;
+    std::vector<float> xs;
+    std::vector<int> cov(size_t(r.w()), 0);
+    for (int y = r.y0; y < r.y1; ++y) {
+        std::fill(cov.begin(), cov.end(), 0);
+        for (int sy = 0; sy < SS; ++sy) {
+            float py = y + (sy + .5f) / SS;
+            xs.clear();
+            for (size_t i = 0; i < n; ++i) {   // пересечения строки с рёбрами
+                float ax = xy[i * 2], ay = xy[i * 2 + 1], bx = xy[((i + 1) % n) * 2], by = xy[((i + 1) % n) * 2 + 1];
+                if ((ay <= py) != (by <= py)) xs.push_back(ax + (py - ay) * (bx - ax) / (by - ay));
+            }
+            std::sort(xs.begin(), xs.end());
+            for (size_t k = 0; k + 1 < xs.size(); k += 2)   // чётно-нечётное правило: внутри между парами
+                for (int sx = 0; sx < SS; ++sx) {
+                    int xa = (int)std::ceil((xs[k] - r.x0) * SS - .5f), xb = (int)std::floor((xs[k + 1] - r.x0) * SS - .5f);
+                    for (int q = std::max(0, xa); q <= std::min(r.w() * SS - 1, xb); ++q) if (q % SS == sx) cov[q / SS]++;
+                }
+        }
+        for (int x = 0; x < r.w(); ++x) mask[size_t(y) * w + r.x0 + x] = (uint8_t)std::min(255, cov[x] * 255 / (SS * SS));
+    }
+    return applyFill(active(), mask, r, rgb, opacity);
+}
+
+long Canvas::applyFill(Layer& L, const std::vector<uint8_t>& mask, Rect r, const float rgb[3], float opacity) {
+    int x0 = r.x0, y0 = r.y0, x1 = r.x1 - 1, y1 = r.y1 - 1;
     std::vector<uint8_t> before = read(L.t, r), out = before;
     float a = std::clamp(opacity, 0.f, 1.f);
     long count = 0;
     for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
         size_t i = size_t(y) * w + x;
         if (!mask[i]) continue;
-        float k = a * (sel.empty() ? 1.f : sel[i] / 255.f);
+        float k = a * (mask[i] / 255.f) * (sel.empty() ? 1.f : sel[i] / 255.f);
         if (k <= 0) continue;
         ++count;
         uint8_t* d = &out[(size_t(y - y0) * r.w() + (x - x0)) * 4];
@@ -1560,6 +1716,17 @@ void Canvas::pushPixels(Layer& L, const Rect& r, std::vector<uint8_t>&& before, 
 // ---------------------------------------------------------------- история
 void Canvas::push(UndoE&& e) {
     ++editCount;
+    if (e.label.empty()) {
+        if (!nextLabel.empty()) e.label = nextLabel;
+        else switch (e.t) {
+            case UndoE::ADD: e.label = "Новый слой"; break;
+            case UndoE::DEL: e.label = "Удалить слой"; break;
+            case UndoE::MOVE: case UndoE::ORDER: e.label = "Порядок слоёв"; break;
+            case UndoE::RESIZE: e.label = "Размер холста"; break;
+            case UndoE::GROUP: e.label = "Изменение"; break;
+            default: e.label = "Изменение слоя"; break;
+        }
+    }
     hist.push_back(std::move(e));
     for (auto& r : redoS) releaseEntry(r, layers);   // отменённое больше не вернуть
     redoS.clear();
@@ -1569,6 +1736,7 @@ void Canvas::push(UndoE&& e) {
         total -= hist.front().bytes();
         UndoE gone = std::move(hist.front());
         hist.erase(hist.begin());
+        histTrimmed = true;
         releaseEntry(gone, layers);
     }
 }
@@ -2458,7 +2626,7 @@ bool Canvas::loadProject(const std::string& path) {
     for (auto& L : layers) if (L->depth > 15) L->depth = 15;
     layerN = (int)layers.size();
     ai = std::clamp<int>(A, 0, (int)layers.size() - 1);
-    hist.clear(); redoS.clear();
+    hist.clear(); redoS.clear(); histTrimmed = false;
     fullDirty = true; modified = false;
     return true;
 }
@@ -2486,6 +2654,6 @@ bool Canvas::openImageAsDoc(const std::string& path) {
     write(L->t, Rect{0, 0, iw, ih}, px);
     layers.push_back(L);
     ai = 1;
-    hist.clear(); redoS.clear(); modified = false; fullDirty = true;
+    hist.clear(); redoS.clear(); histTrimmed = false; modified = false; fullDirty = true;
     return true;
 }

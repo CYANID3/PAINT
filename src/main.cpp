@@ -18,6 +18,11 @@
 #include "imgui_impl_sdl3.h"
 #include "stb_image.h"
 #include "stb_image_write.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <urlmon.h>
+#endif
 
 App app;
 
@@ -31,6 +36,7 @@ static const std::vector<Action> ACTS = {
     {"lasso", "Лассо", "L", false, false, "Лассо"},
     {"wand", "Волшебная палочка", "W", false, false, "Палочка"},
     {"holdLine", "Прямая линия, пока зажата", "Z", true},
+    {"holdErase", "Ластик, пока зажата", "E удерж.", true},
     {"gradient", "Градиент", "Shift+G", false, false, "Градиент"},
     {"liquify", "Пластика", "Shift+W", false, false, "Пластика"},
     {"holdHand", "Рука, пока зажата", "Space", true},
@@ -77,6 +83,7 @@ static const std::vector<Action> ACTS = {
     {"imageSize", "Размер изображения", "Ctrl+Alt+I", false, false, "Размер"},
     {"crop", "Обрезать по выделению", "", false, false, "Обрезать"},
     {"adjust", "Коррекция цвета слоя", "Ctrl+U", false, false, "Коррекция"},
+    {"gradMap", "Карта градиента", "", false, false, "Карта градиента"},
     {"navigator", "Навигатор (отдельное окно)", "N", false, false, "Навигатор"},
     {"blurLayer", "Размыть слой", "", false, false, "Размыть слой"},
     {"sharpenLayer", "Резкость слоя", "", false, false, "Резкость"},
@@ -424,6 +431,13 @@ static uint8_t* decodeImage(const void* d, size_t n, int& w, int& h) {
     return img;
 }
 
+// Перетащили картинку: ставим её серединой туда, где отпустили (в пределах холста).
+static void placeMoveTo(float sx, float sy) {
+    if (!app.place.active || sx < 0) return;
+    float dx, dy; screenToDoc(sx, sy, dx, dy);
+    app.place.cx = std::clamp(dx, 0.f, (float)app.cv.w); app.place.cy = std::clamp(dy, 0.f, (float)app.cv.h);
+}
+
 bool placeFromFile(const std::string& path) {
     size_t n = 0;
     void* d = SDL_LoadFile(path.c_str(), &n);
@@ -685,6 +699,8 @@ void placeCommit() {
     Place& p = app.place;
     if (!p.active) return;
     Canvas& cv = app.cv;
+    cv.nextLabel = p.kind == 1 ? (p.warp ? "Искажение" : "Трансформация") : "Вставка картинки";
+    struct ClearLabel { ~ClearLabel() { app.cv.nextLabel.clear(); } } clearLabel;
     if (p.warp) {   // искажённая: отдельная растеризация, дальше — как обычно
         LayerP target = p.kind == 1 ? layerById(p.layerId) : nullptr;
         if (p.kind == 1 && !target) { placeCancel(); return; }
@@ -863,6 +879,159 @@ static bool hasExt(std::string p, const char* ext) {
 }
 
 static bool isProject(const std::string& p) { return hasExt(p, ".molbert"); }
+
+// ---------------------------------------------------------------- перетаскивание файлов, картинок и ссылок
+void importAbr(const std::string& path);
+static void loadBrushes(const std::string& path);
+extern float S;   // масштаб интерфейса (ui.cpp)
+static bool isImageFile(const std::string& p) {
+    for (const char* e : {".png", ".jpg", ".jpeg", ".jpe", ".bmp", ".tga", ".gif", ".psd", ".pnm", ".ppm", ".pgm", ".hdr", ".pic"}) if (hasExt(p, e)) return true;
+    return false;
+}
+static std::string extOf(const std::string& p) {
+    size_t s = p.find_last_of("/\\"), d = p.find_last_of('.');
+    if (d == std::string::npos || (s != std::string::npos && d < s)) return "";
+    std::string e = p.substr(d);
+    for (char& c : e) c = (char)std::tolower((unsigned char)c);
+    return e;
+}
+static bool docUntouched() { return app.showStart || (!app.cv.modified && app.cv.layers.size() <= 2 && app.docPath.empty()); }
+
+// Закрываем незаконченное (фильтр, пластика, градиент, рамка), чтобы новое не смешалось со старым.
+static void dropPrepare() {
+    Canvas& cv = app.cv;
+    if (app.mode == M_GRAD || app.mode == M_LIQ) { cv.liqCancel(); app.mode = M_NONE; }
+    if (app.showBlur || app.showAdjust || app.showGradMap) { cv.filterCancel(); app.showBlur = false; app.showAdjust = false; app.showGradMap = false; }
+    if (cv.drawing) cv.endStroke();
+}
+
+static int g_dropIdx = 0;          // какая по счёту картинка в одном перетаскивании (их сдвигаем лесенкой)
+static float g_dropX = -1, g_dropY = -1;
+static bool g_dropOpened = false;  // в этом перетаскивании уже открыт рисунок
+
+// Один файл. x, y — куда отпустили (в окне).
+static void dropFile(const std::string& p, float x, float y) {
+    SDL_PathInfo info;
+    if (SDL_GetPathInfo(p.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY) { showToast("Это папка — перетащите сами файлы"); return; }
+    std::string ext = extOf(p);
+    if (isProject(p)) {
+        if (g_dropOpened) { showToast("Molbert открывает один рисунок за раз — открыт первый"); return; }
+        g_dropOpened = true; dropPrepare(); guardAction("openPath:" + p); return;
+    }
+    if (ext == ".abr") { importAbr(p); return; }
+    if (ext == ".gpl" || ext == ".ase") { importPalette(p); return; }
+    if (ext == ".molbrush") { loadBrushes(p); return; }
+    if (isImageFile(p)) {
+        dropPrepare();
+        if (refHit(x, y)) { refLoad(p); return; }   // на панель референса — референсом
+        if (docUntouched() && !g_dropOpened && g_dropIdx == 0) {   // пустой новый холст — картинка открывается рисунком своего размера
+            g_dropOpened = true;
+            openPath(p);
+            if (ext == ".psd") showToast("PSD открыт одной картинкой: слои PSD пока не переносятся");
+            return;
+        }
+        if (!placeFromFile(p)) { showToast("Не удалось прочитать картинку " + fileStem(p) + ext); return; }
+        placeMoveTo(x + g_dropIdx * 24 * S, y + g_dropIdx * 24 * S);
+        ++g_dropIdx;
+        if (ext == ".psd") showToast("PSD вставлен одной картинкой: слои PSD пока не переносятся");
+        return;
+    }
+    showToast("Формат «" + (ext.empty() ? fileStem(p) : ext) + "» не поддерживается. Подойдут: PNG, JPG, BMP, GIF, TGA, PSD, .molbert, кисти .abr, палитры .gpl / .ase");
+}
+
+static std::string pctDecode(const std::string& u) {
+    std::string o;
+    for (size_t i = 0; i < u.size(); ++i) {
+        if (u[i] == '%' && i + 2 < u.size() && std::isxdigit((unsigned char)u[i + 1]) && std::isxdigit((unsigned char)u[i + 2])) { o += (char)std::stoi(u.substr(i + 1, 2), nullptr, 16); i += 2; }
+        else o += u[i];
+    }
+    return o;
+}
+static bool b64decode(const std::string& in, std::vector<uint8_t>& out) {
+    auto val = [](char c) -> int { if (c >= 'A' && c <= 'Z') return c - 'A'; if (c >= 'a' && c <= 'z') return c - 'a' + 26; if (c >= '0' && c <= '9') return c - '0' + 52; if (c == '+' || c == '-') return 62; if (c == '/' || c == '_') return 63; return -1; };
+    uint32_t acc = 0; int bits = 0;
+    for (char c : in) {
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
+        int v = val(c); if (v < 0) return false;
+        acc = (acc << 6) | (uint32_t)v; bits += 6;
+        if (bits >= 8) { bits -= 8; out.push_back((uint8_t)(acc >> bits)); }
+    }
+    return !out.empty();
+}
+
+// Скачанные из браузера картинки: поток кладёт путь сюда, главный цикл вставляет.
+static std::mutex g_dlMx;
+static std::vector<std::string> g_dlDone;
+
+// Перетащили текст: путь, file://-ссылку, data:-картинку или ссылку на картинку из браузера.
+static void dropText(const std::string& text, float x, float y) {
+    size_t p = 0;
+    while (p < text.size()) {
+        size_t e = text.find_first_of("\r\n", p);
+        std::string l = text.substr(p, e == std::string::npos ? std::string::npos : e - p);
+        p = e == std::string::npos ? text.size() : e + 1;
+        while (!l.empty() && (l.back() == ' ' || l.back() == '\t')) l.pop_back();
+        while (!l.empty() && (l[0] == ' ' || l[0] == '\t')) l.erase(0, 1);
+        if (l.empty() || l[0] == '#') continue;
+        if (l.rfind("file://", 0) == 0) {   // file:///C:/… или file:///home/…
+            std::string path = pctDecode(l.substr(7));
+            if (path.rfind("localhost/", 0) == 0) path = path.substr(9);
+#ifdef _WIN32
+            if (path.size() > 2 && path[0] == '/' && path[2] == ':') path = path.substr(1);
+#endif
+            dropFile(path, x, y);
+        } else if (l.rfind("data:image/", 0) == 0) {   // картинка прямо в ссылке
+            size_t c = l.find(";base64,");
+            std::vector<uint8_t> bytes; int w = 0, h = 0;
+            uint8_t* img = c != std::string::npos && b64decode(l.substr(c + 8), bytes) ? decodeImage(bytes.data(), bytes.size(), w, h) : nullptr;
+            if (!img) { showToast("Не удалось прочитать картинку из ссылки"); continue; }
+            dropPrepare();
+            bool ok = placeBegin(img, w, h, "Картинка");
+            stbi_image_free(img);
+            if (ok) { placeMoveTo(x, y); showToast("Тяните за середину, углы или кружок сверху. Enter — применить, Esc — отмена"); }
+        } else if (l.rfind("http://", 0) == 0 || l.rfind("https://", 0) == 0) {
+#ifdef _WIN32
+            showToast("Загружаю картинку…");
+            g_dropX = x; g_dropY = y;
+            ++g_workers;
+            std::thread([l] {   // скачиваем во временный файл, в фоне — окно не замирает
+                std::wstring url, tmp;
+                int n = MultiByteToWideChar(CP_UTF8, 0, l.c_str(), -1, nullptr, 0);
+                url.resize(n); MultiByteToWideChar(CP_UTF8, 0, l.c_str(), -1, url.data(), n);
+                wchar_t dir[MAX_PATH], file[MAX_PATH];
+                GetTempPathW(MAX_PATH, dir); GetTempFileNameW(dir, L"mol", 0, file);
+                bool ok = URLDownloadToFileW(nullptr, url.c_str(), file, 0, nullptr) == S_OK;
+                char u8[MAX_PATH * 4];
+                WideCharToMultiByte(CP_UTF8, 0, file, -1, u8, sizeof u8, nullptr, nullptr);
+                { std::lock_guard<std::mutex> lk(g_dlMx); g_dlDone.push_back(ok ? std::string(u8) : std::string()); }
+                --g_workers;
+                SDL_Event ev{}; ev.type = SDL_EVENT_USER; SDL_PushEvent(&ev);   // разбудить главный цикл
+            }).detach();
+#else
+            showToast("Перетащите саму картинку из папки или сохраните её из браузера");
+#endif
+        } else dropFile(l, x, y);
+    }
+}
+
+// Главный цикл: картинки, скачанные по ссылке, — вставить.
+static void dropTick() {
+    std::vector<std::string> done;
+    { std::lock_guard<std::mutex> lk(g_dlMx); done.swap(g_dlDone); }
+    for (auto& f : done) {
+        if (f.empty()) { showToast("Не удалось скачать картинку — сохраните её и перетащите файлом"); continue; }
+        size_t n = 0; void* d = SDL_LoadFile(f.c_str(), &n);
+        int w = 0, h = 0;
+        uint8_t* img = d ? decodeImage(d, n, w, h) : nullptr;
+        if (d) SDL_free(d);
+        SDL_RemovePath(f.c_str());   // временный файл больше не нужен
+        if (!img) { showToast("По ссылке не картинка (или формат не поддерживается)"); continue; }
+        dropPrepare();
+        bool ok = placeBegin(img, w, h, "Картинка");
+        stbi_image_free(img);
+        if (ok) { placeMoveTo(g_dropX, g_dropY); showToast("Тяните за середину, углы или кружок сверху. Enter — применить, Esc — отмена"); }
+    }
+}
 
 void addRecentFile(const std::string& p) {
     auto& r = app.recentFiles;
@@ -1354,6 +1523,11 @@ static void syncHold() {
         bool selMods = app.tool == "select" && (m == "Shift" || m == "Alt");
         if (!m.empty() && !selMods) for (auto& a : ACTS) if (a.hold && app.binds[a.id] == m) { h = a.id; break; }
     }
+    if (h == "holdErase" && app.hold != "holdErase") {   // ластик на время: запоминаем кисть и вернёмся к ней
+        app.holdEraseFrom = app.tool == "draw" && !app.brushes[app.cur].erase ? app.cur : -1;
+        if (!(app.tool == "draw" && app.brushes[app.cur].erase)) toggleEraser();
+    }
+    if (app.hold == "holdErase" && h != "holdErase" && app.holdEraseFrom >= 0) { selectBrush(app.holdEraseFrom); app.holdEraseFrom = -1; }
     if (h == "holdColor" && app.hold != "holdColor") openWheel(app.hx, app.hy, false);
     if (app.hold == "holdColor" && h != "holdColor" && app.wheel.open && !app.wheel.sticky && app.mode != M_WHEEL) app.wheel.open = false;
     app.hold = h;
@@ -1396,6 +1570,8 @@ void runItem(const std::string& id) {
 
 void runAction(const std::string& id) {
     Canvas& cv = app.cv;
+    for (auto& a : ACTS) if (id == a.id) { cv.nextLabel = a.shortLabel ? a.shortLabel : a.label; break; }   // подпись для списка истории
+    struct ClearLabel { ~ClearLabel() { app.cv.nextLabel.clear(); } } clearLabel;
     float cx = app.winW * .5f, cy = app.winH * .5f;
     if (id == "brush") { if (app.brushes[app.cur].erase) selectBrush(app.prev); else app.tool = "draw"; }
     else if (id == "eraser") toggleEraser();
@@ -1447,6 +1623,7 @@ void runAction(const std::string& id) {
     else if (id == "canvasSize") app.showCanvasSize = true;
     else if (id == "imageSize") app.showImageSize = true;
     else if (id == "crop") { if (app.place.active) placeCommit(); if (cv.cropToSel()) fitView(); else showToast("Сначала выделите область"); }
+    else if (id == "gradMap") { std::string why; if (cv.canPaint(&why)) { cv.adj = AdjP{}; cv.adjPreview = true; app.showGradMap = true; app.showAdjust = false; } else showToast(why); }
     else if (id == "adjust") { std::string why; if (cv.canPaint(&why)) { cv.adj = AdjP{}; cv.adjPreview = true; app.showAdjust = true; } else showToast(why); }
     else if (id == "flipH" || id == "flipV") { std::string why; if (cv.canPaint(&why)) cv.flipLayer(id == "flipH"); else showToast(why); }
     else if (id == "lDup") cv.duplicateLayer();
@@ -1569,7 +1746,12 @@ static void fireKey(const std::string& k, bool repeat) {
     runAction(a->id);
 }
 static void keyTick() {
-    if (g_ks.down && !g_ks.holdFired && now() - g_ks.t0 >= kHoldSec && keyBound(g_ks.k + kHoldSfx)) { g_ks.holdFired = true; fireKey(g_ks.k + kHoldSfx, false); }
+    if (g_ks.down && !g_ks.holdFired && now() - g_ks.t0 >= kHoldSec && keyBound(g_ks.k + kHoldSfx)) {
+        g_ks.holdFired = true;
+        const Action* ha = findAction(g_ks.k + kHoldSfx);
+        if (ha && ha->hold) { app.keyHoldScancode = g_ks.k + kHoldSfx; syncHold(); }   // «пока зажата» на удержании: действует до отпускания
+        else fireKey(g_ks.k + kHoldSfx, false);
+    }
     if (g_ks.waiting && now() - g_ks.tRel >= kDblSec) { std::string k = g_ks.k; g_ks = KeySeq{}; fireKey(k, false); }
     if (g_cap.waiting && now() - g_cap.tRel >= kDblSec) { std::string k = g_cap.k; g_cap = KeySeq{}; if (!app.capture.empty()) commitBind(k); }
     if (g_cap.down && now() - g_cap.t0 >= kHoldSec) app.capturePend = g_cap.k + kHoldSfx;   // показываем, что засчитается удержание
@@ -1616,6 +1798,7 @@ static void onKey(const SDL_KeyboardEvent& e) {
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_SEL) { app.mode = M_NONE; app.selPts.clear(); return; }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_GRAD) { app.cv.filterCancel(); app.mode = M_NONE; return; }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_LIQ) { app.cv.liqCancel(); app.mode = M_NONE; return; }
+    if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_FILL) { app.fillPts.clear(); app.fillLasso = false; app.mode = M_NONE; return; }   // передумали обводить
     if (e.down && app.place.active && !ImGui::GetIO().WantTextInput) {
         if (e.scancode == SDL_SCANCODE_ESCAPE) { placeCancel(); return; }
         if (e.scancode == SDL_SCANCODE_RETURN || e.scancode == SDL_SCANCODE_KP_ENTER) { placeCommit(); return; }
@@ -1631,6 +1814,7 @@ static void onKey(const SDL_KeyboardEvent& e) {
     }
     if (!e.down && g_ks.down && e.scancode == g_ks.sc) {
         g_ks.down = false;
+        if (g_ks.holdFired && app.keyHoldScancode == g_ks.k + kHoldSfx) app.keyHoldScancode.clear();   // отпустили — удержание кончилось
         if (g_ks.holdFired) g_ks = KeySeq{};
         else if (keyBound(g_ks.k + kDblSfx)) { g_ks.waiting = true; g_ks.tRel = now(); }
         else { std::string k = g_ks.k; g_ks = KeySeq{}; fireKey(k, false); }
@@ -2014,12 +2198,13 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         app.mode = M_LIQ;
         return;
     }
-    if (t == "fill") {
+    if (t == "fill") {   // щелчок — заливка области; повели — обводка (заливка лассо), решаем по движению
         float px, py; screenToDoc(x, y, px, py);
         std::string why;
         if (!app.cv.canPaint(&why)) { showToast(why); return; }
-        long n = app.cv.fill(px, py, app.color, app.fillTol, app.fillSrc, app.fillGrow, app.fillOp);
-        if (n > 0) addRecent(); else showToast("Щёлкните внутри холста");
+        app.fillPts = {px, py};
+        app.fillSX = x; app.fillSY = y; app.fillLasso = false;
+        app.mode = M_FILL;
         return;
     }
     Brush br = app.brushes[app.cur];
@@ -2106,6 +2291,13 @@ static void pointerMove(float x, float y, float p) {
         else app.cv.moveStroke({px, py, p});
         break;
     }
+    case M_FILL: {
+        if (!app.fillLasso && std::hypot(x - app.fillSX, y - app.fillSY) > 6 * S) app.fillLasso = true;   // повели — обводка
+        float px, py; screenToDoc(x, y, px, py);
+        size_t n = app.fillPts.size();
+        if (std::hypot(px - app.fillPts[n - 2], py - app.fillPts[n - 1]) * app.v.z >= 2) { app.fillPts.push_back(px); app.fillPts.push_back(py); }
+        break;
+    }
     case M_LIQ: {
         float px, py; screenToDoc(x, y, px, py);
         if (app.liqMode == 0) {   // сдвиг: рисунок плывёт за пером, большие шаги делим на мелкие
@@ -2154,8 +2346,25 @@ static void pointerUp() {
     if (app.mode == M_RADIAL) { if (!app.radial.sticky) { closeRadial(true); syncHold(); } return; }
     if (app.mode == M_WHEEL) { wheelPointer(2, 0, 0); app.mode = M_NONE; return; }
     if (app.mode == M_DRAW) { app.cv.endStroke(); app.lineOn = false; app.shapeLine = false; g_shapeSnapped = false; if (!app.brushes[app.cur].erase) addRecent(); }
-    if (app.mode == M_GRAD) { gradUpdate(); app.cv.filterApply(); app.mode = M_NONE; return; }
-    if (app.mode == M_LIQ) { app.cv.liqEnd(); app.mode = M_NONE; return; }
+    if (app.mode == M_GRAD) { gradUpdate(); app.cv.nextLabel = "Градиент"; app.cv.filterApply(); app.cv.nextLabel.clear(); app.mode = M_NONE; return; }
+    if (app.mode == M_FILL) {
+        app.mode = M_NONE;
+        long n = 0;
+        if (app.fillLasso && app.fillPts.size() >= 6) {
+            app.cv.nextLabel = "Заливка лассо";
+            n = app.cv.fillPoly(app.fillPts, app.color, app.fillOp);
+            if (n <= 0) showToast("Обведите область на холсте");
+        } else {
+            app.cv.nextLabel = "Заливка";
+            n = app.cv.fill(app.fillPts[0], app.fillPts[1], app.color, app.fillTol, app.fillSrc, app.fillGrow, app.fillOp, app.fillGap);
+            if (n <= 0) showToast("Щёлкните внутри холста");
+        }
+        app.cv.nextLabel.clear();
+        if (n > 0) addRecent();
+        app.fillPts.clear(); app.fillLasso = false;
+        return;
+    }
+    if (app.mode == M_LIQ) { app.cv.nextLabel = "Пластика"; app.cv.liqEnd(); app.cv.nextLabel.clear(); app.mode = M_NONE; return; }
     if (app.mode == M_ADJ) adjEnd();
     app.mode = M_NONE;
     syncHold();
@@ -2387,13 +2596,19 @@ int main(int argc, char** argv) {
                 if (btnRelease()) break;
                 if (app.mode == M_RADIAL && !app.radial.sticky) { closeRadial(true); syncHold(); }
                 break;
-            case SDL_EVENT_DROP_FILE: {
+            case SDL_EVENT_DROP_BEGIN: app.dropping = true; g_dropIdx = 0; g_dropOpened = false; break;
+            case SDL_EVENT_DROP_POSITION: app.dropping = true; app.dropX = e.drop.x; app.dropY = e.drop.y; break;
+            case SDL_EVENT_DROP_COMPLETE: app.dropping = false; break;
+            case SDL_EVENT_DROP_FILE: {   // файл: рисунок, картинка, кисти, палитра
                 std::string p = e.drop.data ? e.drop.data : "";
-                if (isProject(p)) guardAction("openPath:" + p);
-                else if (hasExt(p, ".abr")) importAbr(p);
-                else if (hasExt(p, ".gpl") || hasExt(p, ".ase")) importPalette(p);
-                else if (!p.empty() && (refHit(e.drop.x, e.drop.y) || refHit(app.hx, app.hy))) refLoad(p);
-                else if (!p.empty() && !placeFromFile(p)) showToast("Не удалось открыть картинку");
+                if (!p.empty()) dropFile(p, e.drop.x, e.drop.y);
+                app.dropping = false;
+                break;
+            }
+            case SDL_EVENT_DROP_TEXT: {   // из браузера: ссылка или картинка в ссылке
+                std::string t = e.drop.data ? e.drop.data : "";
+                if (!t.empty()) dropText(t, e.drop.x, e.drop.y);
+                app.dropping = false;
                 break;
             }
             default: break;
@@ -2401,6 +2616,7 @@ int main(int argc, char** argv) {
             got = SDL_PollEvent(&e);
         }
         if (processDialogs()) hadEvent = true;
+        dropTick();
         {
             std::lock_guard<std::mutex> lk(g_toastMx);
             if (!g_pendingToast.empty()) { showToast(g_pendingToast); g_pendingToast.clear(); hadEvent = true; }
@@ -2775,6 +2991,45 @@ int main(int argc, char** argv) {
                     float sx, sy; toScreen(130, 120, sx, sy); app.v.x += app.winW * .4f - sx; app.v.y += app.winH * .5f - sy;
                     app.hx = app.winW * .4f + 3; app.hy = app.winH * .5f + 3; app.hover = true;
                 }
+                if (ui == "drop" || ui == "dropOv") {   // перетаскивание: файлы, ссылки, картинка в ссылке, неподдерживаемое, палитра, папка
+                    static std::string data = [] { size_t n = 0; void* d = SDL_LoadFile("/tmp/droptest/datauri.txt", &n); std::string r = d ? std::string((char*)d, n) : ""; SDL_free(d); return r; }();
+                    static const char* files[] = {"/tmp/droptest/green.png", "/tmp/droptest/x.webp", "/tmp/droptest/pastel.gpl", "/tmp/droptest"};
+                    static const char* fileUri = "file:///tmp/droptest/red%20file.jpg";
+                    auto push = [](Uint32 t, const char* d, float x, float y) { SDL_Event ev{}; ev.type = t; ev.drop.windowID = SDL_GetWindowID(app.win); ev.drop.data = d; ev.drop.x = x; ev.drop.y = y; SDL_PushEvent(&ev); };
+                    push(SDL_EVENT_DROP_BEGIN, nullptr, 0, 0);
+                    push(SDL_EVENT_DROP_POSITION, nullptr, 500, 400);
+                    if (ui == "drop") {
+                        for (auto f : files) push(SDL_EVENT_DROP_FILE, f, 500, 400);
+                        push(SDL_EVENT_DROP_TEXT, fileUri, 700, 300);
+                        push(SDL_EVENT_DROP_TEXT, data.c_str(), 300, 600);
+                        push(SDL_EVENT_DROP_COMPLETE, nullptr, 0, 0);
+                    }
+                }
+                if (ui == "history") {   // несколько шагов, два отменены — видно и сделанное, и что можно вернуть
+                    for (auto k : {"color", "brushes", "brush", "ref"}) app.panelCollapsed[k] = true;
+                    float c1[3] = {.2f, .5f, .9f}; app.cv.nextLabel = "Заливка"; app.cv.fill(100, 100, c1, .1f, 0, 0, 1); app.cv.nextLabel.clear();
+                    runAction("lNew"); runAction("lDup");
+                    app.cv.undo();
+                }
+                if (ui == "fillGap") {   // круг с разрывом 8 px: без «зазоров» заливка вытекает, с ними — только внутри; рядом — заливка лассо
+                    app.cv.selectLayer(1);
+                    float ink[3] = {.1f, .1f, .12f}; setColor(ink);
+                    Brush b = app.brushes[0]; b.size = 6; b.ps = false; b.minSize = 1; b.stab = 0;
+                    app.cv.beginStroke(b, {1200 + 300.f, 800, 1}, app.color, TipTex{});
+                    for (int i = 1; i <= 357; ++i) { float a = i * 3.14159f / 180; app.cv.moveStroke({1200 + 300 * std::cos(a), 800 + 300 * std::sin(a), 1}); }
+                    app.cv.endStroke();
+                    float red[3] = {.9f, .3f, .2f};
+                    long leak = app.cv.fill(1200, 800, red, .12f, 0, 1, 1, 0); app.cv.undo();
+                    long tight = app.cv.fill(1200, 800, red, .12f, 0, 1, 1, 6);
+                    std::vector<float> poly = {200, 200, 600, 220, 520, 600, 250, 450};
+                    float blue[3] = {.2f, .4f, .9f};
+                    long lasso = app.cv.fillPoly(poly, blue, 1);
+                    SDL_Log("fillGap: leak=%ld tight=%ld lasso=%ld", leak, tight, lasso);
+                }
+                if (ui == "gradMap" || ui == "gradMapApply") {
+                    app.cv.selectLayer(1);
+                    runAction("gradMap");
+                }
                 if (ui == "viewMenu") { app.grid = true; app.persp = 2; perspReset(); app.cv.symRad = 8; app.testViewMenu = true; }
                 if (ui == "popPal" || ui == "popNewBrush" || ui == "popBrush") app.testPop = ui == "popPal" ? "pal" : ui == "popNewBrush" ? "newbrush" : "brushctx";
                 if (ui == "nav" || ui == "navOwn") { navOpen(); navSetModeForTest(ui == "nav" ? 0 : 1, ui == "navOwn"); app.v.z *= 2.5f; }
@@ -2785,6 +3040,7 @@ int main(int argc, char** argv) {
             }
             if (profN && frame > 3 && frame < 8 + profN) { app.uiAnimating = true; if (frame == 8) profT0 = now(); }
             if (profN && frame == 8 + profN) SDL_Log("prof: ui %.2f ms, gl %.2f ms, nav %.2f ms, frame %.2f ms (%d кадров)", profUi / profK * 1000, profGl / profK * 1000, profNav / profK * 1000, (now() - profT0) / profK * 1000, profK);
+            if (frame == 7 && std::string(getenv("MOLBERT_UI") ? getenv("MOLBERT_UI") : "") == "gradMapApply") { app.cv.nextLabel = "Карта градиента"; app.cv.applyAdjust(); app.cv.nextLabel.clear(); app.showGradMap = false; }
             if (frame == 8 + profN) {
                 std::vector<uint8_t> px(size_t(fbw) * fbh * 4);
                 glReadPixels(0, 0, fbw, fbh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());

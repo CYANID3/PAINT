@@ -100,7 +100,14 @@ struct AdjP {
     }
     bool balId() const { for (auto& t : bal) for (float v : t) if (v != 0) return false; return true; }
     bool lutId() const { return curvesId() && balId(); }
-    bool identity() const { return hue == 0 && sat == 0 && light == 0 && contrast == 0 && black == 0 && white == 1 && gamma == 1 && !invert && lutId(); }
+    // Карта градиента: яркость пикселя → цвет с полосы (точки по возрастанию pos)
+    enum { kMaxStops = 16 };
+    bool gm = false, gmRev = false;
+    int gn = 0;
+    float gpos[kMaxStops] = {}, gcol[kMaxStops][3] = {};
+    float gmAmt = 1;
+    void gmColor(float t, float out[3]) const;   // цвет полосы в точке t (0..1)
+    bool identity() const { return hue == 0 && sat == 0 && light == 0 && contrast == 0 && black == 0 && white == 1 && gamma == 1 && !invert && lutId() && !gm; }
 };
 float curveEval(const float* xs, const float* ys, int n, float x);   // монотонная кубическая кривая через точки
 
@@ -116,6 +123,7 @@ struct UndoE {
     int aib = 0, aia = 0;
     mutable std::vector<std::pair<int, Tex>> texs; // RESIZE: текстуры слоёв другого размера
     mutable int w0 = 0, h0 = 0;
+    std::string label;   // для списка истории: «Кисть», «Заливка», «Новый слой»…
     size_t bytes() const;
 };
 
@@ -235,6 +243,8 @@ struct Canvas {
 
     // история
     std::vector<UndoE> hist, redoS;
+    std::string nextLabel;   // подпись для следующих шагов истории (ставит тот, кто выполняет действие)
+    bool histTrimmed = false; // старые шаги уже удалены (не хватило памяти)
     void undo();
     void redo();
 
@@ -244,7 +254,8 @@ struct Canvas {
     GLuint compTex() const { return comp.tex; }
     void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray, GLuint fbo = 0);   // fbo — свой буфер (окно навигатора)
     bool pick(float x, float y, float rgb[3]);
-    long fill(float x, float y, const float rgb[3], float tol, int all, int grow, float opacity);
+    long fill(float x, float y, const float rgb[3], float tol, int all, int grow, float opacity, int gap = 0);   // gap — закрывать зазоры в линиях до стольких px
+    long fillPoly(const std::vector<float>& xy, const float rgb[3], float opacity);   // заливка лассо: обведённая область, сглаженный край
     GLuint thumb(const Layer& L) const { return L.thumb.tex; }
     GLuint navTex(int& nw, int& nh) const { nw = nav.w; nh = nav.h; return nav.tex; }
     std::vector<uint8_t> smallRGBA(int maxSide, int& ow, int& oh);   // уменьшенный рисунок на белом (для таймлапса)
@@ -269,6 +280,7 @@ private:
     Tex selTex;
     GLuint whiteTex = 0, grainTex = 0;
     Tex lutTex; AdjP lutFor; bool lutReady = false;
+    Tex gmTex; AdjP gmFor; bool gmReady = false;   // полоса карты градиента
     struct PxQ { int x, y; float p; };
     std::vector<PxQ> pxq;                 // пиксели мазка, ещё не нарисованные (ждём, не уберёт ли их pixel-perfect)
     void pxPush(int x, int y, float pr);
@@ -332,7 +344,8 @@ private:
     void freeAll();
     void reallocBuffers();
     void setSel(std::vector<uint8_t>&& m, int mode, bool makeTexture = true);
-    bool flood(int sx, int sy, float tol, int src, std::vector<uint8_t>& mask, Rect& bb);
+    bool flood(int sx, int sy, float tol, int src, std::vector<uint8_t>& mask, Rect& bb, int gap = 0);
+    long applyFill(Layer& L, const std::vector<uint8_t>& mask, Rect r, const float rgb[3], float opacity);   // маска (0..255, во весь холст) → краска в слой
     UndoE orderSnapshot();
     void orderCommit(UndoE&& e);
 };

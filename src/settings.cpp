@@ -145,11 +145,11 @@ void loadSettings() {
     for (auto& a : actions()) app.binds[a.id] = a.def;
     app.brushes = defaultBrushes();
     app.radialItems = defaultRadial();
-    app.panelOrder = {"color", "brushes", "brush", "layers", "ref"};
+    app.panelOrder = {"color", "brushes", "brush", "layers", "ref", "history"};
     app.panelCollapsed = {{"ref", true}};
     g_explicitBinds.clear();
     app.recent = {{.11f, .11f, .13f}, {1, 1, 1}, {1, .35f, .21f}, {.18f, .44f, .93f}, {.95f, .76f, .31f}, {.23f, .62f, .36f}};
-    app.pals.clear(); app.palIdx = 0;
+    app.pals.clear(); app.palIdx = 0; app.gmUser.clear();
     size_t n = 0;
     char* data = (char*)SDL_LoadFile(path().c_str(), &n);
     if (!data) { app.palette(); fixBindConflicts(); return; }
@@ -181,6 +181,7 @@ void loadSettings() {
         else if (k == "fillOp") { f(app.fillOp); app.fillOp = std::clamp(app.fillOp, .01f, 1.f); }
         else if (k == "fillAll") app.fillSrc = std::clamp(std::atoi(v.c_str()), 0, 1);
         else if (k == "fillGrow") app.fillGrow = std::clamp(std::atoi(v.c_str()), 0, 4);
+        else if (k == "fillGap") app.fillGap = std::clamp(std::atoi(v.c_str()), 0, 20);
         else if (k == "palette" || k == "palset") {   // palette= — старый формат (одна палитра), palset=имя|цвета
             Palette pl;
             std::string cols = v;
@@ -189,6 +190,11 @@ void loadSettings() {
             for (auto& s : split(cols, ';')) { std::array<float, 3> c{}; if (std::sscanf(s.c_str(), "%f %f %f", &c[0], &c[1], &c[2]) == 3) pl.colors.push_back(c); }
             if (pl.name.empty()) pl.name = "Палитра";
             app.pals.push_back(std::move(pl));
+        }
+        else if (k == "gmPreset") {   // имя|pos r g b;…
+            App::GmPreset g; size_t bar = v.find('|'); g.name = v.substr(0, bar);
+            if (bar != std::string::npos) for (auto& x : split(v.substr(bar + 1), ';')) { std::array<float, 4> st{}; if (std::sscanf(x.c_str(), "%f %f %f %f", &st[0], &st[1], &st[2], &st[3]) == 4) g.stops.push_back(st); }
+            if (g.stops.size() >= 2 && app.gmUser.size() < 24) app.gmUser.push_back(g);
         }
         else if (k == "palIdx") app.palIdx = std::atoi(v.c_str());
         else if (k == "dark") app.dark = v == "1";
@@ -251,7 +257,7 @@ void loadSettings() {
         else if (k == "recentFile") { if (app.recentFiles.size() < 10) app.recentFiles.push_back(v); }
         else if (k == "panelOrder") {
             std::vector<std::string> o;
-            static const char* known[] = {"color", "brushes", "brush", "layers", "ref"};   // «Перо» живёт в настройках
+            static const char* known[] = {"color", "brushes", "brush", "layers", "ref", "history"};   // «Перо» живёт в настройках; история — в самом низу
             for (auto& x : split(v, '|')) for (auto* kn : known) if (x == kn && std::find(o.begin(), o.end(), x) == o.end()) o.push_back(x);
             auto ins = [&](const char* id, const char* before) {   // новые разделы — на разумное место
                 if (std::find(o.begin(), o.end(), id) != o.end()) return;
@@ -354,6 +360,11 @@ void saveSettingsNow() {
         o += "\n";
     }
     o += "palIdx=" + std::to_string(app.palIdx) + "\n";
+    for (auto& g : app.gmUser) {
+        o += "gmPreset=" + g.name + "|";
+        for (auto& st : g.stops) { std::snprintf(buf, sizeof buf, "%g %g %g %g;", st[0], st[1], st[2], st[3]); o += buf; }
+        o += "\n";
+    }
     o += "recent=";
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
@@ -377,7 +388,7 @@ void saveSettingsNow() {
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,
                   app.autosaveMin, app.timelapse, app.perspSnap);
     o += buf;
-    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\n", app.fillTol, app.fillOp, app.fillSrc, app.fillGrow);
+    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\nfillGap=%d\n", app.fillTol, app.fillOp, app.fillSrc, app.fillGrow, app.fillGap);
     o += buf;
     std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;

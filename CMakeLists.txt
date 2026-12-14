@@ -26,6 +26,7 @@ add_executable(molbert WIN32
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
 if(WIN32)
   target_sources(molbert PRIVATE res/molbert.rc)
+  target_link_libraries(molbert PRIVATE urlmon)   # картинки, перетащенные из браузера ссылкой
 endif()
 target_include_directories(molbert PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR} ${nanosvg_SOURCE_DIR}/src)
 target_link_libraries(molbert PRIVATE SDL3::SDL3-static)

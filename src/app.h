@@ -22,7 +22,7 @@ struct Action {
     const char* shortLabel = nullptr;   // подпись в радиальном меню
 };
 
-enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM, M_GRAD, M_LIQ };
+enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM, M_GRAD, M_LIQ, M_FILL };
 
 struct Radial {
     bool open = false;
@@ -86,12 +86,17 @@ struct App {
     float fillTol = .12f, fillOp = 1.f;
     int fillSrc = 1;   // границы заливки: 0 — этот слой, 1 — весь рисунок
     int fillGrow = 1;
+    int fillGap = 0;                 // закрывать зазоры в линиях до стольких px (0 — нет)
+    std::vector<float> fillPts;      // заливка лассо: обводка (координаты холста)
+    float fillSX = 0, fillSY = 0;    // где нажали (экран)
+    bool fillLasso = false;          // повели — значит обводят, а не щёлкают
     bool dark = false, vsync = true, zen = false, showPanel = true;
     int newW = 2400, newH = 1600;
 
     std::map<std::string, std::string> binds;
     std::string tool = "draw";   // draw / pick / hand
     std::string hold;            // id удерживаемого действия
+    int holdEraseFrom = -1;      // «ластик, пока зажата»: к какой кисти вернуться
     std::string keyHoldScancode; // сканкод, которым зажат hold (не модификатор)
 
     // ввод
@@ -142,7 +147,7 @@ struct App {
     float snapX = 0, snapY = 0, snapDx = 0, snapDy = 0;
 
     // окна
-    bool showCanvasSize = false, showImageSize = false, showAdjust = false, showRef = false, showBlur = false, showStudio = false;
+    bool showCanvasSize = false, showImageSize = false, showAdjust = false, showGradMap = false, showRef = false, showBlur = false, showStudio = false;
     GLuint refTex = 0;
     int refW = 0, refH = 0;
     std::vector<uint8_t> refPx;   // для пипетки в референсе
@@ -188,6 +193,9 @@ struct App {
     int navX = 0, navY = 0, navW = 0, navH = 0;   // окно навигатора: где стояло
     bool navOpen = false;                         // было открыто — откроется при запуске
     std::string testPop;                          // самопроверка: какое меню открыть (pal, newbrush, brushctx)
+    bool dropping = false; float dropX = 0, dropY = 0;   // сейчас над окном тащат файл
+    struct GmPreset { std::string name; std::vector<std::array<float, 4>> stops; };   // pos, r, g, b
+    std::vector<GmPreset> gmUser;                 // свои наборы карты градиента
     bool testViewMenu = false;                    // самопроверка: открыть меню «Вид»
     bool menuStay = false;                        // меню закрываются только щелчком мимо (иначе — сразу после выбора)
     bool pxPerfect = true, pxGrid = true, crispZoom = true;   // пиксель-арт: углы без «двойных» пикселей, сетка с 600%, чёткий масштаб

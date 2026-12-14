@@ -107,13 +107,16 @@ static void fillOptions() {
     if (slider("Непрозрачность", &app.fillOp, .01f, 1, "%.0f%%", app.fillOp * 100, "Прозрачность заливки")) saveSettings();
     float g = (float)app.fillGrow;
     if (slider("Расширить край", &g, 0, 4, app.fillGrow ? "%.0f px" : "нет", g, "Заливка заходит под линию на столько пикселей.\nУбирает светлую кайму у сглаженных краёв.")) { app.fillGrow = (int)std::lround(g); saveSettings(); }
+    float gp = (float)app.fillGap;
+    if (slider("Закрыть зазоры", &gp, 0, 20, app.fillGap ? "до %.0f px" : "нет", gp * 2,
+               "Заливка не протекает через дырки в линии такого размера.\nЛиния нарисована не до конца — всё равно зальётся только внутри.")) { app.fillGap = (int)std::lround(gp); saveSettings(); }
     hairline();
     caption("Границы берутся с");
     static const char* srcs[2] = {"Этого слоя", "Всего рисунка"};
     static const char* stips[2] = {"Граница — только по рисунку на текущем слое", "Граница — по всему видимому рисунку (заливать под линиями на другом слое)"};
     if (segmentedEx("fsrc", srcs, nullptr, stips, 2, &app.fillSrc, ImGui::GetContentRegionAvail().x)) saveSettings();
     grpEnd();
-    hint("Щёлкните внутри области — она зальётся основным цветом.");
+    hint("Щёлкните внутри области — она зальётся основным цветом.\nОбведите пером или мышью — зальётся обведённое (заливка лассо).");
 }
 
 static void smallButtons(std::initializer_list<std::pair<const char*, const char*>> items, int perRow) {
