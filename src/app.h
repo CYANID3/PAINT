@@ -256,6 +256,8 @@ std::string curTool();
 void setColor(const float c[3]);
 void addRecent();
 void selectBrush(int i);
+void mixerSection();                   // смеситель красок (mixer.cpp)
+void mixerSave();                      // сохранить смеситель в Palettes/mixer.png, если менялся
 struct WorkArea { float x0, y0, x1, y1; };
 WorkArea workArea();                   // свободная для холста часть окна: без панели инструментов и боковой панели (ui.cpp)
 bool vecSelValid();                    // правка линий (main.cpp)

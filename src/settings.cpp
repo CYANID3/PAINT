@@ -223,7 +223,7 @@ void loadSettings() {
     for (auto& a : actions()) app.binds[a.id] = a.def;
     app.brushes = defaultBrushes();
     app.radialItems = defaultRadial();
-    app.panelOrder = {"color", "brushes", "brush", "layers", "ref", "history"};
+    app.panelOrder = {"color", "mixer", "brushes", "brush", "layers", "ref", "history"};
     app.panelCollapsed = {{"ref", true}};
     g_explicitBinds.clear();
     app.recent = {{.11f, .11f, .13f}, {1, 1, 1}, {1, .35f, .21f}, {.18f, .44f, .93f}, {.95f, .76f, .31f}, {.23f, .62f, .36f}};
@@ -342,7 +342,7 @@ void loadSettings() {
         else if (k == "recentFile") { if (app.recentFiles.size() < 10) app.recentFiles.push_back(v); }
         else if (k == "panelOrder") {
             std::vector<std::string> o;
-            static const char* known[] = {"color", "brushes", "brush", "layers", "ref", "history"};   // «Перо» живёт в настройках; история — в самом низу
+            static const char* known[] = {"color", "mixer", "brushes", "brush", "layers", "ref", "history"};   // «Перо» живёт в настройках; история — в самом низу
             for (auto& x : split(v, '|')) for (auto* kn : known) if (x == kn && std::find(o.begin(), o.end(), x) == o.end()) o.push_back(x);
             auto ins = [&](const char* id, const char* before) {   // новые разделы — на разумное место
                 if (std::find(o.begin(), o.end(), id) != o.end()) return;
@@ -350,6 +350,11 @@ void loadSettings() {
                 o.insert(it, id);
             };
             ins("brushes", "brush");
+            if (std::find(o.begin(), o.end(), "mixer") == o.end()) {   // смеситель появился позже — сразу под «Цветом», свёрнутым
+                auto it = std::find(o.begin(), o.end(), "color");
+                o.insert(it == o.end() ? o.begin() : it + 1, "mixer");
+                if (!app.panelCollapsed.count("mixer")) app.panelCollapsed["mixer"] = true;
+            }
             for (auto* kn : known) if (std::find(o.begin(), o.end(), kn) == o.end()) o.push_back(kn);
             app.panelOrder = o;
         } else if (k.rfind("collapsed.", 0) == 0) app.panelCollapsed[k.substr(10)] = v == "1";
@@ -443,7 +448,8 @@ void flushSettings(bool force) {
 }
 
 void saveSettingsNow() {
-    savePalettesToFolder();   // палитры — отдельными .gpl в Palettes
+    savePalettesToFolder();
+    mixerSave();   // палитры — отдельными .gpl в Palettes
     std::string o;
     char buf[512];
     std::string bp = brushesIniPath();

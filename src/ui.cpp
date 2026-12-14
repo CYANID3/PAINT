@@ -1784,7 +1784,7 @@ static void historySection() {
 
 struct Sec { const char* id; const char* title; void (*fn)(); };
 static const std::vector<Sec>& panelSecs() {
-    static const std::vector<Sec> v = {{"color", "Цвет", colorSection}, {"brushes", "Кисти", brushesSection}, {"brush", "Свойства кисти", brushSection},
+    static const std::vector<Sec> v = {{"color", "Цвет", colorSection}, {"mixer", "Смеситель", mixerSection}, {"brushes", "Кисти", brushesSection}, {"brush", "Свойства кисти", brushSection},
                                        {"layers", "Слои", layerSection}, {"ref", "Референс", refSection}, {"history", "История", historySection}};
     return v;
 }

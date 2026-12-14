@@ -3359,6 +3359,7 @@ int main(int argc, char** argv) {
                 if (ui == "floatPanels") { app.panelFloat["layers"] = {90, 110}; app.panelFloat["history"] = {420, 110}; app.layouts.push_back({"Работа", layoutString()}); app.testViewMenu = getenv("MOLBERT_MENU") != nullptr; }
                 if (ui == "viewMenu") { app.grid = true; app.persp = 2; perspReset(); app.cv.symRad = 8; app.testViewMenu = true; }
                 if (ui == "tbEdit") app.testPop = "tbedit";
+                if (ui == "mixer") { void mixerTest(); mixerTest(); app.panelCollapsed["mixer"] = false; app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true; }
                 if (ui == "popPal" || ui == "popNewBrush" || ui == "popBrush") app.testPop = ui == "popPal" ? "pal" : ui == "popNewBrush" ? "newbrush" : "brushctx";
                 if (ui == "nav" || ui == "navOwn") { navOpen(); navSetModeForTest(ui == "nav" ? 0 : 1, ui == "navOwn"); app.v.z *= 2.5f; }
                 if (ui == "radialAll") {   // все действия сразу — проверить значки
