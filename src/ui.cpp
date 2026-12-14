@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include "ui_common.h"
+#include <mutex>
 #include "pigment.h"
 #include <array>
 #include <map>
@@ -3147,6 +3148,67 @@ static void libraryWindow() {
 }
 
 // Над окном тащат файл: рамка и подсказка, что будет, если отпустить.
+// ---------------------------------------------------------------- установка при первом запуске
+static void installWindow() {
+    if (!app.needInstall) return;
+    static char dir[512] = {0};
+    static bool desk = true, start = true, inited = false;
+    static std::string err;
+    static std::mutex mx;
+    static std::string picked;
+    if (!inited) { inited = true; std::snprintf(dir, sizeof dir, "%s", defaultInstallDir().c_str()); }
+    { std::lock_guard<std::mutex> lk(mx); if (!picked.empty()) { std::snprintf(dir, sizeof dir, "%s", picked.c_str()); picked.clear(); err.clear(); } }
+    ImGui::GetForegroundDrawList();   // фон затемняем — сначала установка
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImVec2((float)app.winW, (float)app.winH), IM_COL32(0, 0, 0, 60));
+    ImGui::SetNextWindowPos(ImVec2(app.winW * .5f, app.winH * .5f), ImGuiCond_Always, ImVec2(.5f, .5f));
+    ImGui::SetNextWindowSize(ImVec2(520 * S, 0));
+    ImGui::SetNextWindowFocus();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24 * S, 20 * S));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * S);
+    ImGui::Begin("##install", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+    windowShadow();
+    ImGui::PushFont(g_bold, ImGui::GetFontSize() * 1.35f);
+    ImGui::TextUnformatted("Установка Molbert");
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 470 * S);
+    ImGui::TextDisabled("Программа скопирует себя в выбранную папку и будет хранить рядом с собой настройки, кисти, палитры и автосохранения — их легко найти и перенести.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 8 * S));
+    caption("Папка");
+    float bw = 110 * S;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw - 8 * S);
+    if (ImGui::InputText("##idir", dir, sizeof dir)) err.clear();
+    ImGui::SameLine(0, 8 * S);
+    if (pushButton("Выбрать…", bw)) {
+        SDL_ShowOpenFolderDialog([](void*, const char* const* list, int) {
+            if (list && list[0]) { std::lock_guard<std::mutex> lk(mx); picked = std::string(list[0]) + "/Molbert"; }
+        }, nullptr, app.win, dir, false);
+    }
+    hint("Например D:\\Molbert. В «Program Files» без прав администратора писать нельзя.");
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::PushItemWidth(-1);
+    toggle("Ярлык на рабочем столе", &desk);
+    toggle("Ярлык в меню «Пуск»", &start);
+    ImGui::PopItemWidth();
+    if (hasLegacyData()) hint("Ваши кисти, палитры и настройки из прошлой версии будут перенесены в эту папку.");
+    if (!err.empty()) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(.9f, .25f, .2f, 1)); ImGui::TextWrapped("%s", err.c_str()); ImGui::PopStyleColor(); }
+    ImGui::Dummy(ImVec2(0, 8 * S));
+    float w2 = (ImGui::GetContentRegionAvail().x - 8 * S) / 2;
+    if (iconTextButton("inst", I_NONE, "Установить", ImVec2(w2, 38 * S), true)) {
+        std::string e;
+        bool restart = installTo(dir, desk, start, true, e);
+        if (!e.empty()) err = e;
+        else if (restart) app.wantQuit = true;   // установленная копия уже запущена
+        else showToast("Готово: данные лежат в " + std::string(dir));
+    }
+    ImGui::SameLine(0, 8 * S);
+    if (iconTextButton("port", I_NONE, "Без установки", ImVec2(w2, 38 * S))) { usePortableHere(); showToast("Данные будут храниться рядом с программой"); }
+    tip("Работать прямо отсюда (например, с флешки): папки создадутся рядом с этим exe");
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+}
+
 // Заливка лассо: пока обводят — контур и полупрозрачная заливка основным цветом.
 static void fillLassoPreview() {
     if (app.mode != M_FILL || !app.fillLasso || app.fillPts.size() < 4) return;
@@ -3203,4 +3265,5 @@ void drawUI() {
     confirmWindow();
     overlays();
     dropOverlay();
+    installWindow();
 }

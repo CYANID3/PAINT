@@ -20,13 +20,13 @@ FetchContent_Declare(nanosvg GIT_REPOSITORY https://github.com/memononen/nanosvg
 FetchContent_MakeAvailable(SDL3 imgui stb nanosvg)
 
 add_executable(molbert WIN32
-  src/main.cpp src/ui.cpp src/engine.cpp src/gl.cpp src/settings.cpp src/stb_impl.cpp src/abr.cpp src/ui_brush.cpp src/ui_settings.cpp src/palette.cpp src/navigator.cpp
+  src/main.cpp src/ui.cpp src/engine.cpp src/gl.cpp src/settings.cpp src/stb_impl.cpp src/abr.cpp src/ui_brush.cpp src/ui_settings.cpp src/palette.cpp src/navigator.cpp src/datadir.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
 if(WIN32)
   target_sources(molbert PRIVATE res/molbert.rc)
-  target_link_libraries(molbert PRIVATE urlmon)   # картинки, перетащенные из браузера ссылкой
+  target_link_libraries(molbert PRIVATE urlmon ole32 uuid shell32)   # ссылки из браузера; ярлыки при установке
 endif()
 target_include_directories(molbert PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR} ${nanosvg_SOURCE_DIR}/src)
 target_link_libraries(molbert PRIVATE SDL3::SDL3-static)

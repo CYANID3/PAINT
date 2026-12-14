@@ -348,17 +348,13 @@ void flushSettings(bool force) {
 }
 
 void saveSettingsNow() {
+    savePalettesToFolder();   // палитры — отдельными .gpl в Palettes
     std::string o;
     char buf[512];
     for (auto& b : app.brushes) o += "brush=" + brushLine(b) + "\n";
     std::snprintf(buf, sizeof buf, "cur=%d\nprev=%d\ncolor=%g %g %g\ncurve=%g\ndark=%d\nvsync=%d\nnewW=%d\nnewH=%d\n", app.cur, app.prev,
                   app.color[0], app.color[1], app.color[2], app.curve, app.dark, app.vsync, app.newW, app.newH);
     o += buf;
-    for (auto& pl : app.pals) {
-        o += "palset=" + pl.name + "|";
-        for (auto& c : pl.colors) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
-        o += "\n";
-    }
     o += "palIdx=" + std::to_string(app.palIdx) + "\n";
     for (auto& g : app.gmUser) {
         o += "gmPreset=" + g.name + "|";

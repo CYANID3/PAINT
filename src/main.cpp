@@ -204,7 +204,7 @@ TipTex tipTexture(const std::string& name) {
     if (it != app.tips.end()) return it->second;
     TipTex t;
     size_t n = 0;
-    void* d = SDL_LoadFile((app.prefDir + name).c_str(), &n);
+    void* d = SDL_LoadFile((app.shapeDir + name).c_str(), &n);
     if (d) {
         int w, h, c;
         uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4);
@@ -239,7 +239,7 @@ TipTex tipTexture(const std::string& name) {
 static void generateStamps() {
     const int N = 256, SS = 3;
     auto make = [&](const char* name, const std::function<float(float, float)>& cover) {
-        std::string path = app.prefDir + name;
+        std::string path = app.shapeDir + name;
         SDL_PathInfo pi;
         if (SDL_GetPathInfo(path.c_str(), &pi)) return;
         std::vector<uint8_t> img(N * N * 4, 255);
@@ -387,7 +387,7 @@ void loadTipFromImage(const std::string& path, int mode) {
     std::vector<uint8_t> png;
     stbi_write_png_to_func(pngToVec, &png, N, N, 4, out.data(), N * 4);
     std::string name = "tip_" + std::to_string(SDL_GetTicksNS()) + ".png";
-    if (!SDL_SaveFile((app.prefDir + name).c_str(), png.data(), png.size())) { showToast("Не удалось сохранить форму"); return; }
+    if (!SDL_SaveFile((app.shapeDir + name).c_str(), png.data(), png.size())) { showToast("Не удалось сохранить форму"); return; }
     if (mode == 0) { app.brushes[app.cur].tip = name; showToast("Форма кисти обновлена"); return; }
     Brush b;
     b.name = fileStem(path);
@@ -792,7 +792,7 @@ static void refSet(const uint8_t* img, int w, int h, const std::string& path) {
     app.refTex = t.tex; app.refW = w; app.refH = h;
     app.refPx.assign(img, img + size_t(w) * h * 4);
     if (path.empty()) {   // из буфера — сохраняем копию, чтобы референс остался и после перезапуска
-        std::string keep = app.prefDir + "reference.png";
+        std::string keep = app.autoDir + "reference.png";
         stbi_write_png_compression_level = 3;
         if (stbi_write_png(keep.c_str(), w, h, 4, img, w * 4)) app.refPath = keep;
         else app.refPath.clear();
@@ -882,7 +882,7 @@ static bool isProject(const std::string& p) { return hasExt(p, ".molbert"); }
 
 // ---------------------------------------------------------------- перетаскивание файлов, картинок и ссылок
 void importAbr(const std::string& path);
-static void loadBrushes(const std::string& path);
+void loadBrushes(const std::string& path);
 extern float S;   // масштаб интерфейса (ui.cpp)
 static bool isImageFile(const std::string& p) {
     for (const char* e : {".png", ".jpg", ".jpeg", ".jpe", ".bmp", ".tga", ".gif", ".psd", ".pnm", ".ppm", ".pgm", ".hdr", ".pic"}) if (hasExt(p, e)) return true;
@@ -918,9 +918,13 @@ static void dropFile(const std::string& p, float x, float y) {
         if (g_dropOpened) { showToast("Molbert открывает один рисунок за раз — открыт первый"); return; }
         g_dropOpened = true; dropPrepare(); guardAction("openPath:" + p); return;
     }
-    if (ext == ".abr") { importAbr(p); return; }
-    if (ext == ".gpl" || ext == ".ase") { importPalette(p); return; }
-    if (ext == ".molbrush") { loadBrushes(p); return; }
+    if (ext == ".abr" || ext == ".molbrush") {   // кисти: добавляем и кладём копию файла в Brushes/Imported
+        if (ext == ".abr") importAbr(p); else loadBrushes(p);
+        std::string keep = app.brushDir + "Imported/" + fileStem(p) + ext;
+        if (!app.brushDir.empty() && keep != p) SDL_CopyFile(p.c_str(), keep.c_str());
+        return;
+    }
+    if (ext == ".gpl" || ext == ".ase") { importPalette(p); return; }   // палитра сохранится в Palettes
     if (isImageFile(p)) {
         dropPrepare();
         if (refHit(x, y)) { refLoad(p); return; }   // на панель референса — референсом
@@ -1076,7 +1080,7 @@ void importPalette(const std::string& p) {
 }
 
 static bool saveBrushes(const std::string& path);
-static void loadBrushes(const std::string& path);
+void loadBrushes(const std::string& path);
 void importAbr(const std::string& path);
 static void commitBind(const std::string& k);
 void requestImageMenu();
@@ -1142,12 +1146,12 @@ void saveProject(bool as) {
 static std::atomic<int> g_workers{0};
 static std::atomic<bool> g_autosaving{false};
 
-static std::string autosavePath() { return app.prefDir + "autosave.molbert"; }
-static std::string recoveredPath() { return app.prefDir + "recovered.molbert"; }
+static std::string autosavePath() { return app.autoDir + "autosave.molbert"; }
+static std::string recoveredPath() { return app.autoDir + "recovered.molbert"; }
 
 static void removeAutosave() {
     SDL_RemovePath(autosavePath().c_str());
-    SDL_RemovePath((app.prefDir + "autosave.txt").c_str());
+    SDL_RemovePath((app.autoDir + "autosave.txt").c_str());
 }
 
 // После сбоя: прошлый автосейв откладываем отдельно и предлагаем восстановить.
@@ -1157,16 +1161,16 @@ static void checkRecovery() {
         SDL_RemovePath(recoveredPath().c_str());
         SDL_RenamePath(autosavePath().c_str(), recoveredPath().c_str());
         size_t n = 0;
-        char* t = (char*)SDL_LoadFile((app.prefDir + "autosave.txt").c_str(), &n);
+        char* t = (char*)SDL_LoadFile((app.autoDir + "autosave.txt").c_str(), &n);
         std::string doc = t ? std::string(t, n) : "";
         SDL_free(t);
-        SDL_SaveFile((app.prefDir + "recovered.txt").c_str(), doc.data(), doc.size());
-        SDL_RemovePath((app.prefDir + "autosave.txt").c_str());
+        SDL_SaveFile((app.autoDir + "recovered.txt").c_str(), doc.data(), doc.size());
+        SDL_RemovePath((app.autoDir + "autosave.txt").c_str());
     }
     if (SDL_GetPathInfo(recoveredPath().c_str(), &info)) {
         app.recoveryPath = recoveredPath();
         size_t n = 0;
-        char* t = (char*)SDL_LoadFile((app.prefDir + "recovered.txt").c_str(), &n);
+        char* t = (char*)SDL_LoadFile((app.autoDir + "recovered.txt").c_str(), &n);
         app.recoveryDoc = t ? std::string(t, n) : "";
         SDL_free(t);
     }
@@ -1174,7 +1178,7 @@ static void checkRecovery() {
 
 void dropRecovery() {
     SDL_RemovePath(recoveredPath().c_str());
-    SDL_RemovePath((app.prefDir + "recovered.txt").c_str());
+    SDL_RemovePath((app.autoDir + "recovered.txt").c_str());
     app.recoveryPath.clear(); app.recoveryDoc.clear();
 }
 
@@ -1199,7 +1203,7 @@ static void autosaveTick() {
     if (cv.editCount == lastEdit || now() - last < (period > 0 ? period : app.autosaveMin * 60.0)) return;
     last = now(); lastEdit = cv.editCount;
     auto snap = cv.snapshot(true);
-    std::string doc = app.docPath, path = autosavePath(), info = app.prefDir + "autosave.txt";
+    std::string doc = app.docPath, path = autosavePath(), info = app.autoDir + "autosave.txt";
     g_autosaving = true; ++g_workers;
     std::thread([snap, doc, path, info] {
         if (Canvas::writeProject(*snap, path)) SDL_SaveFile(info.c_str(), doc.data(), doc.size());
@@ -1325,7 +1329,7 @@ static bool saveBrushes(const std::string& path) {
     for (auto& b : app.brushes) {
         put("brush=" + brushLine(b) + "\n");
         size_t n = 0;
-        void* d = b.tip.empty() ? nullptr : SDL_LoadFile((app.prefDir + b.tip).c_str(), &n);
+        void* d = b.tip.empty() ? nullptr : SDL_LoadFile((app.shapeDir + b.tip).c_str(), &n);
         put("tip=" + std::to_string(d ? n : 0) + "\n");
         if (d) { o.insert(o.end(), (uint8_t*)d, (uint8_t*)d + n); SDL_free(d); }
         put("\n");
@@ -1367,7 +1371,7 @@ void importAbr(const std::string& path) {
         }
         char fn[96];
         std::snprintf(fn, sizeof fn, "abr_%08x_%zu.png", h, i);
-        stbi_write_png((app.prefDir + fn).c_str(), N, N, 4, img.data(), N * 4);
+        stbi_write_png((app.shapeDir + fn).c_str(), N, N, 4, img.data(), N * 4);
         Brush b;
         b.name = a.name; b.set = setName; b.tip = fn;
         b.size = std::clamp((float)std::max(W, H), 4.f, 1000.f);
@@ -1382,7 +1386,7 @@ void importAbr(const std::string& path) {
     showToast("Добавлено кистей: " + std::to_string(list.size()) + " — набор «" + setName + "»");
 }
 
-static void loadBrushes(const std::string& path) {
+void loadBrushes(const std::string& path) {
     size_t n = 0;
     char* d = (char*)SDL_LoadFile(path.c_str(), &n);
     if (!d) { showToast("Не удалось открыть набор"); return; }
@@ -1409,7 +1413,7 @@ static void loadBrushes(const std::string& path) {
         b.tip.clear();
         if (sz) {
             std::string name = "tip_" + std::to_string(SDL_GetTicksNS()) + "_" + std::to_string(added) + ".png";
-            if (SDL_SaveFile((app.prefDir + name).c_str(), all.data() + p, sz)) b.tip = name;
+            if (SDL_SaveFile((app.shapeDir + name).c_str(), all.data() + p, sz)) b.tip = name;
         }
         p += sz;
         if (p < all.size() && all[p] == '\n') ++p;
@@ -2445,10 +2449,9 @@ int main(int argc, char** argv) {
     SDL_SetHint(SDL_HINT_APP_NAME, "Molbert");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init: %s", SDL_GetError()); SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Molbert", SDL_GetError(), nullptr); return 1; }
-    char* pref = SDL_GetPrefPath("Molbert", "Molbert");
-    app.prefDir = pref ? pref : "";
-    SDL_free(pref);
+    resolveDataDir();   // где живут настройки, кисти, палитры (рядом с exe или прежнее место)
     loadSettings();
+    loadPalettesFromFolder();   // палитры — файлами в Palettes (свои .gpl / .ase туда тоже можно класть)
     app.cv.symKaleido = app.symKaleido;
 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -2511,6 +2514,7 @@ int main(int argc, char** argv) {
     }
     fitView();
     if (app.navOpen && !getenv("MOLBERT_SELFTEST")) navOpen();   // навигатор был открыт — на прежнее место
+    if (int nb = scanBrushInbox()) showToast("Добавлены кисти из папки Brushes: " + std::to_string(nb));
 
     bool vs = app.vsync, dark = app.dark;
     float uis = app.uiScale;
@@ -2542,6 +2546,9 @@ int main(int argc, char** argv) {
                 app.v.x += (app.winW - ow) * .5f; app.v.y += (app.winH - oh) * .5f;
                 break;
             }
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:   // вернулись в программу — вдруг в папку Brushes положили новые кисти
+                if (int nb = scanBrushInbox()) showToast("Добавлены кисти из папки Brushes: " + std::to_string(nb));
+                break;
             case SDL_EVENT_WINDOW_FOCUS_LOST: app.keyHoldScancode.clear(); app.hold.clear(); g_ks = KeySeq{}; g_cap = KeySeq{}; g_bp = BtnPress{}; g_pendTrig = -1; if (app.mode == M_DRAW || app.mode == M_ADJ) pointerUp(); break;
             case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: onKey(e.key); break;
             case SDL_EVENT_MOUSE_MOTION:
@@ -2906,8 +2913,8 @@ int main(int argc, char** argv) {
                     saveTimelapse(std::string(selftest) + ".avi");
                 }
                 if (ui == "recovery") {
-                    Canvas::writeProject(*app.cv.snapshot(true), app.prefDir + "recovered.molbert");
-                    app.recoveryPath = app.prefDir + "recovered.molbert"; app.recoveryDoc = "C:/Рисунки/кот.molbert";
+                    Canvas::writeProject(*app.cv.snapshot(true), app.autoDir + "recovered.molbert");
+                    app.recoveryPath = app.autoDir + "recovered.molbert"; app.recoveryDoc = "C:/Рисунки/кот.molbert";
                     app.showStart = true;
                 }
                 if (ui == "blend") {   // два пятна и смешивание по границе, как вручную

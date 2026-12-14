@@ -160,7 +160,10 @@ struct App {
     bool timelapse = true;
 
     std::map<std::string, TipTex> tips;
-    std::string prefDir;
+    std::string prefDir;    // корень данных: settings.ini (рядом с exe после установки)
+    std::string brushDir, shapeDir, palDir, autoDir;   // Brushes/, Brushes/Shapes/, Palettes/, Autosave/
+    std::string exeDir, legacyDir;                     // папка exe; прежнее место данных (%APPDATA%\Molbert\Molbert)
+    bool needInstall = false;                          // первый запуск без установки — показать окно установки
 
     Radial radial;
     Place place;
@@ -240,6 +243,15 @@ TipTex tipTexture(const std::string& name);
 void loadTipFromImage(const std::string& path, int mode);   // 0 форма текущей кисти, 1 новая кисть, 2 новый штамп
 void openFileDialog(int kind);   // 0 открыть, 1 импорт слоя, 2 сохранить проект, 3 экспорт png, 4 форма кисти, 5 новая кисть, 6 новый штамп, 12/13 импорт/экспорт палитры
 void importPalette(const std::string& path);
+// данные рядом с exe, установка, папки кистей и палитр (datadir.cpp)
+void resolveDataDir();
+bool installTo(const std::string& dir, bool desktop, bool startMenu, bool move, std::string& err);   // true — программа перезапускается оттуда
+void usePortableHere();
+bool hasLegacyData();
+int scanBrushInbox();                 // новые файлы кистей в папке Brushes — импорт; сколько добавлено
+void savePalettesToFolder();
+void loadPalettesFromFolder();
+std::string defaultInstallDir();
 // навигатор — отдельное окно (navigator.cpp)
 void navOpen();
 void navClose(bool remember);
