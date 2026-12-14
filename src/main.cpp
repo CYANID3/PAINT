@@ -35,6 +35,7 @@ static const std::vector<Action> ACTS = {
     {"eraser", "Ластик / обратно к кисти", "E", false, false, "Ластик"},
     {"pick", "Пипетка", "I"},
     {"fill", "Заливка", "G", false, false, "Заливка"},
+    {"vecEdit", "Правка линий (векторный слой)", "V", false, false, "Правка линий"},
     {"hand", "Рука", "H"},
     {"select", "Выделение", "S", false, false, "Выделение"},
     {"lasso", "Лассо", "L", false, false, "Лассо"},
@@ -96,6 +97,8 @@ static const std::vector<Action> ACTS = {
     {"flipH", "Отразить слой по горизонтали", "", false, false, "Отразить слой"},
     {"flipV", "Отразить слой по вертикали", "", false, false, "Отразить ↕"},
     {"lNew", "Новый слой", "Shift+N", false, false, "Новый слой"},
+    {"lVec", "Новый векторный слой", "Ctrl+Shift+N", false, false, "Векторный слой"},
+    {"lRaster", "Растеризовать векторный слой", "", false, false, "Растеризовать"},
     {"lDup", "Дублировать слой", "Ctrl+J", false, false, "Дубль"},
     {"lFolder", "Папка из выбранного слоя", "Ctrl+G", false, false, "В папку"},
     {"lLockA", "Закрепить прозрачность слоя", "Shift+L", false, false, "Прозрачность"},
@@ -1677,6 +1680,70 @@ void runItem(const std::string& id) {
     runAction(id);
 }
 
+// ---------------------------------------------------------------- правка линий векторного слоя
+bool vecSelValid() {
+    Canvas& cv = app.cv;
+    if (cv.layers.empty() || !cv.active().vec || app.vecSelLayer != cv.active().id) return false;
+    auto& vs = cv.active().vs;
+    app.vecSel.erase(std::remove_if(app.vecSel.begin(), app.vecSel.end(), [&](int i) { return i < 0 || i >= (int)vs.size(); }), app.vecSel.end());
+    return !app.vecSel.empty();
+}
+void vecSelClear() { app.vecSel.clear(); app.vecSelLayer = -1; }
+static FRect vecSelBox() {
+    FRect f;
+    auto& vs = app.cv.active().vs;
+    for (int i : app.vecSel) { FRect b = app.cv.vecBox(vs[i]); f.add(b.x0, b.y0, b.x1, b.y1); }
+    return f;
+}
+// Изменить выбранные линии: fn(линия, исходная) для каждой; один шаг истории.
+template <class F> static void vecEditSel(const char* label, F fn) {
+    if (!vecSelValid()) return;
+    Canvas& cv = app.cv;
+    Layer& L = cv.active();
+    std::vector<VStroke> before = L.vs;
+    FRect area = vecSelBox();
+    for (int i : app.vecSel) fn(L.vs[i], before[i]);
+    FRect a2 = vecSelBox(); area.add(a2.x0, a2.y0, a2.x1, a2.y1);
+    cv.vecRedraw(L, Rect{(int)std::floor(area.x0), (int)std::floor(area.y0), (int)std::ceil(area.x1), (int)std::ceil(area.y1)});
+    cv.vecCommit(L, std::move(before), area, label);
+}
+void vecDeleteSel() {
+    if (!vecSelValid()) return;
+    Canvas& cv = app.cv;
+    Layer& L = cv.active();
+    std::vector<VStroke> before = L.vs;
+    FRect area = vecSelBox();
+    std::vector<int> idx = app.vecSel;
+    std::sort(idx.rbegin(), idx.rend());
+    for (int i : idx) L.vs.erase(L.vs.begin() + i);
+    cv.vecRedraw(L, Rect{(int)std::floor(area.x0), (int)std::floor(area.y0), (int)std::ceil(area.x1), (int)std::ceil(area.y1)});
+    cv.vecCommit(L, std::move(before), area, "Удалить линии");
+    vecSelClear();
+}
+void vecRecolorSel() { vecEditSel("Цвет линий", [](VStroke& s, const VStroke&) { std::memcpy(s.col, app.color, sizeof s.col); }); }
+void vecSelectAll() {
+    Canvas& cv = app.cv;
+    if (cv.layers.empty() || !cv.active().vec) return;
+    app.vecSel.clear();
+    for (int i = 0; i < (int)cv.active().vs.size(); ++i) app.vecSel.push_back(i);
+    app.vecSelLayer = cv.active().id;
+}
+// Ползунок толщины: во время перетаскивания линии перерисовываются, шаг истории — при отпускании.
+void vecWidthLive(float k, bool done) {
+    Canvas& cv = app.cv;
+    if (!vecSelValid()) { app.vecWidthEdit = false; return; }
+    Layer& L = cv.active();
+    if (!app.vecWidthEdit) { app.vecWidthEdit = true; app.vecOrig = L.vs; app.vecArea = vecSelBox(); }
+    for (int i : app.vecSel) { L.vs[i] = app.vecOrig[i]; for (auto& q : L.vs[i].pts) q.r = std::max(.3f, q.r * k); }
+    FRect b = vecSelBox(); app.vecArea.add(b.x0, b.y0, b.x1, b.y1);
+    FRect& a = app.vecArea;
+    cv.vecRedraw(L, Rect{(int)std::floor(a.x0), (int)std::floor(a.y0), (int)std::ceil(a.x1), (int)std::ceil(a.y1)});
+    if (done) {
+        cv.vecCommit(L, std::move(app.vecOrig), app.vecArea, "Толщина линий");
+        app.vecOrig.clear(); app.vecWidthEdit = false; app.vecWidth = 1;
+    }
+}
+
 void runAction(const std::string& id) {
     Canvas& cv = app.cv;
     for (auto& a : ACTS) if (id == a.id) { cv.nextLabel = a.shortLabel ? a.shortLabel : a.label; break; }   // подпись для списка истории
@@ -1686,6 +1753,7 @@ void runAction(const std::string& id) {
     else if (id == "eraser") toggleEraser();
     else if (id == "pick") app.tool = "pick";
     else if (id == "fill") app.tool = "fill";
+    else if (id == "vecEdit") { app.tool = "vecEdit"; if (!cv.layers.empty() && !cv.active().vec) showToast("Правка линий работает на векторном слое — создайте его: Слои → «+» правой кнопкой"); }
     else if (id == "hand") app.tool = "hand";
     else if (id == "gradient") app.tool = "gradient";
     else if (id == "liquify") app.tool = "liquify";
@@ -1734,7 +1802,7 @@ void runAction(const std::string& id) {
     else if (id == "crop") { if (app.place.active) placeCommit(); if (cv.cropToSel()) fitView(); else showToast("Сначала выделите область"); }
     else if (id == "gradMap") { std::string why; if (cv.canPaint(&why)) { cv.adj = AdjP{}; cv.adjPreview = true; app.showGradMap = true; app.showAdjust = false; } else showToast(why); }
     else if (id == "adjust") { std::string why; if (cv.canPaint(&why)) { cv.adj = AdjP{}; cv.adjPreview = true; app.showAdjust = true; } else showToast(why); }
-    else if (id == "flipH" || id == "flipV") { std::string why; if (cv.canPaint(&why)) cv.flipLayer(id == "flipH"); else showToast(why); }
+    else if (id == "flipH" || id == "flipV") { std::string why; if (cv.canPaint(&why, true)) cv.flipLayer(id == "flipH"); else showToast(why); }
     else if (id == "lDup") cv.duplicateLayer();
     else if (id == "lFolder") cv.addFolder();
     else if (id == "lLockA") { Layer& L = cv.active(); if (!L.folder) { L.lockA = !L.lockA; cv.touched(); showToast(L.lockA ? "Прозрачность закреплена: краска только поверх нарисованного" : "Прозрачность свободна"); } }
@@ -1758,8 +1826,11 @@ void runAction(const std::string& id) {
     else if (id == "rot0") rotBy(0, true);
     else if (id == "flip") flipView();
     else if (id == "lNew") cv.addLayer();
-    else if (id == "lClear") { std::string why; if (cv.canPaint(&why)) cv.clearLayer(); else showToast(why); }
-    else if (id == "lMerge") cv.mergeDown();
+    else if (id == "lVec") { if (app.place.active) placeCommit(); cv.addVectorLayer(); }
+    else if (id == "lRaster") { if (cv.active().vec) { cv.rasterizeLayer(); vecSelClear(); } else showToast("Выбран не векторный слой"); }
+    else if (id == "lClear" && curTool() == "vecEdit" && vecSelValid()) vecDeleteSel();
+    else if (id == "lClear") { std::string why; if (cv.canPaint(&why, true)) cv.clearLayer(); else showToast(why); }
+    else if (id == "lMerge") { if (!cv.active().folder && cv.ai > 0 && cv.layers[cv.ai - 1]->vec) showToast("Нижний слой векторный — сначала растеризуйте его (правая кнопка по слою)"); else cv.mergeDown(); }
     else if (id == "lUp") cv.selectLayer(cv.ai + 1);
     else if (id == "lDown") cv.selectLayer(cv.ai - 1);
     else if (id == "zen") app.zen = !app.zen;
@@ -1907,6 +1978,11 @@ static void onKey(const SDL_KeyboardEvent& e) {
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_SEL) { app.mode = M_NONE; app.selPts.clear(); return; }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_GRAD) { app.cv.filterCancel(); app.mode = M_NONE; return; }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_LIQ) { app.cv.liqCancel(); app.mode = M_NONE; return; }
+    if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_VEC) {   // передумали двигать линии
+        if (app.vecDrag == 1 && vecSelValid()) { Layer& L = app.cv.active(); FRect ar = app.vecArea; L.vs = app.vecOrig; app.cv.vecRedraw(L, Rect{(int)std::floor(ar.x0), (int)std::floor(ar.y0), (int)std::ceil(ar.x1), (int)std::ceil(ar.y1)}); }
+        app.vecOrig.clear(); app.vecDrag = 0; app.mode = M_NONE; return;
+    }
+    if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && curTool() == "vecEdit" && !app.vecSel.empty()) { vecSelClear(); return; }
     if (e.down && e.scancode == SDL_SCANCODE_ESCAPE && app.mode == M_FILL) { app.fillPts.clear(); app.fillLasso = false; app.mode = M_NONE; return; }   // передумали обводить
     if (e.down && app.place.active && !ImGui::GetIO().WantTextInput) {
         if (e.scancode == SDL_SCANCODE_ESCAPE) { placeCancel(); return; }
@@ -2245,6 +2321,64 @@ static void gradUpdate() {
     app.cv.gradPreview(g);
 }
 
+static void vecDown(float x, float y) {
+    Canvas& cv = app.cv;
+    std::string why;
+    if (!cv.canPaint(&why, true)) { showToast(why); return; }
+    if (!cv.active().vec) { showToast("Правка линий работает на векторном слое — выберите его или создайте: Слои → «+» правой кнопкой"); return; }
+    float px, py; screenToDoc(x, y, px, py);
+    if (app.vecSelLayer != cv.active().id) vecSelClear();
+    bool shift = SDL_GetModState() & SDL_KMOD_SHIFT;
+    int hit = cv.vecHit(px, py, 6 * S / app.v.z);
+    app.vecX0 = app.vecX1 = px; app.vecY0 = app.vecY1 = py;
+    app.vecSelLayer = cv.active().id;
+    if (hit >= 0) {
+        bool in = std::find(app.vecSel.begin(), app.vecSel.end(), hit) != app.vecSel.end();
+        if (shift) { if (in) app.vecSel.erase(std::find(app.vecSel.begin(), app.vecSel.end(), hit)); else app.vecSel.push_back(hit); }
+        else if (!in) app.vecSel = {hit};
+        if (app.vecSel.empty()) { app.vecDrag = 0; return; }
+        app.vecDrag = 1;
+        app.vecOrig = cv.active().vs;
+        app.vecArea = vecSelBox();
+    } else {
+        if (!shift) app.vecSel.clear();
+        app.vecDrag = 2;
+    }
+    app.mode = M_VEC;
+}
+static void vecMove(float x, float y) {
+    Canvas& cv = app.cv;
+    float px, py; screenToDoc(x, y, px, py);
+    app.vecX1 = px; app.vecY1 = py;
+    if (app.vecDrag != 1 || !vecSelValid()) return;
+    Layer& L = cv.active();
+    float dx = px - app.vecX0, dy = py - app.vecY0;
+    for (int i : app.vecSel) { L.vs[i] = app.vecOrig[i]; for (auto& q : L.vs[i].pts) { q.x += dx; q.y += dy; } }
+    FRect b = vecSelBox(); app.vecArea.add(b.x0, b.y0, b.x1, b.y1);
+    FRect& a = app.vecArea;   // старое и новое место — вместе
+    cv.vecRedraw(L, Rect{(int)std::floor(a.x0), (int)std::floor(a.y0), (int)std::ceil(a.x1), (int)std::ceil(a.y1)});
+    a = b;
+    for (int i : app.vecSel) { FRect o = cv.vecBox(app.vecOrig[i]); a.add(o.x0, o.y0, o.x1, o.y1); }
+}
+static void vecUp() {
+    Canvas& cv = app.cv;
+    if (app.vecDrag == 1 && vecSelValid()) {
+        if (std::hypot(app.vecX1 - app.vecX0, app.vecY1 - app.vecY0) > 1e-3f) cv.vecCommit(cv.active(), std::move(app.vecOrig), app.vecArea, "Сдвиг линий");
+    } else if (app.vecDrag == 2 && !cv.layers.empty() && cv.active().vec) {   // рамка: выбрать линии, задетые ею
+        float x0 = std::min(app.vecX0, app.vecX1), x1 = std::max(app.vecX0, app.vecX1), y0 = std::min(app.vecY0, app.vecY1), y1 = std::max(app.vecY0, app.vecY1);
+        if ((x1 - x0) * app.v.z > 3 || (y1 - y0) * app.v.z > 3) {
+            auto& vs = cv.active().vs;
+            for (int i = 0; i < (int)vs.size(); ++i) {
+                bool in = false;
+                for (auto& q : vs[i].pts) if (q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1) { in = true; break; }
+                if (in && std::find(app.vecSel.begin(), app.vecSel.end(), i) == app.vecSel.end()) app.vecSel.push_back(i);
+            }
+        }
+    }
+    app.vecOrig.clear();
+    app.vecDrag = 0;
+}
+
 static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
     if (app.wheel.open) {   // цветовой круг перехватывает нажатия
         if (b == BL && wheelPointer(0, x, y)) { app.mode = M_WHEEL; return; }
@@ -2307,6 +2441,7 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
         app.mode = M_LIQ;
         return;
     }
+    if (t == "vecEdit") { vecDown(x, y); return; }
     if (t == "fill") {   // щелчок — заливка области; повели — обводка (заливка лассо), решаем по движению
         float px, py; screenToDoc(x, y, px, py);
         std::string why;
@@ -2325,7 +2460,7 @@ static void pointerDown(float x, float y, Btn b, float p, bool eraser) {
     float px, py; screenToDoc(x, y, px, py);
     std::string why;
     bool selBrush = br.kind == K_SELPEN || br.kind == K_SELERASE;
-    if (!selBrush && !app.cv.canPaint(&why)) { showToast(why); return; }
+    if (!selBrush && !app.cv.canPaint(&why, true)) { showToast(why); return; }
     app.lineOn = t == "line";
     app.strokePts.assign(1, Pt{px, py, p});
     app.lastMoveT = now(); app.lastMx = x; app.lastMy = y; app.strokeLenScr = 0;
@@ -2345,6 +2480,8 @@ static void pointerMove(float x, float y, float p) {
     switch (app.mode) {
     case M_NONE: {
         std::string t = curTool();
+        if (t == "vecEdit" && !app.cv.layers.empty() && app.cv.active().vec) { float px, py; screenToDoc(x, y, px, py); app.vecHover = overUI() ? -1 : app.cv.vecHit(px, py, 6 * S / app.v.z); }
+        else app.vecHover = -1;
         if (isAdj(t) && !overUI()) { if (!app.adj.on || app.adj.t != t) adjStart(t, x, y); adjMove(x, y); }
         else if (app.adj.on) adjEnd();
         break;
@@ -2400,6 +2537,7 @@ static void pointerMove(float x, float y, float p) {
         else app.cv.moveStroke({px, py, p});
         break;
     }
+    case M_VEC: vecMove(x, y); break;
     case M_FILL: {
         if (!app.fillLasso && std::hypot(x - app.fillSX, y - app.fillSY) > 6 * S) app.fillLasso = true;   // повели — обводка
         float px, py; screenToDoc(x, y, px, py);
@@ -2456,6 +2594,7 @@ static void pointerUp() {
     if (app.mode == M_WHEEL) { wheelPointer(2, 0, 0); app.mode = M_NONE; return; }
     if (app.mode == M_DRAW) { app.cv.endStroke(); app.lineOn = false; app.shapeLine = false; g_shapeSnapped = false; if (!app.brushes[app.cur].erase) addRecent(); }
     if (app.mode == M_GRAD) { gradUpdate(); app.cv.nextLabel = "Градиент"; app.cv.filterApply(); app.cv.nextLabel.clear(); app.mode = M_NONE; return; }
+    if (app.mode == M_VEC) { vecUp(); app.mode = M_NONE; return; }
     if (app.mode == M_FILL) {
         app.mode = M_NONE;
         long n = 0;
@@ -3137,6 +3276,42 @@ int main(int argc, char** argv) {
                     float blue[3] = {.2f, .4f, .9f};
                     long lasso = app.cv.fillPoly(poly, blue, 1);
                     SDL_Log("fillGap: leak=%ld tight=%ld lasso=%ld", leak, tight, lasso);
+                }
+                if (ui == "vector") {   // векторный слой: три линии, ластик до пересечения, сдвиг, толщина, отмена, файл
+                    Canvas& cv = app.cv;
+                    cv.addVectorLayer();
+                    float ink[3] = {.1f, .1f, .12f}; setColor(ink);
+                    Brush b = app.brushes[0]; b.size = 14; b.ps = true; b.minSize = .3f; b.stab = 0; b.erase = false; b.kind = K_NORMAL; b.pixel = false; b.hard = .9f;
+                    auto stroke = [&](float x0, float y0, float x1, float y1) {
+                        cv.beginStroke(b, {x0, y0, .3f}, app.color, TipTex{});
+                        for (int i = 1; i <= 40; ++i) { float t = i / 40.f; cv.moveStroke({x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, .3f + .7f * std::sin(t * 3.14159f)}); }
+                        cv.endStroke();
+                    };
+                    stroke(400, 600, 2000, 600);
+                    stroke(900, 300, 900, 1000);
+                    stroke(1500, 300, 1500, 1000);
+                    size_t n0 = cv.active().vs.size(), pts0 = cv.active().vs[0].pts.size();
+                    Brush e = b; e.erase = true; e.size = 20;
+                    cv.beginStroke(e, {1200, 560, 1}, app.color, TipTex{}); cv.moveStroke({1200, 640, 1}); cv.endStroke();
+                    size_t n1 = cv.active().vs.size();
+                    float l0x1 = n1 > 2 ? cv.active().vs[0].pts.back().x : -1;   // левый кусок кончается на 900 (пересечение)
+                    std::vector<uint8_t> mid = cv.exportRGBA();
+                    int midA = mid[(size_t(600) * cv.w + 1200) * 4 + 3], keepA = mid[(size_t(600) * cv.w + 700) * 4 + 3];
+                    app.vecSel = {1}; app.vecSelLayer = cv.active().id;
+                    vecEditSel("Сдвиг линий", [](VStroke& s, const VStroke&) { for (auto& q : s.pts) q.x += 100; });
+                    vecWidthLive(2.f, false); vecWidthLive(2.f, true);
+                    float r2 = cv.active().vs[1].pts[20 < cv.active().vs[1].pts.size() ? 1 : 0].r;
+                    cv.saveProject("/tmp/vec_test.molbert");
+                    int undoOk = 0;
+                    cv.undo(); cv.undo(); cv.undo();
+                    undoOk = cv.active().vs.size() == n0;
+                    cv.redo(); cv.redo(); cv.redo();
+                    bool loaded = cv.loadProject("/tmp/vec_test.molbert");
+                    int vecL = -1; for (int i = 0; i < (int)cv.layers.size(); ++i) if (cv.layers[i]->vec) vecL = i;
+                    SDL_Log("vector: n0=%zu pts0=%zu afterErase=%zu leftEnd=%.1f midA=%d keepA=%d r=%.2f undoOk=%d loaded=%d vecLayer=%d strokes=%zu",
+                            n0, pts0, n1, l0x1, midA, keepA, r2, undoOk, loaded, vecL, vecL >= 0 ? cv.layers[vecL]->vs.size() : 0);
+                    if (vecL >= 0) { cv.selectLayer(vecL); app.tool = "vecEdit"; app.vecSel = {0, 2}; app.vecSelLayer = cv.active().id; }
+                    if (getenv("MOLBERT_MENU")) app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = true;
                 }
                 if (ui == "gradMap" || ui == "gradMapApply") {
                     app.cv.selectLayer(1);

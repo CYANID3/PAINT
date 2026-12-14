@@ -119,6 +119,44 @@ static void fillOptions() {
     hint("Щёлкните внутри области — она зальётся основным цветом.\nОбведите пером или мышью — зальётся обведённое (заливка лассо).");
 }
 
+static void vecEraseMode() {
+    caption("Ластик на векторном слое стирает");
+    static const char* em[2] = {"До пересечения", "Линию целиком"};
+    static const char* et[2] = {"Задетая линия стирается до ближайших пересечений с другими линиями —\nудобно убирать «хвосты» на стыках", "Задетая линия удаляется вся"};
+    int m = app.cv.vecEraseWhole ? 1 : 0;
+    if (segmentedEx("vem", em, nullptr, et, 2, &m, ImGui::GetContentRegionAvail().x)) { app.cv.vecEraseWhole = m == 1; saveSettings(); }
+}
+
+static void vecOptions() {
+    Canvas& cv = app.cv;
+    grpBegin("vec");
+    if (cv.layers.empty() || !cv.active().vec) {
+        caption("Выбран обычный слой");
+        if (pushButton("Новый векторный слой", ImGui::GetContentRegionAvail().x, I_VLAYER, true)) runAction("lVec");
+        grpEnd();
+        hint("Правка линий работает на векторном слое: там каждая линия остаётся линией —\nеё можно сдвинуть, сделать толще или тоньше, перекрасить, стереть до пересечения.");
+        return;
+    }
+    int n = vecSelValid() ? (int)app.vecSel.size() : 0;
+    char cap[64];
+    if (n) std::snprintf(cap, sizeof cap, "Выбрано линий: %d", n); else std::snprintf(cap, sizeof cap, "Линий на слое: %d", (int)cv.active().vs.size());
+    caption(cap);
+    ImGui::BeginDisabled(!n);
+    if (slider("Толщина", &app.vecWidth, .1f, 4, "%.0f%%", app.vecWidth * 100, "Толщина выбранных линий относительно нынешней.\nОтпустите — изменение запишется в историю.", true)) vecWidthLive(app.vecWidth, false);
+    float sp = 6 * S, bw = (ImGui::GetContentRegionAvail().x - sp) / 2;
+    if (pushButton("Перекрасить", bw, I_PALETTE)) vecRecolorSel();
+    tip("Выбранные линии — основным цветом");
+    ImGui::SameLine(0, sp);
+    if (pushButton("Удалить", bw, I_TRASH)) vecDeleteSel();
+    tip("Удалить выбранные линии (Delete)");
+    ImGui::EndDisabled();
+    if (pushButton(n ? "Снять выбор" : "Выбрать все линии", ImGui::GetContentRegionAvail().x)) { if (n) vecSelClear(); else vecSelectAll(); }
+    hairline();
+    vecEraseMode();
+    grpEnd();
+    hint("Щёлкните линию — выбрать, с Shift — добавить. Тяните — двигать.\nРамка по пустому месту — выбрать несколько. Delete — удалить.");
+}
+
 static void smallButtons(std::initializer_list<std::pair<const char*, const char*>> items, int perRow) {
     float sp = 6 * S;
     float bw = (ImGui::GetContentRegionAvail().x - sp * (perRow - 1)) / perRow;
@@ -547,7 +585,9 @@ void brushSection() {
     if (curTool() == "gradient") { gradientOptions(); return; }
     if (curTool() == "liquify") { liquifyOptions(); return; }
     if (curTool() == "select") { selectOptions(); return; }
+    if (curTool() == "vecEdit") { vecOptions(); return; }
     Brush& b = app.brushes[app.cur];
+    if (!app.cv.layers.empty() && app.cv.active().vec && (b.erase || app.hold == "holdErase")) { grpBegin("vecer"); vecEraseMode(); grpEnd(); ImGui::Dummy(ImVec2(0, 2 * S)); }
     grpBegin("bp");
     brushPreview(b);
     ImGui::Dummy(ImVec2(0, 2 * S));

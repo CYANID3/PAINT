@@ -24,6 +24,10 @@ extern const char* kBlendNames[B_COUNT];
 
 static const int kThumbW = 96, kThumbH = 64;
 
+// Линия векторного слоя: точки с радиусом (толщина с нажимом), цвет, непрозрачность, жёсткость края.
+struct VPt { float x, y, r; };
+struct VStroke { std::vector<VPt> pts; float col[3] = {0, 0, 0}; float op = 1, hard = .9f; };
+
 struct Layer {
     int id = 0;
     std::string name;
@@ -36,6 +40,8 @@ struct Layer {
     bool locked = false;   // слой закрыт от изменений
     bool folder = false, open = true;
     int depth = 0;         // уровень вложенности в папки
+    bool vec = false;      // векторный слой: рисунок собирается из линий vs (их можно двигать, менять толщину, стирать до пересечения)
+    std::vector<VStroke> vs;
 };
 using LayerP = std::shared_ptr<Layer>;
 
@@ -112,7 +118,7 @@ struct AdjP {
 float curveEval(const float* xs, const float* ys, int n, float x);   // монотонная кубическая кривая через точки
 
 struct UndoE {
-    enum { PX, ADD, DEL, MOVE, GROUP, ORDER, RESIZE } t = PX;
+    enum { PX, ADD, DEL, MOVE, GROUP, ORDER, RESIZE, VEC } t = PX;
     int id = 0;
     Rect r;
     std::vector<uint8_t> b, a;
@@ -123,6 +129,8 @@ struct UndoE {
     int aib = 0, aia = 0;
     mutable std::vector<std::pair<int, Tex>> texs; // RESIZE: текстуры слоёв другого размера
     mutable int w0 = 0, h0 = 0;
+    std::vector<VStroke> vb, va;   // VEC: линии до / после (r — область перерисовки, пусто = весь слой)
+    bool vecB = true, vecA = true; // VEC: был ли слой векторным до / после (растеризация)
     std::string label;   // для списка истории: «Кисть», «Заливка», «Новый слой»…
     size_t bytes() const;
 };
@@ -130,7 +138,7 @@ struct UndoE {
 // Снимок проекта для записи в файл (в том числе в фоне — без обращений к GPU).
 struct ProjectSnap {
     int w = 0, h = 0, ai = 0;
-    struct L { std::string name; bool vis; float op; int blend; uint8_t flags, depth; std::vector<uint8_t> px; };
+    struct L { std::string name; bool vis; float op; int blend; uint8_t flags, depth; std::vector<uint8_t> px; bool vec = false; std::vector<VStroke> vs; };
     std::vector<L> layers;
     std::vector<std::vector<uint8_t>> tl;
 };
@@ -169,7 +177,7 @@ struct Canvas {
 
     // слои
     Layer& active() { return *layers[ai]; }
-    bool canPaint(std::string* why = nullptr);   // можно ли рисовать на активном слое
+    bool canPaint(std::string* why = nullptr, bool vecOk = false);   // можно ли рисовать на активном слое (vecOk — действие умеет работать с векторным)
     LayerP makeLayer(const std::string& name, bool white = false);
     void addLayer(LayerP L = nullptr);
     void addFolder();            // папка с активным слоем внутри
@@ -235,6 +243,18 @@ struct Canvas {
     void liqCancel();
     bool liquifying() const { return liqSrc.tex != 0; }
     void liqFree();
+
+    // векторные слои (vector.cpp)
+    bool vecEraseWhole = false;   // ластик на векторном слое: true — вся линия, false — до пересечения с другими
+    void addVectorLayer();
+    void rasterizeLayer();                                   // векторный → обычный (рисунок остаётся)
+    void vecRedraw(Layer& L, Rect r);                        // собрать пиксели области из линий
+    void vecRedrawAll(Layer& L) { vecRedraw(L, Rect{0, 0, w, h}); }
+    FRect vecBox(const VStroke& s) const;
+    int vecHit(float x, float y, float tol) const;           // ближайшая линия активного слоя или -1
+    void vecCommit(Layer& L, std::vector<VStroke>&& before, const FRect& area, const char* label);   // шаг истории для изменённых линий
+    void vecFlip(bool horiz);
+    void vecClear();
 
     // коррекция
     AdjP adj;
@@ -325,6 +345,19 @@ private:
     void selDab(float x, float y, float s, float a);
     void selRefresh(bool full);
     int fltId = 0;
+
+    // мазок на векторном слое
+    bool vdraw = false, verase = false;
+    VStroke vcur;
+    std::vector<VStroke> vorig;
+    std::vector<uint8_t> vbase, vcov;
+    FRect vbox;
+    void vecBegin(const Brush& b, Pt p, const float col[3]);
+    void vecAdd(Pt p);
+    void vecEnd(bool cancel);
+    void vecPath(const std::vector<Pt>& pts);
+    void vecEraseAt(float x, float y, float r, FRect& area);
+    void vecPaintSeg(const VPt& a, const VPt& b);
 
     void dab(float x, float y, float pr);
     void emit(float x, float y, float s, float a, float r);

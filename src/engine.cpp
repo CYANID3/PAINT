@@ -205,6 +205,7 @@ static void scissor(const Rect& r) { glEnable(GL_SCISSOR_TEST); glScissor(r.x0, 
 size_t UndoE::bytes() const {
     size_t n = b.size() + a.size() + sizeof(UndoE) + (ob.size() + oa.size()) * 24;
     for (auto& i : items) n += i.bytes();
+    for (auto* v : {&vb, &va}) for (auto& st : *v) n += sizeof(VStroke) + st.pts.size() * sizeof(VPt);
     if (L && (t == ADD || t == DEL)) n += size_t(L->t.w) * L->t.h * 4;
     for (auto& x : texs) n += size_t(x.second.w) * x.second.h * 4;
     return n;
@@ -396,7 +397,7 @@ bool Canvas::hiddenByParent(int i) const {
     return false;
 }
 
-bool Canvas::canPaint(std::string* why) {
+bool Canvas::canPaint(std::string* why, bool vecOk) {
     auto say = [&](const char* s) { if (why) *why = s; return false; };
     if (layers.empty()) return say("Нет слоя");
     Layer& L = active();
@@ -404,6 +405,7 @@ bool Canvas::canPaint(std::string* why) {
     if (L.locked) return say("Слой закрыт от изменений — снимите замок");
     if (fltId) return say("Сначала примените или отмените размытие");
     if (!L.vis || hiddenByParent(ai)) return say("Слой скрыт — включите его, чтобы рисовать");
+    if (L.vec && !vecOk) return say("Векторный слой: здесь работают кисти, ластик и правка линий. Для остального — «Растеризовать» в меню слоя");
     return true;
 }
 
@@ -846,7 +848,8 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
         dab(p.x, p.y, p.p);
         return;
     }
-    if (!canPaint()) return;
+    if (!canPaint(nullptr, true)) return;
+    if (active().vec) { speedN = 0; vecBegin(b, p, col); return; }
     sb = b; serase = b.erase; stip = tipTex;
     if (sb.kind != K_NORMAL) { serase = false; stip = TipTex{}; sb.single = false; }
     std::memcpy(scol, col, sizeof scol);
@@ -884,6 +887,7 @@ void Canvas::moveStroke(Pt r) {
         float k = 1.f / (1.f + sb.stab * 1.4f);
         sm = {sm.x + (r.x - sm.x) * k, sm.y + (r.y - sm.y) * k, sm.p + (r.p - sm.p) * std::min(1.f, k * 2)};
     } else sm = r;
+    if (vdraw || verase) { vecAdd(sm); return; }
     seg(sm);
 }
 
@@ -891,6 +895,7 @@ void Canvas::strokeLine(Pt a, Pt b) { strokePath({a, b}); }
 
 void Canvas::strokePath(const std::vector<Pt>& pts) {
     if (!drawing || pts.empty()) return;
+    if (vdraw || verase) { vecPath(pts); sm = raw = pts.back(); return; }
     if (selStroke) {   // выделение — как было до мазка
         if (box.set) {
             Rect r = clampR(box);
@@ -985,6 +990,7 @@ static std::vector<uint8_t> subRect(const std::vector<uint8_t>& full, int W, con
 
 void Canvas::endStroke() {
     if (!drawing) return;
+    if (vdraw || verase) { if (sb.stab > 0) vecAdd(raw); vecEnd(false); return; }
     if (sb.stab > 0) seg(raw);
     if (sb.pixel) pxFlush();
     flushDabs();
@@ -1026,6 +1032,7 @@ void Canvas::endStroke() {
 
 void Canvas::cancelStroke() {
     if (!drawing) return;
+    if (vdraw || verase) { vecEnd(true); return; }
     pending.clear(); pxq.clear(); drawing = false;
     if (selStroke) { selStroke = false; sel = selOrig; selOrig.clear(); selRefresh(true); return; }
     if (cpu) {
@@ -1151,7 +1158,7 @@ void Canvas::composeLevel(int lo, int hi, int depth, Tex& dst, const Rect& r) {
         Tex* tmp = levelTex(depth);
         Tex& out = (k + 1 == list.size()) ? dst : tmp[k & 1];
         bool act = it.i == ai && !L.folder;
-        layerPass(src, L, out, act && drawing && !cpu, it.base >= 0 ? &layers[it.base]->t : nullptr, act && adjPreview, false);
+        layerPass(src, L, out, act && drawing && !cpu && !vdraw && !verase, it.base >= 0 ? &layers[it.base]->t : nullptr, act && adjPreview, false);
         src = &out;
     }
     glDisable(GL_SCISSOR_TEST);
@@ -1774,6 +1781,14 @@ void Canvas::apply(const UndoE& e, bool u) {
         selNone();
         break;
     }
+    case UndoE::VEC: {
+        auto L = byId(e.id);
+        if (!L) break;
+        L->vec = u ? e.vecB : e.vecA;
+        L->vs = u ? e.vb : e.va;
+        if (L->vec) { if (e.r.empty()) vecRedrawAll(*L); else vecRedraw(*L, e.r); }
+        break;
+    }
     case UndoE::GROUP:
         if (u) for (auto it = e.items.rbegin(); it != e.items.rend(); ++it) apply(*it, true);
         else for (auto& x : e.items) apply(x, false);
@@ -1847,6 +1862,7 @@ void Canvas::duplicateLayer() {
         copyPass(s.t, L->t); remip(L->t);
         L->op = s.op; L->blend = s.blend; L->vis = s.vis; L->lockA = s.lockA; L->clip = s.clip; L->locked = s.locked;
         L->folder = s.folder; L->open = s.open; L->depth = s.depth;
+        L->vec = s.vec; L->vs = s.vs;
         copies.push_back(L);
     }
     layers.insert(layers.begin() + top + 1, copies.begin(), copies.end());
@@ -1945,7 +1961,7 @@ void Canvas::mergeDown() {
     if (ai < 1) return;
     int i = ai;
     auto U = layers[i], D = layers[i - 1];
-    if (D->folder || D->depth != U->depth) return;
+    if (D->folder || D->depth != U->depth || D->vec) return;   // в векторный нельзя — сначала растеризовать
     Rect all{0, 0, w, h};
     UndoE px; px.t = UndoE::PX; px.id = D->id; px.r = all; px.b = read(D->t, all);
     glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST);
@@ -1963,6 +1979,7 @@ void Canvas::mergeDown() {
 }
 
 void Canvas::clearLayer() {
+    if (!layers.empty() && active().vec) { if (canPaint(nullptr, true)) vecClear(); return; }
     if (!canPaint()) return;
     Layer& L = active();
     Rect r = sel.empty() ? Rect{0, 0, w, h} : selBox;
@@ -1982,6 +1999,7 @@ void Canvas::clearLayer() {
 }
 
 void Canvas::flipLayer(bool horiz) {
+    if (!layers.empty() && active().vec) { if (canPaint(nullptr, true)) vecFlip(horiz); return; }
     if (!canPaint()) return;
     Layer& L = active();
     Rect r{0, 0, w, h};
@@ -2507,6 +2525,7 @@ std::shared_ptr<ProjectSnap> Canvas::snapshot(bool withTimelapse) {
         r.flags = (uint8_t)((L->lockA ? 1 : 0) | (L->clip ? 2 : 0) | (L->locked ? 4 : 0) | (L->folder ? 8 : 0) | (L->open ? 16 : 0));
         r.depth = (uint8_t)std::clamp(L->depth, 0, 255);
         if (!L->folder) r.px = read(L->t, Rect{0, 0, w, h});
+        r.vec = L->vec; if (L->vec) r.vs = L->vs;
         s->layers.push_back(std::move(r));
     }
     if (withTimelapse) { std::lock_guard<std::mutex> lk(tlMx); s->tl = tl; }
@@ -2532,6 +2551,18 @@ bool Canvas::writeProject(const ProjectSnap& s, const std::string& path) {
         }
         putv<uint32_t>(o, (uint32_t)png.size());
         o.insert(o.end(), png.begin(), png.end());
+    }
+    for (size_t li = 0; li < s.layers.size(); ++li) {   // линии векторных слоёв (пиксели слоя тоже записаны — старые версии откроют рисунок)
+        auto& L = s.layers[li];
+        if (!L.vec) continue;
+        o.insert(o.end(), {'V', 'E', 'C', 'T'});
+        putv<uint32_t>(o, (uint32_t)li); putv<uint32_t>(o, (uint32_t)L.vs.size());
+        for (auto& st : L.vs) {
+            for (float c : st.col) putv<float>(o, c);
+            putv<float>(o, st.op); putv<float>(o, st.hard);
+            putv<uint32_t>(o, (uint32_t)st.pts.size());
+            for (auto& q : st.pts) { putv<float>(o, q.x); putv<float>(o, q.y); putv<float>(o, q.r); }
+        }
     }
     if (!s.tl.empty()) {
         o.insert(o.end(), {'T', 'L', 'P', 'S'});
@@ -2605,6 +2636,18 @@ bool Canvas::loadProject(const std::string& path) {
             }
             std::lock_guard<std::mutex> lk(tlMx);
             tl = std::move(frames);
+        } else if (std::memcmp(tag, "VECT", 4) == 0) {
+            uint32_t li = 0, cnt = 0; get(&li, 4); get(&cnt, 4);
+            std::vector<VStroke> vs;
+            for (uint32_t k = 0; k < cnt && ok; ++k) {
+                VStroke st; uint32_t np = 0;
+                get(st.col, 12); get(&st.op, 4); get(&st.hard, 4); get(&np, 4);
+                if (!ok || np > 1000000 || p + size_t(np) * 12 > n) { ok = false; break; }
+                st.pts.resize(np);
+                for (auto& q : st.pts) { get(&q.x, 4); get(&q.y, 4); get(&q.r, 4); }
+                vs.push_back(std::move(st));
+            }
+            if (ok && li < layers.size() && !layers[li]->folder) { layers[li]->vec = true; layers[li]->vs = std::move(vs); }
         } else if (std::memcmp(tag, "MASK", 4) == 0) {   // из версии с масками слоёв
             uint32_t li, sz; get(&li, 4); get(&sz, 4);
             if (!ok || p + sz > n) { ok = false; break; }

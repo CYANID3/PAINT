@@ -182,6 +182,7 @@ void loadSettings() {
         else if (k == "fillAll") app.fillSrc = std::clamp(std::atoi(v.c_str()), 0, 1);
         else if (k == "fillGrow") app.fillGrow = std::clamp(std::atoi(v.c_str()), 0, 4);
         else if (k == "fillGap") app.fillGap = std::clamp(std::atoi(v.c_str()), 0, 20);
+        else if (k == "vecEraseWhole") app.cv.vecEraseWhole = v == "1";
         else if (k == "palette" || k == "palset") {   // palette= — старый формат (одна палитра), palset=имя|цвета
             Palette pl;
             std::string cols = v;
@@ -391,7 +392,7 @@ void saveSettingsNow() {
     std::snprintf(buf, sizeof buf, "gridSize=%g\nwandTol=%g\nwandAll=%d\nautosaveMin=%d\ntimelapse=%d\nperspSnap=%d\n", app.gridSize, app.wandTol, app.wandAll,
                   app.autosaveMin, app.timelapse, app.perspSnap);
     o += buf;
-    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\nfillGap=%d\n", app.fillTol, app.fillOp, app.fillSrc, app.fillGrow, app.fillGap);
+    std::snprintf(buf, sizeof buf, "fillTol=%g\nfillOp=%g\nfillAll=%d\nfillGrow=%d\nfillGap=%d\nvecEraseWhole=%d\n", app.fillTol, app.fillOp, app.fillSrc, app.fillGrow, app.fillGap, app.cv.vecEraseWhole ? 1 : 0);
     o += buf;
     std::snprintf(buf, sizeof buf, "uiScale=%g\nshowStartup=%d\naccent=%g %g %g\n", app.uiScale, app.showStartup, app.accent[0], app.accent[1], app.accent[2]);
     o += buf;

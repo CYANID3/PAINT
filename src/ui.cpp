@@ -206,6 +206,9 @@ Icon itemIcon(const std::string& id) {
     if (id == "eraser") return I_ERASER;
     if (id == "pick") return I_PICK;
     if (id == "fill") return I_BUCKET;
+    if (id == "vecEdit") return I_VECTOR;
+    if (id == "lVec") return I_VLAYER;
+    if (id == "lRaster") return I_IMAGE;
     if (id == "hand") return I_HAND;
     if (id == "undo") return I_UNDO;
     if (id == "redo" || id == "redo2") return I_REDO;
@@ -831,6 +834,7 @@ static void toolbar() {
     if (iconButton("erase", I_ERASER, t == "draw" && er, withKey("Ластик", "eraser"))) runAction("eraser");
     if (iconButton("pick", I_PICK, t == "pick", withKey("Пипетка", "pick") + "\nили зажать Alt")) runAction("pick");
     if (iconButton("fill", I_BUCKET, t == "fill", withKey("Заливка", "fill"))) runAction("fill");
+    if (iconButton("vecEdit", I_VECTOR, t == "vecEdit", withKey("Правка линий на векторном слое: двигать, толщина, цвет", "vecEdit"))) runAction("vecEdit");
     if (iconButton("grad", I_GRADIENT, t == "gradient", withKey("Градиент: потяните от начала к концу", "gradient"))) runAction("gradient");
     if (iconButton("liq", I_LIQUIFY, t == "liquify", withKey("Пластика: тянуть, раздувать, сжимать, закручивать рисунок", "liquify"))) runAction("liquify");
     if (iconButton("hand", I_HAND, t == "hand", withKey("Рука — двигать холст", "hand") + "\nили зажать пробел")) runAction("hand");
@@ -1245,10 +1249,12 @@ static void layerSection() {
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) { renameId = L.id; std::snprintf(renameBuf, sizeof renameBuf, "%s", L.name.c_str()); }
             float hh = anim(ImGui::GetItemID(), ImGui::IsItemHovered() && !sel ? 1.f : 0.f, 26);
             if (hh > 0) dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + rowH), withA(P.fill, hh), 8 * S);
-            tip(L.folder ? "Выбрать папку. Двойной клик — переименовать" : "Выбрать слой. Двойной клик — переименовать");
+            tip(L.folder ? "Выбрать папку. Двойной клик — переименовать" : L.vec ? "Векторный слой: линии можно двигать и править («Правка линий», V).\nДвойной клик — переименовать, правая кнопка — меню" : "Выбрать слой. Двойной клик — переименовать, правая кнопка — меню");
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { if (app.place.active) placeCommit(); cv.selectLayer(i); ImGui::OpenPopup("##laymenu"); }
             float badges = 0;
             if (L.locked) { badges += 18 * S; drawIcon(dl, ImVec2(pos.x + w - badges + 6 * S, pos.y + rowH / 2), 13 * S, I_LOCK, P.mut); }
             if (L.lockA) { badges += 18 * S; drawIcon(dl, ImVec2(pos.x + w - badges + 6 * S, pos.y + rowH / 2), 13 * S, I_ALPHA, P.mut); }
+            if (L.vec) { badges += 18 * S; drawIcon(dl, ImVec2(pos.x + w - badges + 6 * S, pos.y + rowH / 2), 14 * S, I_VLAYER, P.ac); }
             dl->PushClipRect(ImVec2(nx, pos.y), ImVec2(pos.x + w - badges - 4 * S, pos.y + rowH), true);
             ImFont* lf = sel && g_bold ? g_bold : ImGui::GetFont();
             dl->AddText(lf, ImGui::GetFontSize(), ImVec2(nx, pos.y + (rowH - ImGui::GetFontSize()) / 2), dim ? P.mut : P.ink, L.name.c_str());
@@ -1304,7 +1310,8 @@ static void layerSection() {
         float hv = anim(ImGui::GetItemID(), ImGui::IsItemActive() ? 1.f : ImGui::IsItemHovered() ? .7f : 0.f, 26);
         if (hv > 0) dl->AddRectFilled(p, ImVec2(p.x + bw, p.y + 30 * S), withA(P.fill, hv), 7 * S);
         drawIcon(dl, ImVec2(p.x + bw / 2, p.y + 15 * S), 17 * S, bs[k].ic, k == 6 ? lerpCol(P.ink, COLRGB(0xE5, 0x3B, 0x30), hv) : P.ink);
-        tip(bs[k].tip.c_str());
+        tip(k == 0 ? (bs[k].tip + "\nПравая кнопка — векторный слой").c_str() : bs[k].tip.c_str());
+        if (k == 0 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) ImGui::OpenPopup("##addmenu");
         if (pr) {
             if (app.place.active) placeCommit();
             switch (k) {
@@ -1319,6 +1326,23 @@ static void layerSection() {
         }
     }
     ImGui::PopStyleVar();
+    if (ImGui::BeginPopup("##addmenu")) {
+        if (popItem(I_PLUS, "Обычный слой", comboHuman(app.binds["lNew"]))) { if (app.place.active) placeCommit(); cv.addLayer(); ImGui::CloseCurrentPopup(); }
+        if (popItem(I_VLAYER, "Векторный слой (линии)", comboHuman(app.binds["lVec"]))) { runAction("lVec"); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginPopup("##laymenu")) {
+        Layer& M = cv.active();
+        if (popItem(I_PLUS, "Новый слой", comboHuman(app.binds["lNew"]))) { cv.addLayer(); ImGui::CloseCurrentPopup(); }
+        if (popItem(I_VLAYER, "Новый векторный слой", comboHuman(app.binds["lVec"]))) { runAction("lVec"); ImGui::CloseCurrentPopup(); }
+        popSep();
+        if (popItem(I_COPY, "Дублировать", comboHuman(app.binds["lDup"]))) { cv.duplicateLayer(); ImGui::CloseCurrentPopup(); }
+        if (M.vec && popItem(I_IMAGE, "Растеризовать", nullptr)) { runAction("lRaster"); ImGui::CloseCurrentPopup(); }
+        if (!M.folder && popItem(I_MERGE, "Объединить с нижним", comboHuman(app.binds["lMerge"]), false, cv.ai > 0 && !cv.layers[cv.ai - 1]->vec)) { runAction("lMerge"); ImGui::CloseCurrentPopup(); }
+        popSep();
+        if (popItem(I_TRASH, M.folder ? "Удалить папку" : "Удалить слой")) { int rest = 0; for (auto& L : cv.layers) if (!L->folder) ++rest; if (rest > 1 || M.folder) cv.deleteLayer(); else showToast("Нужен хотя бы один слой"); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
     grpEnd();
 }
 
@@ -1634,6 +1658,7 @@ static void panel() {
                 else if (tool == "select") title = "Выделение";
                 else if (tool == "gradient") title = "Градиент";
                 else if (tool == "liquify") title = "Пластика";
+                else if (tool == "vecEdit") title = "Правка линий";
                 else { title = app.brushes[app.cur].name.c_str(); sub = "настройки"; }
             }
             sectionHeader(dl, ImVec2(pos.x, ay), fw, hh, title, collapsed || dragging, hov && !dragging, false, sub);
@@ -2610,7 +2635,7 @@ static void overlays() {
         drawIcon(fg, c, 15 * S, ic, P.ink);
     };
     bool paintTool = tool == "draw" || tool == "fill" || tool == "gradient" || tool == "liquify";
-    if (paintTool && app.mode == M_NONE && !(tool == "draw" && (app.brushes[app.cur].kind == K_SELPEN || app.brushes[app.cur].kind == K_SELERASE)) && !app.cv.canPaint()) {
+    if (paintTool && app.mode == M_NONE && !(tool == "draw" && (app.brushes[app.cur].kind == K_SELPEN || app.brushes[app.cur].kind == K_SELERASE)) && !app.cv.canPaint(nullptr, tool == "draw")) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);   // слой закрыт, папка или идёт фильтр — рисовать нельзя
         badge(I_LOCK);
         return;
@@ -2625,6 +2650,11 @@ static void overlays() {
         return;
     }
     if (tool == "gradient") { ImGui::SetMouseCursor(ImGuiMouseCursor_None); cross(); badge(I_GRADIENT); return; }
+    if (tool == "vecEdit") {
+        bool onVec = !app.cv.layers.empty() && app.cv.active().vec;
+        ImGui::SetMouseCursor(!onVec ? ImGuiMouseCursor_NotAllowed : app.vecDrag == 1 ? ImGuiMouseCursor_ResizeAll : app.vecHover >= 0 ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_Arrow);
+        return;
+    }
     if (tool == "zoom" || tool == "rot" || tool == "opac") {   // жесты «зажать и вести»: стрелка направления и что меняется
         ImGui::SetMouseCursor(tool == "zoom" ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
         badge(tool == "zoom" ? I_ZOOM : tool == "rot" ? I_ROTATE : I_OPACITY, 20, 18);
@@ -3348,6 +3378,34 @@ static void fillLassoPreview() {
     dl->AddPolyline(pts.data(), (int)pts.size(), P.ac, ImDrawFlags_Closed, 1.5f * S);
 }
 
+// Правка линий: подсветка линии под курсором, выбранные линии, рамка выбора.
+static void vecOverlay() {
+    if (curTool() != "vecEdit" || app.cv.layers.empty() || !app.cv.active().vec) return;
+    if (app.vecWidthEdit && !ImGui::IsMouseDown(0)) vecWidthLive(app.vecWidth, true);   // отпустили ползунок толщины
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    auto& vs = app.cv.active().vs;
+    std::vector<ImVec2> q;
+    auto line = [&](const VStroke& s, ImU32 c, float th) {
+        q.clear();
+        for (auto& p : s.pts) { ImVec2 v; toScreen(p.x, p.y, v.x, v.y); q.push_back(v); }
+        if (q.size() == 1) { dl->AddCircleFilled(q[0], th, c); return; }
+        dl->AddPolyline(q.data(), (int)q.size(), c, 0, th);
+    };
+    bool valid = vecSelValid();
+    if (app.vecHover >= 0 && app.vecHover < (int)vs.size() && app.vecDrag == 0) line(vs[app.vecHover], withA(P.ac, .55f), 3 * S);
+    if (valid) for (int i : app.vecSel) { line(vs[i], IM_COL32(255, 255, 255, 200), 3.2f * S); line(vs[i], P.ac, 1.6f * S); }
+    if (valid) {   // точки выбранных линий — видно, из чего линия
+        for (int i : app.vecSel) for (auto& p : vs[i].pts) { ImVec2 v; toScreen(p.x, p.y, v.x, v.y); dl->AddCircleFilled(v, 2.2f * S, P.ac); }
+    }
+    if (app.vecDrag == 2) {
+        ImVec2 a, b;
+        toScreen(app.vecX0, app.vecY0, a.x, a.y); toScreen(app.vecX1, app.vecY1, b.x, b.y);
+        ImVec2 mn(std::min(a.x, b.x), std::min(a.y, b.y)), mx(std::max(a.x, b.x), std::max(a.y, b.y));
+        dl->AddRectFilled(mn, mx, withA(P.ac, .08f));
+        dl->AddRect(mn, mx, P.ac, 0, 0, 1.2f * S);
+    }
+}
+
 static void dropOverlay() {
     float k = anim(ImGui::GetID("##dropov"), app.dropping ? 1.f : 0.f, 18);
     if (k <= .01f) return;
@@ -3375,6 +3433,7 @@ static void dropOverlay() {
 void drawUI() {
     drawGuides();
     fillLassoPreview();
+    vecOverlay();
     if (!app.zen) { titleBar(); panel(); statusBar(); selectionBar(); }
     floatingPanels();
     minimap();

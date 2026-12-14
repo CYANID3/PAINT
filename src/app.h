@@ -22,7 +22,7 @@ struct Action {
     const char* shortLabel = nullptr;   // подпись в радиальном меню
 };
 
-enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM, M_GRAD, M_LIQ, M_FILL };
+enum Mode { M_NONE, M_DRAW, M_PAN, M_PICK, M_ADJ, M_RADIAL, M_WHEEL, M_PLACE, M_SEL, M_VP, M_SYM, M_GRAD, M_LIQ, M_FILL, M_VEC };
 
 struct Radial {
     bool open = false;
@@ -86,6 +86,16 @@ struct App {
     float fillTol = .12f, fillOp = 1.f;
     int fillSrc = 1;   // границы заливки: 0 — этот слой, 1 — весь рисунок
     int fillGrow = 1;
+    // правка линий векторного слоя
+    std::vector<int> vecSel;         // выбранные линии активного слоя
+    int vecSelLayer = -1;            // id слоя, к которому относится выбор
+    int vecHover = -1;
+    int vecDrag = 0;                 // 0 нет, 1 двигаем линии, 2 рамка выбора
+    float vecX0 = 0, vecY0 = 0, vecX1 = 0, vecY1 = 0;
+    std::vector<VStroke> vecOrig;    // линии на начало правки
+    FRect vecArea;
+    float vecWidth = 1;              // толщина выбранных: множитель во время перетаскивания ползунка
+    bool vecWidthEdit = false;
     int fillGap = 0;                 // закрывать зазоры в линиях до стольких px (0 — нет)
     std::vector<float> fillPts;      // заливка лассо: обводка (координаты холста)
     float fillSX = 0, fillSY = 0;    // где нажали (экран)
@@ -239,6 +249,12 @@ std::string curTool();
 void setColor(const float c[3]);
 void addRecent();
 void selectBrush(int i);
+bool vecSelValid();                    // правка линий (main.cpp)
+void vecSelClear();
+void vecDeleteSel();
+void vecRecolorSel();
+void vecSelectAll();
+void vecWidthLive(float k, bool done);
 void toggleEraser();
 void fitView();
 void zoomAt(float sx, float sy, float z);
