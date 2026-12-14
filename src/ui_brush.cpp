@@ -541,11 +541,14 @@ static void bsShape(Brush& b) {
     ImGui::SameLine();
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (s - ImGui::GetFrameHeight() - 2 * S) / 2);
     float w2 = b.tip.empty() ? ImGui::GetContentRegionAvail().x : (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
-    if (pushButton(b.tip.empty() ? "Форма из картинки…" : "Другая картинка…", w2)) openFileDialog(4);
+    float btnY = ImGui::GetCursorPosY();   // обе кнопки — на одной линии
+    if (pushButton(b.tip.empty() ? "Форма из картинки…" : "Картинка…", w2)) openFileDialog(4);
     tip("Взять форму отпечатка из картинки: тёмное = краска");
     if (!b.tip.empty()) {
         ImGui::SameLine();
-        if (pushButton("Снова круг", ImGui::GetContentRegionAvail().x)) { b.tip.clear(); b.keep = false; }
+        ImGui::SetCursorPosY(btnY);
+        if (pushButton("Круг", ImGui::GetContentRegionAvail().x)) { b.tip.clear(); b.keep = false; }
+        tip("Вернуть обычный круглый отпечаток");
         toggle("Цвета картинки (штамп)", &b.keep, "Включено — отпечаток в цветах самой картинки.\nВыключено — картинка красится текущим цветом.");
         toggle("Один отпечаток за клик", &b.single, "Ставит картинку один раз в месте нажатия, без линии");
     }
@@ -554,8 +557,23 @@ static void bsShape(Brush& b) {
            "Плоский наконечник, как у маркера или пера для каллиграфии.\nЛиния толще поперёк наклона и тоньше вдоль.");
     slider("Поворот", &b.angle, -180, 180, "%.0f°", b.angle, "Постоянный наклон отпечатка");
     toggle("Поворачивать по линии", &b.follow, "Отпечаток разворачивается по направлению движения пера");
-    slider("Случайный поворот", &b.jitter, 0, 1, "%.0f%%", b.jitter * 100, "Каждый отпечаток поворачивается случайно");
-    slider("Рассеивание", &b.scatter, 0, 2, "%.0f%%", b.scatter * 100, "Отпечатки разлетаются от линии в стороны");
+    toggle("Разброс", &b.spray, "Каждый отпечаток — со своим поворотом, местом, размером и цветом.\nДля листвы, звёзд, брызг, травы.");
+    if (b.spray) {   // настройки разброса — только когда он включён; сдвинуты и отмечены чертой слева, чтобы было видно, к чему они
+        float ind = 12 * S;
+        ImVec2 g0 = ImGui::GetCursorScreenPos();
+        ImGui::Indent(ind);
+        slider("Случайный поворот", &b.jitter, 0, 1, "%.0f%%", b.jitter * 100, "Насколько случайно поворачивается каждый отпечаток.\n100% — в любую сторону");
+        slider("Рассеивание", &b.scatter, 0, 2, "%.0f%%", b.scatter * 100, "Насколько отпечатки разлетаются от линии в стороны");
+        slider("Разброс размера", &b.sprSize, 0, 1, "%.0f%%", b.sprSize * 100, "Отпечатки разной величины: от мелких до крупных");
+        float cnt = (float)b.sprCount;
+        if (slider("Отпечатков за шаг", &cnt, 1, 8, "%.0f", cnt, "Сколько отпечатков ставится сразу — гуще листва и брызги")) b.sprCount = (int)std::lround(cnt);
+        if (b.keep) hint("Штамп в цветах картинки: меняется только яркость.");
+        else slider("Разброс оттенка", &b.sprHue, 0, 1, "%.0f%%", b.sprHue * 100, "Оттенок гуляет вокруг основного цвета:\nлистья разной зелени, звёзды разных цветов");
+        slider("Разброс яркости", &b.sprVal, 0, 1, "%.0f%%", b.sprVal * 100, "Одни отпечатки светлее, другие темнее");
+        ImGui::Unindent(ind);
+        float gy1 = ImGui::GetCursorScreenPos().y - 4 * S;
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(g0.x + 2 * S, g0.y + 2 * S), ImVec2(g0.x + 2 * S, gy1), withA(P.ac, .45f), 2 * S);
+    }
     slider("Шаг отпечатков", &b.sp, .02f, 2, "%.0f%%", b.sp * 100, "Расстояние между отпечатками: мало — сплошная линия, много — отдельные штампы");
 }
 static void bsGrain(Brush& b) {
@@ -622,6 +640,7 @@ void brushStudio() {
     static Brush backup;
     static int backupIdx = -1, section = 0;
     if (!app.showStudio) { backupIdx = -1; return; }
+    if (app.testPop == "studioShape") { section = 1; app.testPop.clear(); }
     Brush& b = app.brushes[app.cur];
     if (backupIdx != app.cur) { backup = b; backupIdx = app.cur; }
     ImGui::SetNextWindowSize(ImVec2(940 * S, 600 * S), ImGuiCond_Appearing);

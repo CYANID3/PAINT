@@ -41,14 +41,16 @@ std::vector<Brush> defaultBrushes() {
     { Brush& b = mk(A, "Жёсткая кисть", 40, 1, .9f, .85f, .02f, 0, true, false); b.tip = "stamp_bristle2.png"; b.follow = true; b.minSize = .5f; b.grain = .25f; }   // щетина
     { Brush& b = mk(A, "Мягкий палец", 90, 1, .9f, 0, .05f, 0, true, true); b.kind = K_SMUDGE; b.mix = .6f; b.persist = .8f; }
     const char* T = "Штампы";
-    { Brush& b = mk(T, "Звёзды", 40, 1, 1, 1, 1.4f, 0, true, false); b.tip = "stamp_star.png"; b.scatter = 1.2f; b.jitter = .3f; }
+    { Brush& b = mk(T, "Звёзды", 40, 1, 1, 1, 1.4f, 0, true, false); b.tip = "stamp_star.png"; b.spray = true; b.scatter = 1.2f; b.jitter = .3f; b.sprSize = .7f; b.sprHue = .35f; b.sprVal = .3f; }
     { Brush& b = mk(T, "Сердечки", 40, 1, 1, 1, 1.5f, 0, true, false); b.tip = "stamp_heart.png"; b.scatter = 1; b.jitter = .15f; }
-    { Brush& b = mk(T, "Листья", 50, 1, 1, 1, .9f, 0, true, false); b.tip = "stamp_leaf.png"; b.scatter = .8f; b.jitter = 1; }
+    { Brush& b = mk(T, "Листья", 50, 1, 1, 1, .9f, 0, true, false); b.tip = "stamp_leaf.png"; b.spray = true; b.scatter = .8f; b.jitter = 1; }
+    { Brush& b = mk(T, "Листва", 46, 1, 1, 1, 1.1f, 0, true, false); b.tip = "stamp_leaf.png"; b.spray = true; b.scatter = 1.3f; b.jitter = 1; b.sprCount = 3; b.sprSize = .6f; b.sprHue = .2f; b.sprVal = .45f; }
     { Brush& b = mk(T, "Трава", 60, 1, 1, 1, .35f, 0, true, false); b.tip = "stamp_grass.png"; b.jitter = .08f; b.scatter = .25f; }
     { Brush& b = mk(T, "Облака", 120, 1, .25f, 1, .25f, 0, false, true); b.tip = "stamp_cloud.png"; b.scatter = .5f; b.jitter = 1; }
     { Brush& b = mk(T, "Брызги", 70, 1, 1, 1, 1.2f, 0, true, false); b.tip = "stamp_splatter.png"; b.jitter = 1; b.scatter = .6f; }
     { Brush& b = mk(T, "Снежинки", 34, 1, 1, 1, 1.6f, 0, true, false); b.tip = "stamp_snow.png"; b.scatter = 1.5f; b.jitter = 1; }
     { Brush& b = mk(T, "Шум", 60, 1, .6f, 1, .3f, 0, false, true); b.tip = "stamp_grain.png"; b.jitter = 1; b.scatter = .3f; }
+    for (auto& b : v) if (b.jitter > 0 || b.scatter > 0) b.spray = true;   // у штампов со случайным поворотом или рассеиванием разброс включён
     return v;
 }
 
@@ -70,7 +72,9 @@ std::string brushLine(const Brush& b) {
     std::snprintf(buf, sizeof buf, "%s\t%g\t%g\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%s\t%g\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%s\t%d\t%s\t%g\t%g\t%g\t%g\t%g\t%g\t%d\t%d", b.name.c_str(), b.size, b.op,
                   b.flow, b.hard, b.sp, b.stab, b.ps, b.po, b.erase, b.tip.c_str(), b.angle, b.jitter, b.scatter, b.follow, b.keep, b.single,
                   b.kind, b.mix, b.persist, b.key.c_str(), b.pigment, b.set.c_str(), b.minSize, b.ratio, b.grain, b.grainScale, b.pcurve, b.speedSize, b.pixel, b.pxRound);
-    return buf;
+    char ext[96];
+    std::snprintf(ext, sizeof ext, "\t%d\t%d\t%g\t%g\t%g", b.spray, b.sprCount, b.sprSize, b.sprHue, b.sprVal);
+    return std::string(buf) + ext;
 }
 
 static std::vector<std::string> split(const std::string& s, char c);
@@ -88,7 +92,8 @@ static std::string brushIni(const Brush& b) {
     f("size", b.size); f("opacity", b.op); f("flow", b.flow); f("hardness", b.hard); f("spacing", b.sp); i("stabilizer", b.stab);
     i("pressureSize", b.ps); i("pressureOpacity", b.po); f("minSize", b.minSize); f("pressureCurve", b.pcurve); f("speedSize", b.speedSize);
     i("eraser", b.erase); i("kind", b.kind); f("mix", b.mix); f("persist", b.persist); i("pigment", b.pigment);
-    f("angle", b.angle); f("jitter", b.jitter); f("scatter", b.scatter); i("followDirection", b.follow); i("keepColors", b.keep); i("singleStamp", b.single);
+    f("angle", b.angle); f("jitter", b.jitter); f("scatter", b.scatter);
+    i("spray", b.spray); i("sprayCount", b.sprCount); f("spraySize", b.sprSize); f("sprayHue", b.sprHue); f("sprayValue", b.sprVal); i("followDirection", b.follow); i("keepColors", b.keep); i("singleStamp", b.single);
     f("ratio", b.ratio); f("grain", b.grain); f("grainScale", b.grainScale); i("pixel", b.pixel); i("pixelRound", b.pxRound);
     return o;
 }
@@ -98,10 +103,11 @@ static std::vector<Brush> parseBrushesIni(const std::string& text) {
     std::istringstream in(text);
     std::string line;
     Brush* b = nullptr;
+    std::vector<char> sprayKnown;   // в блоке был ключ spray (иначе — файл старше разброса)
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == ';' || line[0] == '#') continue;
-        if (line == "[brush]") { out.push_back(Brush{}); b = &out.back(); b->set.clear(); continue; }
+        if (line == "[brush]") { out.push_back(Brush{}); b = &out.back(); b->set.clear(); sprayKnown.push_back(0); continue; }
         auto eq = line.find('=');
         if (!b || eq == std::string::npos) continue;
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
@@ -114,11 +120,15 @@ static std::vector<Brush> parseBrushesIni(const std::string& text) {
         else if (k == "pressureCurve") b->pcurve = std::clamp(x, .2f, 5.f); else if (k == "speedSize") b->speedSize = std::clamp(x, -1.f, 1.f);
         else if (k == "eraser") b->erase = n; else if (k == "kind") b->kind = std::clamp(n, 0, K_COUNT - 1); else if (k == "mix") b->mix = std::clamp(x, 0.f, 1.f);
         else if (k == "persist") b->persist = std::clamp(x, 0.f, 1.f); else if (k == "pigment") b->pigment = n;
+        else if (k == "spray") { b->spray = n; sprayKnown.back() = 1; }
+        else if (k == "sprayCount") b->sprCount = std::clamp(n, 1, 8); else if (k == "spraySize") b->sprSize = std::clamp(x, 0.f, 1.f);
+        else if (k == "sprayHue") b->sprHue = std::clamp(x, 0.f, 1.f); else if (k == "sprayValue") b->sprVal = std::clamp(x, 0.f, 1.f);
         else if (k == "angle") b->angle = x; else if (k == "jitter") b->jitter = x; else if (k == "scatter") b->scatter = x;
         else if (k == "followDirection") b->follow = n; else if (k == "keepColors") b->keep = n; else if (k == "singleStamp") b->single = n;
         else if (k == "ratio") b->ratio = std::clamp(x, .1f, 1.f); else if (k == "grain") b->grain = std::clamp(x, 0.f, 1.f); else if (k == "grainScale") b->grainScale = std::clamp(x, .1f, 8.f);
         else if (k == "pixel") b->pixel = n; else if (k == "pixelRound") b->pxRound = n;
     }
+    for (size_t i = 0; i < out.size(); ++i) if (!sprayKnown[i]) out[i].spray = out[i].jitter > 0 || out[i].scatter > 0;
     for (auto& q : out) if (q.set.empty()) q.set = "Основные";
     out.erase(std::remove_if(out.begin(), out.end(), [](const Brush& q) { return q.name.empty(); }), out.end());
     return out;
@@ -172,6 +182,11 @@ bool parseBrushLine(const std::string& v, Brush& b) {
     if (p.size() > 28) { b.pcurve = std::clamp((float)std::atof(p[27].c_str()), .2f, 5.f); b.speedSize = std::clamp((float)std::atof(p[28].c_str()), -1.f, 1.f); }
     if (p.size() > 26) { b.grain = std::clamp((float)std::atof(p[25].c_str()), 0.f, 1.f); b.grainScale = std::clamp((float)std::atof(p[26].c_str()), .1f, 8.f); }
     if (p.size() > 30) { b.pixel = p[29] == "1"; b.pxRound = p[30] == "1"; }
+    if (p.size() > 35) {
+        b.spray = p[31] == "1"; b.sprCount = std::clamp(std::atoi(p[32].c_str()), 1, 8);
+        b.sprSize = std::clamp((float)std::atof(p[33].c_str()), 0.f, 1.f); b.sprHue = std::clamp((float)std::atof(p[34].c_str()), 0.f, 1.f);
+        b.sprVal = std::clamp((float)std::atof(p[35].c_str()), 0.f, 1.f);
+    } else b.spray = b.jitter > 0 || b.scatter > 0;   // старый файл: разброс был, если были поворот или рассеивание
     if (b.set.empty()) b.set = "Основные";
     if (b.size < 1) b.size = 1;
     if (b.sp < .01f) b.sp = .01f;
@@ -401,6 +416,13 @@ void loadSettings() {
             for (auto& d : def) if (d.key == x.key && d.name != x.name) x.key.clear();
         }
     }
+    if (brushVer < 14) {   // разброс у штампов: «Звёзды» с разным размером и цветом, новая «Листва»
+        auto def = defaultBrushes();
+        for (auto& x : app.brushes) for (auto& d : def)
+            if (x.name == "Звёзды" && d.name == "Звёзды" && x.tip == d.tip) { x.spray = true; x.sprSize = d.sprSize; x.sprHue = d.sprHue; x.sprVal = d.sprVal; }
+        for (auto& d : def) if (d.name == "Листва" && std::none_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == d.name; }))
+            app.brushes.push_back(d);
+    }
     if (brushVer < 13) {   // пиксель-арт: «Пиксель» и «Пикс. ластик» в наборе «Линии»
         for (auto& d : defaultBrushes()) if (d.pixel && std::none_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == d.name; })) {
             Brush c = d;
@@ -473,7 +495,7 @@ void saveSettingsNow() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=13\n";
+    o += "brushVer=14\n";
     o += "selEdge=" + std::to_string(app.selEdge) + "\n";
     o += "nav=" + std::to_string(app.navX) + " " + std::to_string(app.navY) + " " + std::to_string(app.navW) + " " + std::to_string(app.navH) + "\nnavOpen=" + std::string(app.navOpen ? "1" : "0") + "\n";
     o += "tlFormat=" + std::to_string(app.tlFormat) + "\n";

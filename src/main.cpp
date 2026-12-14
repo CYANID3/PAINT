@@ -2989,7 +2989,7 @@ int main(int argc, char** argv) {
                 stroke(2, 1400, 50); app.cv.undo();   // этот мазок отменён
                 if (const char* tipf = getenv("MOLBERT_TIP")) {   // кисть и штамп из картинки
                     loadTipFromImage(tipf, 1);
-                    Brush& tb = app.brushes.back(); tb.follow = true; tb.scatter = .3f; tb.size = 70;
+                    Brush& tb = app.brushes.back(); tb.follow = true; tb.scatter = .3f; tb.spray = true; tb.size = 70;
                     float gold[3] = {.95f, .7f, .2f}; setColor(gold); stroke((int)app.brushes.size() - 1, 1450, 80);
                     loadTipFromImage(tipf, 2);
                     app.brushes.back().size = 300; stroke((int)app.brushes.size() - 1, 1000, 0);
@@ -3134,6 +3134,7 @@ int main(int argc, char** argv) {
                 }
                 if (ui == "adjust") { app.cv.selectLayer(1); runAction("adjust"); app.cv.adj.hue = .35f; app.cv.adj.sat = .4f; app.cv.markAll(); }
                 if (ui == "studio") { app.showStudio = true; }
+                if (ui == "sprayStudio") { selectBrush(brushIdx("Листва")); app.showStudio = true; app.testPop = "studioShape"; }
                 if (ui == "liq") {   // пластика на видеокарте: закрутить полосы
                     app.cv.selectLayer(1);
                     Brush pen; pen.size = 14; pen.hard = 1; pen.sp = .05f; pen.ps = false; pen.stab = 0;
@@ -3359,6 +3360,21 @@ int main(int argc, char** argv) {
                 if (ui == "floatPanels") { app.panelFloat["layers"] = {90, 110}; app.panelFloat["history"] = {420, 110}; app.layouts.push_back({"Работа", layoutString()}); app.testViewMenu = getenv("MOLBERT_MENU") != nullptr; }
                 if (ui == "viewMenu") { app.grid = true; app.persp = 2; perspReset(); app.cv.symRad = 8; app.testViewMenu = true; }
                 if (ui == "tbEdit") app.testPop = "tbedit";
+                if (ui == "spray") {   // разброс у штампов: «Листва» зелёным, «Звёзды» жёлтым, «Листья» без разброса для сравнения
+                    auto strokeWith = [&](const char* name, float y, const float* c, bool spray) {
+                        int bi = brushIdx(name);
+                        selectBrush(bi); setColor(c);
+                        Brush b = app.brushes[bi]; b.spray = spray;
+                        app.cv.beginStroke(b, {200, y, .8f}, app.color, tipTexture(b.tip));
+                        for (int i = 1; i <= 60; ++i) app.cv.moveStroke({200 + i * 30.f, y + std::sin(i * .2f) * 40, .8f});
+                        app.cv.endStroke();
+                    };
+                    float green[3] = {.25f, .55f, .2f}, yellow[3] = {.95f, .75f, .15f};
+                    strokeWith("Листва", 350, green, true);
+                    strokeWith("Звёзды", 800, yellow, true);
+                    strokeWith("Листья", 1250, green, false);
+                    SDL_Log("spray: Листва spray=%d count=%d", app.brushes[brushIdx("Листва")].spray, app.brushes[brushIdx("Листва")].sprCount);
+                }
                 if (ui == "mixer") { void mixerTest(); mixerTest(); app.panelCollapsed["mixer"] = false; app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true; }
                 if (ui == "popPal" || ui == "popNewBrush" || ui == "popBrush") app.testPop = ui == "popPal" ? "pal" : ui == "popNewBrush" ? "newbrush" : "brushctx";
                 if (ui == "nav" || ui == "navOwn") { navOpen(); navSetModeForTest(ui == "nav" ? 0 : 1, ui == "navOwn"); app.v.z *= 2.5f; }

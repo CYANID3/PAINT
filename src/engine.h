@@ -56,6 +56,11 @@ struct Brush {
     float angle = 0;     // поворот отпечатка, градусы
     float jitter = 0;    // случайный поворот, 0..1 (1 = ±180°)
     float scatter = 0;   // рассеивание, доли размера
+    bool spray = false;  // разброс: поворот, рассеивание, размер, оттенок — у каждого отпечатка свои (иначе отпечатки одинаковые)
+    int sprCount = 1;    // разброс: отпечатков за шаг
+    float sprSize = 0;   // разброс размера, 0..1
+    float sprHue = 0;    // разброс оттенка, 0..1 (1 = ±90°)
+    float sprVal = 0;    // разброс яркости, 0..1
     bool follow = false; // поворачивать по направлению линии
     bool keep = false;   // штамп: цвета картинки вместо цвета кисти
     bool single = false; // один отпечаток за нажатие
@@ -87,7 +92,7 @@ struct FRect {
 };
 
 struct Pt { float x, y, p; };
-struct Dab { float x, y, s, a, r; };
+struct Dab { float x, y, s, a, r, cr, cg, cb; };   // cr..cb — цвет отпечатка (у штампа «в своих цветах» — множитель яркости)
 
 // Коррекция цвета слоя.
 struct AdjP {
@@ -325,6 +330,7 @@ private:
     float acc = 0;
     FRect box;
     std::vector<Dab> pending;
+    float dcol[3] = {0, 0, 0};   // цвет отпечатков, которые сейчас уходят в emit
     // смешивающие кисти считаются на процессоре
     bool cpu = false;
     std::vector<uint8_t> corig;
