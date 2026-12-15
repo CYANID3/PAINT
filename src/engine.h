@@ -1,6 +1,7 @@
 #pragma once
 // Холст: слои и папки на GPU, движок кисти, выделение, композитинг, история, файлы.
 #include "gl.h"
+#include "brush_dyn.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -79,7 +80,13 @@ struct Brush {
     float grainScale = 1;
     bool pixel = false;  // пиксель-арт: чёткие квадратные пиксели без сглаживания, по сетке
     bool pxRound = false; // пиксельное перо: круг из пикселей вместо квадрата
+    Dynamics dyn;        // подробная динамика (dyn.custom); иначе она выводится из простых настроек выше — legacyDynamics()
+    std::string unsupported;   // что из исходного файла кисти движок пока не умеет (показывается в редакторе кисти)
 };
+
+// Простые настройки кисти (нажим → толщина и плотность, скорость, по направлению, разброс) как связи динамики.
+// Так старые и стандартные кисти рисуют ровно как раньше, а подробный редактор начинает с того же.
+Dynamics legacyDynamics(const Brush& b);
 
 struct TipTex { GLuint mask = 0, color = 0; int w = 0, h = 0; };   // mask — один канал (R8, читается как белый с альфой), с уровнями детализации
 
@@ -93,7 +100,7 @@ struct FRect {
 };
 
 struct Pt { float x, y, p; };
-struct Dab { float x, y, s, a, r, cr, cg, cb; };   // cr..cb — цвет отпечатка (у штампа «в своих цветах» — множитель яркости)
+struct Dab { float x, y, s, a, r, cr, cg, cb, h, q; };   // cr..cb — цвет (у штампа «в своих цветах» — множитель яркости); h — жёсткость, q — сплющенность
 
 // Коррекция цвета слоя.
 struct AdjP {
@@ -243,6 +250,8 @@ struct Canvas {
     void liqFlush();
     float dabSize(float pr) const;   // размер отпечатка с учётом нажима, кривой и скорости
     float speedN = 0;                // скорость пера, 0..1 (сглаженная)
+    float bgColor[3] = {1, 1, 1};    // фоновый цвет — для динамики «К фоновому цвету» (задаёт ввод)
+    struct PenState { float tiltX = 0, tiltY = 0, rot = 0; bool hasTilt = false, hasRot = false; } pen;   // наклон (°) и поворот (°) пера сейчас — задаёт ввод
     uint64_t lastMoveMs = 0;
     float speedOverride = -1;        // превью: постоянная «средняя» скорость   // накопленное за кадр — на текстуру слоя
     void liqEnd();
@@ -322,7 +331,7 @@ private:
     // состояние мазка
     Brush sb;
     bool serase = false;
-    float scol[3] = {0, 0, 0};
+    float scol[3] = {0, 0, 0}, scol2[3] = {1, 1, 1};
     TipTex stip;
     float dir = 0;
     uint32_t rng = 0x9E3779B9u;
@@ -376,7 +385,11 @@ private:
     void vecPaintSeg(const VPt& a, const VPt& b);
 
     void dab(float x, float y, float pr);
-    void emit(float x, float y, float s, float a, float r);
+    void emit(float x, float y, float s, float a, float r, float h = -1, float q = -1);
+    DynIn dynIn(float pr) const;
+    Dynamics sd;                     // динамика текущего мазка
+    int dabN = 0;                    // отпечатков с начала мазка
+    uint64_t strokeMs = 0;
     void cpuDab(float x, float y, float s, float a);
     void seg(Pt to);
     void flushDabs();

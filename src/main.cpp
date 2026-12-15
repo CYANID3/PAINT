@@ -1532,6 +1532,8 @@ static bool saveBrushes(const std::string& path) {
         put("tip=" + std::to_string(d ? n : 0) + "\n");
         if (d) { o.insert(o.end(), (uint8_t*)d, (uint8_t*)d + n); SDL_free(d); }
         put("\n");
+        std::string ext = brushExtLines(b);   // динамика и пр.: строки ext.* (старые версии их пропускают)
+        for (size_t a = 0, e; a < ext.size(); a = e + 1) { e = ext.find('\n', a); if (e == std::string::npos) e = ext.size(); put("ext." + ext.substr(a, e - a) + "\n"); }
     }
     return SDL_SaveFile(path.c_str(), o.data(), o.size());
 }
@@ -1641,6 +1643,12 @@ void loadBrushes(const std::string& path) {
         }
         p += sz;
         if (p < all.size() && all[p] == '\n') ++p;
+        while (all.compare(p, 4, "ext.") == 0) {   // расширенные настройки этой кисти
+            std::string x;
+            if (!line(x)) break;
+            size_t eq = x.find('=');
+            if (eq != std::string::npos) applyBrushExt(b, x.substr(4, eq - 4), x.substr(eq + 1));
+        }
         std::string base = b.name;
         for (int k = 2; std::any_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& x) { return x.name == b.name; }); ++k)
             b.name = base + " " + std::to_string(k);
@@ -2996,8 +3004,8 @@ int main(int argc, char** argv) {
                 if (SDL_GetModState() & SDL_KMOD_SHIFT) rotBy(e.wheel.y > 0 ? -5.f : 5.f);
                 else zoomAt(e.wheel.mouse_x, e.wheel.mouse_y, app.v.z * std::pow(1.15f, e.wheel.y));
                 break;
-            case SDL_EVENT_PEN_PROXIMITY_IN: app.penIn = true; break;
-            case SDL_EVENT_PEN_PROXIMITY_OUT: app.penIn = false; app.hover = false; break;
+            case SDL_EVENT_PEN_PROXIMITY_IN: app.penIn = true; app.cv.pen.hasTilt = app.penTiltSeen; app.cv.pen.hasRot = app.penRotSeen; break;
+            case SDL_EVENT_PEN_PROXIMITY_OUT: app.penIn = false; app.hover = false; app.cv.pen.hasTilt = app.cv.pen.hasRot = false; break;
             case SDL_EVENT_PEN_AXIS:
                 if (e.paxis.axis == SDL_PEN_AXIS_PRESSURE) {
                     app.penP = e.paxis.value;
@@ -3005,6 +3013,10 @@ int main(int argc, char** argv) {
                 }
                 else if (e.paxis.axis == SDL_PEN_AXIS_XTILT) { app.penTiltX = e.paxis.value; app.penTiltSeen = true; }
                 else if (e.paxis.axis == SDL_PEN_AXIS_YTILT) { app.penTiltY = e.paxis.value; app.penTiltSeen = true; }
+                else if (e.paxis.axis == SDL_PEN_AXIS_ROTATION) { app.penRot = e.paxis.value; app.penRotSeen = true; }
+                // кисти получают наклон и поворот только от пера, которое их действительно сообщает
+                app.cv.pen.tiltX = app.penTiltX; app.cv.pen.tiltY = app.penTiltY; app.cv.pen.rot = app.penRot;
+                app.cv.pen.hasTilt = app.penTiltSeen && app.penIn; app.cv.pen.hasRot = app.penRotSeen && app.penIn;
                 break;
             case SDL_EVENT_PEN_MOTION:
                 pointerMove(e.pmotion.x, e.pmotion.y, curveP(app.penP));
@@ -3064,6 +3076,7 @@ int main(int argc, char** argv) {
             if (zen) showToast("Только холст. Выход — " + (app.binds["zen"].empty() ? std::string("Esc") : app.binds["zen"]) + " или Esc");
         }
         if (vs != app.vsync) { vs = app.vsync; setVsync(vs); }
+        std::memcpy(app.cv.bgColor, app.color2, sizeof app.cv.bgColor);   // для динамики «К фоновому цвету»
         if (float ds = SDL_GetWindowDisplayScale(app.win); ds > 0 && std::fabs(ds - scale) > .001f) {
             scale = ds; uis = -1;   // окно перенесли на монитор с другим масштабом Windows — пересобрать стиль под него
         }
@@ -3146,6 +3159,51 @@ int main(int argc, char** argv) {
         if (selftest) {
             ++frame; busy = 3;
             if (frame == 2 && getenv("MOLBERT_UI") && std::strcmp(getenv("MOLBERT_UI"), "fontSwitch") == 0) { app.uiFont = 3; app.showSettings = true; }   // смена шрифта на ходу
+            if (frame == 3 && getenv("MOLBERT_DYNREF")) {   // эталон динамики: каждая строка — один источник → один параметр
+                const char* out = getenv("MOLBERT_DYNREF");
+                struct Row { int par, src; float lo, hi; bool flat; };
+                const Row rows[] = {
+                    {DP_SIZE, DS_PRESSURE, .1f, 1, false}, {DP_SIZE, DS_TILT, .1f, 1, false}, {DP_ANGLE, DS_AZIMUTH, 0, 0, true},
+                    {DP_ANGLE, DS_ROTATION, 0, 0, true}, {DP_FLOW, DS_SPEED, 1, .1f, false}, {DP_ANGLE, DS_DIRECTION, 0, 0, true},
+                    {DP_SIZE, DS_RANDOM, .2f, 1, false}, {DP_SIZE, DS_DISTANCE, 1, .1f, false}, {DP_HUE, DS_RANDOM, -.15f, .15f, false},
+                    {DP_BG, DS_PRESSURE, 0, 1, false}, {DP_SPACING, DS_PRESSURE, 4, .3f, false}, {DP_HARD, DS_PRESSURE, .05f, 1, false},
+                    {DP_SCATTER, DS_PRESSURE, 0, 1, false}, {DP_RATIO, DS_TILT, 1, .15f, false}, {DP_OPACITY, DS_PRESSURE, .05f, 1, false}};
+                int n = (int)(sizeof rows / sizeof rows[0]);
+                app.cv.newDoc(1400, n * 90 + 40, true);
+                float ink[3] = {.15f, .55f, .25f};
+                float bg[3] = {.15f, .3f, .9f};
+                std::memcpy(app.cv.bgColor, bg, sizeof bg);
+                for (int r = 0; r < n; ++r) {
+                    Brush bb; bb.size = 40; bb.hard = .8f; bb.sp = .12f; bb.flow = 1; bb.op = 1; bb.ps = false; bb.stab = 0;
+                    if (rows[r].flat) { bb.ratio = .25f; bb.sp = .05f; }
+                    if (rows[r].par == DP_SCATTER) bb.scatter = 1.5f;
+                    bb.dyn.custom = true;
+                    bb.dyn.l[rows[r].par][rows[r].src] = {true, rows[r].lo, rows[r].hi, 1, 60};
+                    float y0 = 60 + r * 90.f;
+                    app.cv.seedRandom(2463534242u);
+                    std::vector<Pt> pts;
+                    for (int j = 0; j <= 120; ++j) {
+                        float t = j / 120.f;
+                        float y = rows[r].src == DS_DIRECTION ? y0 + std::sin(t * 12.6f) * 30 : y0;
+                        pts.push_back({60 + t * 1280, y, t});
+                    }
+                    for (size_t j = 0; j < pts.size(); ++j) {
+                        float t = j / 120.f;
+                        app.cv.pen.hasTilt = true; app.cv.pen.tiltX = 60 * t; app.cv.pen.tiltY = 0;
+                        if (rows[r].src == DS_AZIMUTH) { app.cv.pen.tiltX = 45 * std::cos(t * 6.283f); app.cv.pen.tiltY = 45 * std::sin(t * 6.283f); }
+                        app.cv.pen.hasRot = true; app.cv.pen.rot = 360 * t - 180;
+                        app.cv.speedOverride = t;
+                        if (j == 0) app.cv.beginStroke(bb, pts[0], ink, TipTex{});
+                        else app.cv.moveStroke(pts[j]);
+                    }
+                    app.cv.endStroke();
+                }
+                app.cv.pen = {};
+                app.cv.update();
+                app.cv.saveImage(out, 0, 90, false);
+                SDL_Log("dynref: %d rows -> %s", n, out);
+                app.wantQuit = true;
+            } else
             if (frame == 3 && getenv("MOLBERT_BRUSHREF")) {   // эталонный лист кистей: каждая кисть — одни и те же мазки (тесты регрессий)
                 const char* out = getenv("MOLBERT_BRUSHREF");
                 const int cols = 4, cw = 600, ch = 220;
@@ -3360,6 +3418,11 @@ int main(int argc, char** argv) {
                 }
                 if (ui == "adjust") { app.cv.selectLayer(1); runAction("adjust"); app.cv.adj.hue = .35f; app.cv.adj.sat = .4f; app.cv.markAll(); }
                 if (ui == "studio") { app.showStudio = true; }
+                if (ui == "studioDyn") {   // подробная динамика: кисть с нажимом → размер, наклоном → сплющенность
+                    selectBrush(0); Brush& tb = app.brushes[0]; tb.dyn = legacyDynamics(tb); tb.dyn.custom = true;
+                    tb.dyn.l[DP_RATIO][DS_TILT] = {true, 1, .3f, 1, 1};
+                    app.showStudio = true; app.testPop = "studioDyn";
+                }
                 if (ui == "sprayStudio") { selectBrush(brushIdx("Листва")); app.showStudio = true; app.testPop = "studioShape"; }
                 if (ui == "liq") {   // пластика на видеокарте: закрутить полосы
                     app.cv.selectLayer(1);

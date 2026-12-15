@@ -361,6 +361,8 @@ static void penCheck() {   // живая проверка: что приходи
     line("Нажим", b, app.penIn);
     if (app.penTiltSeen) { std::snprintf(b, sizeof b, "%.0f°, %.0f°", app.penTiltX, app.penTiltY); line("Наклон", b, true); }
     else line("Наклон", "нет — у многих планшетов его нет", false);
+    if (app.penRotSeen) { std::snprintf(b, sizeof b, "%.0f°", app.penRot); line("Поворот пера", b, true); }
+    else line("Поворот пера", "нет — его сообщают лишь некоторые перья (Art Pen и т. п.)", false);
     line("Кнопки", app.penLastBtn.empty() ? "пока не нажимали" : app.penLastBtn + (SDL_GetTicks() / 1000.0 - app.penLastBtnT < 2 ? "" : " (раньше)"), !app.penLastBtn.empty());
     line("Ластик на пере", app.penEraserSeen ? "работает" : "не замечен", app.penEraserSeen);
     if (app.penLastBtn.empty()) hint("Кнопки не видны? В драйвере планшета (XENX, XP-Pen, Huion, Wacom) оставьте им «Windows Ink» / «Кнопка мыши», а не клавиши.");

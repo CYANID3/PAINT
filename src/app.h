@@ -118,6 +118,7 @@ struct App {
     float penP = 1.f;
     float penTiltX = 0, penTiltY = 0;   // наклон пера, градусы (если планшет сообщает)
     bool penTiltSeen = false, penEraserSeen = false;
+    float penRot = 0; bool penRotSeen = false;   // поворот пера вокруг оси, градусы (только у перьев, которые его сообщают)
     std::string penLastBtn;             // для проверки пера: последнее событие кнопки
     double penLastBtnT = 0;
     std::vector<float> penTrace;        // для проверки пера: нажим за последние секунды
@@ -355,6 +356,8 @@ std::vector<Brush> defaultBrushes();
 struct LibBrush { const char* setName; const char* desc; Brush b; std::string group; };
 std::vector<LibBrush> libraryBrushes();
 std::string brushLine(const Brush& b);
+std::string brushExtLines(const Brush& b);   // динамика и прочие расширенные настройки — строками ключ=значение
+bool applyBrushExt(Brush& b, const std::string& k, const std::string& v);
 bool parseBrushLine(const std::string& v, Brush& b);
 extern std::vector<std::string> g_explicitBinds;
 void fixBindConflicts();

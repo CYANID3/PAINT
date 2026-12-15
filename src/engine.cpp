@@ -92,17 +92,17 @@ in vec2 vUV; out vec4 o; uniform sampler2D uSrc; uniform vec2 uStep;
 void main(){ vec4 acc=vec4(0.0); for(int i=0;i<6;i++) for(int j=0;j<6;j++){ vec2 q=(vec2(i,j)+0.5)/6.0-0.5; acc+=texture(uSrc, vUV+q*uStep); } o=acc/36.0; })";
 
 static const char* DAB_VS = R"(#version 330 core
-layout(location=0) in vec2 aP; layout(location=1) in vec4 aD; layout(location=2) in float aR; layout(location=3) in vec3 aC;
-uniform vec2 uSize; uniform float uRatio; uniform int uPix; out vec2 vC; flat out float vA; flat out vec3 vD; flat out vec3 vCol;
-void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR); vD=aD.xyz; vCol=aC;
-  vec2 q=vec2(vC.x, vC.y*uRatio);   // сплющенный отпечаток — плоское перо
+layout(location=0) in vec2 aP; layout(location=1) in vec4 aD; layout(location=2) in float aR; layout(location=3) in vec3 aC; layout(location=4) in vec2 aHQ;
+uniform vec2 uSize; uniform int uPix; out vec2 vC; flat out float vA; flat out vec3 vD; flat out vec3 vCol; flat out float vH;
+void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR); vD=aD.xyz; vCol=aC; vH=aHQ.x;
+  vec2 q=vec2(vC.x, vC.y*aHQ.y);   // сплющенный отпечаток — плоское перо
   vec2 o=vec2(q.x*c-q.y*s, q.x*s+q.y*c);
   if(uPix==1) o=vC*(1.0+3.0/max(aD.z,1.0));   // пиксели: квадрат без поворота, с запасом под привязку к сетке
   vec2 p=aD.xy+o*aD.z*0.5; vA=aD.w; gl_Position=vec4(p/uSize*2.0-1.0,0.0,1.0); })";
 
 static const char* DAB_FS = R"(#version 330 core
-in vec2 vC; flat in float vA; flat in vec3 vD; flat in vec3 vCol; out vec4 o;
-uniform float uHard; uniform int uTip, uKeep, uPix, uPixRound; uniform sampler2D uTipTex, uTipCol; uniform vec2 uFlip;
+in vec2 vC; flat in float vA; flat in vec3 vD; flat in vec3 vCol; flat in float vH; out vec4 o;
+uniform int uTip, uKeep, uPix, uPixRound; uniform sampler2D uTipTex, uTipCol; uniform vec2 uFlip;
 void main(){
   float a;
   vec2 tc=(vC*uFlip)*0.5+0.5;   // отражение формы отпечатка
@@ -116,8 +116,8 @@ void main(){
   }
   if(uTip==1 && uKeep==1){ vec4 t=texture(uTipCol, tc); o=vec4(min(t.rgb*vCol, vec3(t.a)), t.a)*vA; return; }
   if(uTip==1){ a=texture(uTipTex, tc).a; }
-  else { float d=length(vC); float fw=max(fwidth(d)*1.2, 0.0001); float e=min(uHard, 1.0-fw); a=1.0-smoothstep(e,1.0,d);
-         a=pow(a, 1.0+max(0.0,0.5-uHard)*4.0); }   // сильное размытие края — мягкий спад, как у аэрографа
+  else { float d=length(vC); float fw=max(fwidth(d)*1.2, 0.0001); float e=min(vH, 1.0-fw); a=1.0-smoothstep(e,1.0,d);
+         a=pow(a, 1.0+max(0.0,0.5-vH)*4.0); }   // сильное размытие края — мягкий спад, как у аэрографа
   a*=vA; o=vec4(vCol*a,a);
 })";
 
@@ -288,6 +288,9 @@ bool Canvas::init() {
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 3, GL_FLOAT, 0, sizeof(Dab), (const void*)(5 * sizeof(float)));
     glVertexAttribDivisor(3, 1);
+    glEnableVertexAttribArray(4);   // жёсткость и сплющенность — свои у каждого отпечатка (динамика)
+    glVertexAttribPointer(4, 2, GL_FLOAT, 0, sizeof(Dab), (const void*)(8 * sizeof(float)));
+    glVertexAttribDivisor(4, 1);
     glBindVertexArray(0);
     const uint8_t white[4] = {255, 255, 255, 255};
     Tex wt = makeTex(1, 1, false, white);
@@ -460,7 +463,9 @@ float curveEval(const float* xs, const float* ys, int n, float x) {
 }
 
 // ---------------------------------------------------------------- кисть
-void Canvas::emit(float x, float y, float s, float a, float rot) {
+void Canvas::emit(float x, float y, float s, float a, float rot, float hd, float rq) {
+    if (hd < 0) hd = std::clamp(sb.hard, 0.f, .99f);
+    if (rq < 0) rq = std::clamp(sb.ratio, .1f, 1.f);
     float xs[24] = {x}, ys[24] = {y}, rs[24] = {rot};
     int n = 1;
     if (symRad >= 2) {   // лучи вокруг центра; калейдоскоп — с отражением внутри каждого луча
@@ -481,7 +486,7 @@ void Canvas::emit(float x, float y, float s, float a, float rot) {
         dirty.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
         if (selStroke) { selDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
         else if (cpu) { cpuDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
-        else pending.push_back({xs[i], ys[i], s, a, rs[i], dcol[0], dcol[1], dcol[2]});
+        else pending.push_back({xs[i], ys[i], s, a, rs[i], dcol[0], dcol[1], dcol[2], hd, rq});
     }
 }
 
@@ -507,47 +512,92 @@ static void hsv2rgb(float h, float s, float v, float o[3]) {
     }
 }
 
+Dynamics legacyDynamics(const Brush& b) {
+    Dynamics d;
+    float pc = std::clamp(b.pcurve, .2f, 5.f);
+    if (b.ps) d.l[DP_SIZE][DS_PRESSURE] = {true, b.minSize, 1, pc, 1};
+    if (b.speedSize != 0) d.l[DP_SIZE][DS_SPEED] = {true, 1, 1 - b.speedSize * .8f, 1, 1};
+    if (b.po) d.l[DP_FLOW][DS_PRESSURE] = {true, 0, 1, pc, 1};
+    if (b.follow) d.l[DP_ANGLE][DS_DIRECTION].on = true;
+    if (b.spray) {   // разброс: у каждого отпечатка свой поворот, размер, яркость и оттенок
+        if (b.jitter > 0) d.l[DP_ANGLE][DS_RANDOM] = {true, -b.jitter * 180, b.jitter * 180, 1, 1};
+        if (b.sprSize > 0) d.l[DP_SIZE][DS_RANDOM] = {true, 1 - b.sprSize * .85f, 1 + b.sprSize * .85f, 1, 1};
+        if (b.sprVal > 0) d.l[DP_VAL][DS_RANDOM] = {true, 1 - b.sprVal * .5f, 1 + b.sprVal * .5f, 1, 1};
+        if (b.sprHue > 0) d.l[DP_HUE][DS_RANDOM] = {true, -b.sprHue * .25f, b.sprHue * .25f, 1, 1};
+    }
+    return d;
+}
+
+DynIn Canvas::dynIn(float pr) const {
+    DynIn in;
+    in.pressure = std::clamp(pr, 0.f, 1.f);
+    in.speed = speedN;
+    in.direction = dir;
+    in.distance = (float)dabN;
+    in.time = (SDL_GetTicks() - strokeMs) / 1000.f;
+    if (pen.hasTilt) {
+        in.hasTilt = true;
+        in.tilt = std::min(1.f, std::hypot(pen.tiltX, pen.tiltY) / 60.f);
+        in.azimuth = std::atan2(pen.tiltY, pen.tiltX);
+    }
+    if (pen.hasRot) { in.hasRot = true; in.rotation = pen.rot * 3.14159265f / 180.f; }
+    return in;
+}
+
+// Размер без случайной части — для шага между отпечатками и рамок.
 float Canvas::dabSize(float pr) const {
-    float p = std::pow(std::clamp(pr, 0.f, 1.f), std::clamp(sb.pcurve, .2f, 5.f));
-    float s = sb.size * (sb.ps ? std::max(.04f, sb.minSize + (1 - sb.minSize) * p) : 1.f);
-    if (sb.speedSize != 0) s *= std::max(.08f, 1 - sb.speedSize * speedN * .8f);
-    return std::max(.5f, s);
+    DynIn in = dynIn(pr);
+    float f = dynEval(sd, DP_SIZE, in, [] { return .5f; }, true);
+    return std::max(.5f, sb.size * std::max(.04f, f));
 }
 
 void Canvas::dab(float x, float y, float pr) {
     if (sb.pixel && !selStroke) { pxPush((int)std::floor(x), (int)std::floor(y), pr); return; }
-    float s = dabSize(pr);
-    float pp = std::pow(std::clamp(pr, 0.f, 1.f), std::clamp(sb.pcurve, .2f, 5.f));
-    float a = std::clamp(sb.flow * (sb.po ? pp : 1.f), 0.f, 1.f);
-    if (a <= 0) return;
-    if (s < 1.5f) { a *= s / 1.5f; s = 1.5f; }
+    DynIn in = dynIn(pr);
+    ++dabN;
+    auto R = [this] { return rnd(); };
+    float sBase = dabSize(pr);   // размер без случайной части: от него считается разброс
     const float D2R = 3.14159265f / 180.f;
-    bool keepCol = sb.keep && stip.mask && !serase;   // белая форма без своей картинки цвета — белый штамп (как раньше)
-    if (!sb.spray) {   // все отпечатки одинаковые
-        for (int c = 0; c < 3; ++c) dcol[c] = keepCol ? 1.f : scol[c];
-        emit(x, y, s, a, sb.angle * D2R + (sb.follow ? dir : 0.f));
-        return;
-    }
-    // разброс: у каждого отпечатка свой поворот, место, размер, оттенок и яркость
-    int n = std::clamp(sb.sprCount, 1, 8);
+    bool keepCol = sb.keep && stip.mask && !serase;
+    bool colorDyn = sd.any(DP_HUE) || sd.any(DP_SAT) || sd.any(DP_VAL) || sd.any(DP_BG);
+    bool scatterOn = sb.scatter > 0 && (sd.custom || sb.spray);
+    int n = sb.spray ? std::clamp(sb.sprCount, 1, 8) : 1;
+    auto noR = [] { return .5f; };
+    float aBase = std::clamp(sb.flow * dynEval(sd, DP_FLOW, in, noR, true) * dynEval(sd, DP_OPACITY, in, noR, true), 0.f, 1.f);
+    if (aBase <= 0) return;   // нажима нет — отпечатка нет (и «случайные» числа не тратятся)
+    bool aRandom = sd.l[DP_FLOW][DS_RANDOM].on || sd.l[DP_OPACITY][DS_RANDOM].on;
     for (int k = 0; k < n; ++k) {
-        float rot = sb.angle * D2R + (sb.follow ? dir : 0.f) + (sb.jitter > 0 ? (rnd() * 2 - 1) * sb.jitter * 3.14159265f : 0.f);
-        float ks = sb.sprSize > 0 ? std::max(.15f, 1 + (rnd() * 2 - 1) * sb.sprSize * .85f) : 1.f;
+        // порядок «случайных» чисел: угол, размер, разброс, яркость, оттенок, насыщенность, фон, поток, жёсткость, сплющенность
+        float rot = sb.angle * D2R + dynEval(sd, DP_ANGLE, in, R);
+        float s = std::max(.5f, sb.size * std::max(.04f, dynEval(sd, DP_SIZE, in, R)));
         float px = x, py = y;
-        if (sb.scatter > 0) {
-            float ang = rnd() * 6.2831853f, rad = std::sqrt(rnd()) * sb.scatter * s;
+        if (scatterOn) {
+            float sf = dynEval(sd, DP_SCATTER, in, R, true);
+            float ang = rnd() * 6.2831853f, rad = std::sqrt(rnd()) * sb.scatter * sf * sBase;
             px += std::cos(ang) * rad; py += std::sin(ang) * rad;
         }
-        float dv = sb.sprVal > 0 ? (rnd() * 2 - 1) * sb.sprVal * .5f : 0.f;
-        if (keepCol) { for (int c = 0; c < 3; ++c) dcol[c] = std::max(0.f, 1 + dv); }
+        if (!colorDyn) { for (int c = 0; c < 3; ++c) dcol[c] = keepCol ? 1.f : scol[c]; }
         else {
-            float hh, ss, vv;
-            rgb2hsv(scol, hh, ss, vv);
-            if (sb.sprHue > 0) hh = std::fmod(hh + (rnd() * 2 - 1) * sb.sprHue * .25f + 1.f, 1.f);
-            vv = std::clamp(vv * (1 + dv), 0.f, 1.f);
-            hsv2rgb(hh, ss, vv, dcol);
+            float vf = dynEval(sd, DP_VAL, in, R);
+            if (keepCol) { for (int c = 0; c < 3; ++c) dcol[c] = std::max(0.f, vf); }   // штамп в своих цветах: только яркость
+            else {
+                float hd = dynEval(sd, DP_HUE, in, R), sf2 = dynEval(sd, DP_SAT, in, R), bg = dynEval(sd, DP_BG, in, R);
+                float base[3];
+                for (int c = 0; c < 3; ++c) base[c] = scol[c] + (scol2[c] - scol[c]) * std::clamp(bg, 0.f, 1.f);
+                float hh, ss, vv;
+                rgb2hsv(base, hh, ss, vv);
+                hh = std::fmod(hh + hd + 2.f, 1.f);
+                ss = std::clamp(ss * sf2, 0.f, 1.f);
+                vv = std::clamp(vv * vf, 0.f, 1.f);
+                hsv2rgb(hh, ss, vv, dcol);
+            }
         }
-        emit(px, py, std::max(.5f, s * ks), a, rot);
+        float a = aRandom ? std::clamp(sb.flow * dynEval(sd, DP_FLOW, in, R) * dynEval(sd, DP_OPACITY, in, R), 0.f, 1.f) : aBase;
+        if (a <= 0) continue;
+        float hd = sd.any(DP_HARD) ? std::clamp(sb.hard * dynEval(sd, DP_HARD, in, R), 0.f, .99f) : -1.f;
+        float rq = sd.any(DP_RATIO) ? std::clamp(sb.ratio * dynEval(sd, DP_RATIO, in, R), .02f, 1.f) : -1.f;
+        if (s < 1.5f) { a *= s / 1.5f; s = 1.5f; }
+        emit(px, py, s, a, rot, hd, rq);
     }
 }
 
@@ -823,7 +873,8 @@ void Canvas::seg(Pt to) {
     float pos = 0;
     for (int guard = 0; guard < 100000; ++guard) {
         float pr = a.p + (to.p - a.p) * (pos / d);
-        float step = std::max(.3f, dabSize(pr) * sb.sp * (sb.kind == K_NORMAL ? std::clamp(sb.ratio, .1f, 1.f) : 1.f));
+        float spf = sd.any(DP_SPACING) ? dynEval(sd, DP_SPACING, dynIn(pr), [this] { return rnd(); }) : 1.f;
+        float step = std::max(.3f, dabSize(pr) * sb.sp * spf * (sb.kind == K_NORMAL ? std::clamp(sb.ratio, .1f, 1.f) : 1.f));
         float need = step - acc;
         if (pos + need > d) { acc += d - pos; break; }
         pos += need; acc = 0;
@@ -886,6 +937,7 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     speedN = 0; lastMoveMs = SDL_GetTicks();
     if (b.kind == K_SELPEN || b.kind == K_SELERASE) {   // кисть выделения: слой не трогаем
         sb = b; stip = TipTex{}; serase = false;
+        sd = b.dyn.custom ? b.dyn : legacyDynamics(b); dabN = 0; strokeMs = SDL_GetTicks();
         selStroke = true;
         if (sel.empty()) sel.assign(size_t(w) * h, 0);
         if (!selTex.tex) { std::vector<uint8_t> rgba(size_t(w) * h * 4, 0); selTex = makeTex(w, h, false, rgba.data()); }
@@ -900,6 +952,9 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     sb = b; serase = b.erase; stip = tipTex;
     if (sb.kind != K_NORMAL) { serase = false; stip = TipTex{}; sb.single = false; }
     std::memcpy(scol, col, sizeof scol);
+    std::memcpy(scol2, bgColor, sizeof scol2);
+    sd = b.dyn.custom ? b.dyn : legacyDynamics(b);
+    dabN = 0; strokeMs = SDL_GetTicks();
     last = sm = raw = p; acc = 0; box = FRect{}; dir = 0;
     pxq.clear();
     target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
@@ -1002,8 +1057,6 @@ void Canvas::flushDabs() {
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(progDab);
     glUniform2f(glGetUniformLocation(progDab, "uSize"), (float)w, (float)h);
-    glUniform1f(glGetUniformLocation(progDab, "uHard"), std::clamp(sb.hard, 0.f, .99f));
-    glUniform1f(glGetUniformLocation(progDab, "uRatio"), std::clamp(sb.ratio, .1f, 1.f));
     glUniform1i(glGetUniformLocation(progDab, "uPix"), sb.pixel ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uPixRound"), sb.pxRound ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uTip"), stip.mask ? 1 : 0);

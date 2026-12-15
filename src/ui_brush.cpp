@@ -542,7 +542,11 @@ static void pressureCurve(Brush& b) {
     float tw = ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize() * .8f, 1e9f, 0, "сильно").x;
     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * .8f, ImVec2(a.x + w - 8 * S - tw, a.y + h - 6 * S - ImGui::GetFontSize()), P.mut, "сильно");
 }
+static void dynCustomNote() {
+    hint("Нажим, скорость, поворот и случайность этой кисти настроены подробно — в разделе «Динамика».");
+}
 static void bsPressure(Brush& b) {
+    if (b.dyn.custom) { dynCustomNote(); return; }
     toggle("Нажим — толщина", &b.ps, "Толщина линии зависит от силы нажима пера");
     if (b.ps) slider("Толщина при слабом нажиме", &b.minSize, 0, 1, "%.0f%%", b.minSize * 100,
                      "Насколько тонкой становится линия, если едва касаться.\n0% — сходит на нет (как G-перо), 100% — нажим не влияет.");
@@ -557,6 +561,7 @@ static void bsPressure(Brush& b) {
 static void bsSpeed(Brush& b) {
     float st = (float)b.stab;
     if (slider("Сглаживание линии", &st, 0, 15, b.stab ? "%.0f" : "выкл", st, "Стабилизатор: линия догоняет перо с задержкой и выходит ровнее.")) b.stab = (int)std::lround(st);
+    if (b.dyn.custom) { dynCustomNote(); return; }
     slider("Толщина от скорости", &b.speedSize, -1, 1, b.speedSize > .01f ? "тоньше на %.0f%%" : b.speedSize < -.01f ? "толще на %.0f%%" : "нет", std::fabs(b.speedSize) * 80,
            "Вправо — быстрый штрих тоньше, как у туши и пера.\nВлево — быстрый штрих толще, как у мягкой кисти.");
 }
@@ -588,25 +593,89 @@ static void bsShape(Brush& b) {
     slider("Сплющенность", &b.ratio, .1f, 1, b.ratio > .99f ? "круг" : "%.0f%%", b.ratio * 100,
            "Плоский наконечник, как у маркера или пера для каллиграфии.\nЛиния толще поперёк наклона и тоньше вдоль.");
     slider("Поворот", &b.angle, -180, 180, "%.0f°", b.angle, "Постоянный наклон отпечатка");
-    toggle("Поворачивать по линии", &b.follow, "Отпечаток разворачивается по направлению движения пера");
+    if (!b.dyn.custom) toggle("Поворачивать по линии", &b.follow, "Отпечаток разворачивается по направлению движения пера");
     toggle("Разброс", &b.spray, "Каждый отпечаток — со своим поворотом, местом, размером и цветом.\nДля листвы, звёзд, брызг, травы.");
     if (b.spray) {   // настройки разброса — только когда он включён; сдвинуты и отмечены чертой слева, чтобы было видно, к чему они
         float ind = 12 * S;
         ImVec2 g0 = ImGui::GetCursorScreenPos();
         ImGui::Indent(ind);
-        slider("Случайный поворот", &b.jitter, 0, 1, "%.0f%%", b.jitter * 100, "Насколько случайно поворачивается каждый отпечаток.\n100% — в любую сторону");
+        if (!b.dyn.custom) slider("Случайный поворот", &b.jitter, 0, 1, "%.0f%%", b.jitter * 100, "Насколько случайно поворачивается каждый отпечаток.\n100% — в любую сторону");
         slider("Рассеивание", &b.scatter, 0, 2, "%.0f%%", b.scatter * 100, "Насколько отпечатки разлетаются от линии в стороны");
-        slider("Разброс размера", &b.sprSize, 0, 1, "%.0f%%", b.sprSize * 100, "Отпечатки разной величины: от мелких до крупных");
+        if (!b.dyn.custom) slider("Разброс размера", &b.sprSize, 0, 1, "%.0f%%", b.sprSize * 100, "Отпечатки разной величины: от мелких до крупных");
         float cnt = (float)b.sprCount;
         if (slider("Отпечатков за шаг", &cnt, 1, 8, "%.0f", cnt, "Сколько отпечатков ставится сразу — гуще листва и брызги")) b.sprCount = (int)std::lround(cnt);
-        if (b.keep) hint("Штамп в цветах картинки: меняется только яркость.");
-        else slider("Разброс оттенка", &b.sprHue, 0, 1, "%.0f%%", b.sprHue * 100, "Оттенок гуляет вокруг основного цвета:\nлистья разной зелени, звёзды разных цветов");
-        slider("Разброс яркости", &b.sprVal, 0, 1, "%.0f%%", b.sprVal * 100, "Одни отпечатки светлее, другие темнее");
+        if (b.dyn.custom) hint("Случайный поворот, размер и цвет отпечатков — в разделе «Динамика».");
+        else {
+            if (b.keep) hint("Штамп в цветах картинки: меняется только яркость.");
+            else slider("Разброс оттенка", &b.sprHue, 0, 1, "%.0f%%", b.sprHue * 100, "Оттенок гуляет вокруг основного цвета:\nлистья разной зелени, звёзды разных цветов");
+            slider("Разброс яркости", &b.sprVal, 0, 1, "%.0f%%", b.sprVal * 100, "Одни отпечатки светлее, другие темнее");
+        }
         ImGui::Unindent(ind);
         float gy1 = ImGui::GetCursorScreenPos().y - 4 * S;
         ImGui::GetWindowDrawList()->AddLine(ImVec2(g0.x + 2 * S, g0.y + 2 * S), ImVec2(g0.x + 2 * S, gy1), withA(P.ac, .45f), 2 * S);
     }
     slider("Шаг отпечатков", &b.sp, .02f, 2, "%.0f%%", b.sp * 100, "Расстояние между отпечатками: мало — сплошная линия, много — отдельные штампы");
+}
+// Подробная динамика: для выбранного параметра — какие источники его меняют и как.
+static void bsDynamics(Brush& b) {
+    if (!b.dyn.custom) {
+        hint("Сейчас динамика задаётся простыми настройками: «Нажим», «Скорость и линия», «Разброс» в разделе «Форма».");
+        hint("Подробно — любой источник (нажим, наклон и поворот пера, скорость, направление, случайность, расстояние, время) "
+             "для любого параметра (размер, плотность, угол, интервал, разброс, жёсткость, сплющенность, цвет).");
+        if (pushButton("Настроить подробно", ImGui::GetContentRegionAvail().x)) { b.dyn = legacyDynamics(b); b.dyn.custom = true; }
+        tip("Начнём с того, как кисть ведёт себя сейчас — рисовать она будет так же");
+        return;
+    }
+    if (!b.unsupported.empty()) hint(("Из файла кисти не перенесено (движок пока не умеет): " + b.unsupported).c_str());
+    static int par = DP_SIZE;
+    {   // параметр: отмечены те, у которых есть связи
+        std::string cur = std::string(dynParName(par)) + (b.dyn.any((DynPar)par) ? "  •" : "");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (comboBegin("##dynpar", cur.c_str())) {
+            for (int p = 0; p < DP_COUNT; ++p) {
+                std::string lb = std::string(dynParName(p)) + (b.dyn.any((DynPar)p) ? "  •" : "");
+                if (ImGui::Selectable(lb.c_str(), par == p)) par = p;
+            }
+            ImGui::EndCombo();
+        }
+    }
+    hint(par == DP_ANGLE ? "Направление, азимут и поворот пера разворачивают отпечаток вслед за собой; остальные добавляют угол в градусах."
+         : par == DP_HUE ? "Сдвиг оттенка — доля цветового круга: 0,5 — противоположный цвет."
+         : par == DP_BG ? "0 — основной цвет, 1 — фоновый (второй) цвет."
+         : "Множитель: 1 — как задано в кисти, 0,5 — вдвое меньше. Несколько источников перемножаются.");
+    for (int s = 0; s < DS_COUNT; ++s) {
+        DynLink& L = b.dyn.l[par][s];
+        ImGui::PushID(s);
+        bool was = L.on;
+        toggle(dynSrcName(s), &L.on, nullptr);
+        if (L.on && (s == DS_TILT || s == DS_AZIMUTH) && !app.penTiltSeen) hint("Перо пока не сообщало наклон — пока его нет, связь не действует.");
+        if (L.on && s == DS_ROTATION && !app.penRotSeen) hint("Перо пока не сообщало поворот — пока его нет, связь не действует.");
+        if (L.on && !was) {   // разумное начало для новой связи
+            bool mul = !dynIsAdditive(par);
+            L.lo = mul ? (s == DS_RANDOM ? .5f : 0.f) : (par == DP_ANGLE ? -30.f : 0.f);
+            L.hi = mul ? 1.f : (par == DP_ANGLE ? 30.f : par == DP_HUE ? .1f : 1.f);
+            L.curve = 1; L.range = s == DS_TIME ? 2.f : 50.f;
+        }
+        if (L.on && !(par == DP_ANGLE && dynIsAngleSrc(s))) {
+            float ind = 12 * S;
+            ImGui::Indent(ind);
+            float lo = par == DP_ANGLE ? -180.f : par == DP_HUE ? -.5f : 0.f, hi = par == DP_ANGLE ? 180.f : par == DP_HUE ? .5f : par == DP_BG ? 1.f : 2.f;
+            const char* fmt = par == DP_ANGLE ? "%.0f°" : "%.2f";
+            const char* inName = s == DS_RANDOM ? "случайное 0" : s == DS_DISTANCE || s == DS_TIME ? "в начале" : "при 0";
+            const char* inName1 = s == DS_RANDOM ? "случайное 1" : s == DS_DISTANCE || s == DS_TIME ? "в конце шкалы" : "при максимуме";
+            slider((std::string("Значение ") + inName).c_str(), &L.lo, lo, hi, fmt, L.lo, "Значение параметра, когда источник на нуле");
+            slider((std::string("Значение ") + inName1).c_str(), &L.hi, lo, hi, fmt, L.hi, "Значение параметра, когда источник на максимуме");
+            if (s != DS_RANDOM) slider("Кривая", &L.curve, .25f, 4, L.curve > .97f && L.curve < 1.03f ? "прямая" : "%.2f", L.curve,
+                                       "Меньше 1 — меняется уже в начале, больше 1 — к концу", true);
+            if (s == DS_DISTANCE) slider("Длина шкалы", &L.range, 1, 1000, "%.0f отпеч.", L.range, "Через сколько отпечатков от начала мазка источник доходит до максимума", true);
+            if (s == DS_TIME) slider("Длина шкалы", &L.range, .1f, 20, "%.1f с", L.range, "Через сколько секунд от начала мазка источник доходит до максимума", true);
+            ImGui::Unindent(ind);
+        }
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    if (pushButton("Вернуть простые настройки", ImGui::GetContentRegionAvail().x)) b.dyn.custom = false;
+    tip("Динамика снова задаётся простыми настройками кисти; подробные связи забываются");
 }
 static void bsGrain(Brush& b) {
     slider("Зерно бумаги", &b.grain, 0, 1, b.grain > .005f ? "%.0f%%" : "нет", b.grain * 100,
@@ -673,6 +742,7 @@ void brushStudio() {
     static int backupIdx = -1, section = 0;
     if (!app.showStudio) { backupIdx = -1; return; }
     if (app.testPop == "studioShape") { section = 1; app.testPop.clear(); }
+    if (app.testPop == "studioDyn") { section = 4; app.testPop.clear(); }
     Brush& b = app.brushes[app.cur];
     if (backupIdx != app.cur) { backup = b; backupIdx = app.cur; }
     {   // не шире и не выше окна; место — над холстом, панели не перекрывает, если помещается
@@ -699,9 +769,9 @@ void brushStudio() {
         ImGui::SetCursorPosX(16 * S);
         ImGui::TextDisabled("%s", b.name.c_str());
         ImGui::Dummy(ImVec2(0, 6 * S));
-        static const char* secs[] = {"Основное", "Форма", "Нажим", "Скорость и линия", "Зерно бумаги", "Тип кисти"};
-        static const Icon sic[] = {I_BRUSH, I_ELLIPSE, I_PEN, I_GAUGE, I_NOISE, I_SETTINGS};
-        for (int i = 0; i < 6; ++i) {
+        static const char* secs[] = {"Основное", "Форма", "Нажим", "Скорость и линия", "Динамика", "Зерно бумаги", "Тип кисти"};
+        static const Icon sic[] = {I_BRUSH, I_ELLIPSE, I_PEN, I_GAUGE, I_ADJUST, I_NOISE, I_SETTINGS};
+        for (int i = 0; i < 7; ++i) {
             ImGui::SetCursorPosX(8 * S);
             ImVec2 a = ImGui::GetCursorScreenPos();
             ImGui::PushID(i);
@@ -736,7 +806,8 @@ void brushStudio() {
         case 1: bsShape(b); break;
         case 2: bsPressure(b); break;
         case 3: bsSpeed(b); break;
-        case 4: bsGrain(b); break;
+        case 4: bsDynamics(b); break;
+        case 5: bsGrain(b); break;
         default: bsType(b); break;
         }
         grpEnd();

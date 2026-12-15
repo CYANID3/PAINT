@@ -82,6 +82,46 @@ static std::vector<std::string> split(const std::string& s, char c);
 // ---------------------------------------------------------------- Brushes/brushes.ini: каждая кисть — блок [brush] с понятными ключами
 static std::string brushesIniPath() { return app.brushDir.empty() ? std::string() : app.brushDir + "brushes.ini"; }
 
+// Расширенные настройки кисти (динамика, отражения, неподдерживаемое из файла) — строки «ключ=значение».
+// Пишутся и в brushes.ini, и в .molbrush (после формы, строками ext.*: старые версии их просто пропускают).
+std::string brushExtLines(const Brush& b) {
+    std::string o;
+    char buf[160];
+    if (b.flipX) o += "flipX=1\n";
+    if (b.flipY) o += "flipY=1\n";
+    if (!b.unsupported.empty()) o += "unsupported=" + b.unsupported + "\n";
+    if (b.dyn.custom) {
+        o += "dynamics=custom\n";
+        for (int p = 0; p < DP_COUNT; ++p) for (int s = 0; s < DS_COUNT; ++s) {
+            const DynLink& L = b.dyn.l[p][s];
+            if (!L.on) continue;
+            std::snprintf(buf, sizeof buf, "dyn.%s.%s=%g %g %g %g\n", dynParKey(p), dynSrcKey(s), L.lo, L.hi, L.curve, L.range);
+            o += buf;
+        }
+    }
+    return o;
+}
+bool applyBrushExt(Brush& b, const std::string& k, const std::string& v) {
+    if (k == "flipX") b.flipX = std::atoi(v.c_str());
+    else if (k == "flipY") b.flipY = std::atoi(v.c_str());
+    else if (k == "unsupported") b.unsupported = v;
+    else if (k == "dynamics") b.dyn.custom = v == "custom";
+    else if (k.rfind("dyn.", 0) == 0) {
+        size_t d = k.find('.', 4);
+        if (d == std::string::npos) return true;
+        std::string pk = k.substr(4, d - 4), sk = k.substr(d + 1);
+        int p = -1, s = -1;
+        for (int i = 0; i < DP_COUNT; ++i) if (pk == dynParKey(i)) p = i;
+        for (int i = 0; i < DS_COUNT; ++i) if (sk == dynSrcKey(i)) s = i;
+        if (p < 0 || s < 0) return true;   // неизвестная связь из более новой версии — пропускаем
+        DynLink L; L.on = true;
+        std::sscanf(v.c_str(), "%f %f %f %f", &L.lo, &L.hi, &L.curve, &L.range);
+        L.curve = std::clamp(L.curve, .1f, 10.f);
+        b.dyn.l[p][s] = L;
+    } else return false;
+    return true;
+}
+
 static std::string brushIni(const Brush& b) {
     std::string o = "[brush]\n";
     char buf[96];
@@ -93,10 +133,9 @@ static std::string brushIni(const Brush& b) {
     i("pressureSize", b.ps); i("pressureOpacity", b.po); f("minSize", b.minSize); f("pressureCurve", b.pcurve); f("speedSize", b.speedSize);
     i("eraser", b.erase); i("kind", b.kind); f("mix", b.mix); f("persist", b.persist); i("pigment", b.pigment);
     f("angle", b.angle); f("jitter", b.jitter); f("scatter", b.scatter);
-    if (b.flipX) i("flipX", 1);
-    if (b.flipY) i("flipY", 1);
     i("spray", b.spray); i("sprayCount", b.sprCount); f("spraySize", b.sprSize); f("sprayHue", b.sprHue); f("sprayValue", b.sprVal); i("followDirection", b.follow); i("keepColors", b.keep); i("singleStamp", b.single);
     f("ratio", b.ratio); f("grain", b.grain); f("grainScale", b.grainScale); i("pixel", b.pixel); i("pixelRound", b.pxRound);
+    o += brushExtLines(b);
     return o;
 }
 
@@ -129,7 +168,7 @@ static std::vector<Brush> parseBrushesIni(const std::string& text) {
         else if (k == "followDirection") b->follow = n; else if (k == "keepColors") b->keep = n; else if (k == "singleStamp") b->single = n;
         else if (k == "ratio") b->ratio = std::clamp(x, .1f, 1.f); else if (k == "grain") b->grain = std::clamp(x, 0.f, 1.f); else if (k == "grainScale") b->grainScale = std::clamp(x, .1f, 8.f);
         else if (k == "pixel") b->pixel = n; else if (k == "pixelRound") b->pxRound = n;
-        else if (k == "flipX") b->flipX = n; else if (k == "flipY") b->flipY = n;
+        else applyBrushExt(*b, k, v);
     }
     for (size_t i = 0; i < out.size(); ++i) if (!sprayKnown[i]) out[i].spray = out[i].jitter > 0 || out[i].scatter > 0;
     for (auto& q : out) if (q.set.empty()) q.set = "Основные";
