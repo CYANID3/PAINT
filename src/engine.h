@@ -86,6 +86,13 @@ struct Brush {
     float texScale = 1, texDepth = 1, texBright = 0, texContrast = 1;
     bool texInvert = false;
     int texMode = 0;     // 0 — умножение, 1 — вычитание
+    // Двойная кисть: вторая форма ставит свои отпечатки по тому же пути (свой размер, интервал, разброс),
+    // и её мазок маскирует основной при сведении — режимом наложения (как Dual Brush в Photoshop, маскирующая кисть в Krita).
+    std::string dualTip;   // форма в Shapes; пусто — круг
+    bool dual = false;
+    float dualSize = .5f;  // доля размера основной кисти
+    float dualSp = .25f, dualScatter = 0;
+    int dualCount = 1, dualMode = 0;   // режимы — как у текстуры (blendA): 0 умножение, 1 вычитание, 2 затемнение основы…
     // Влажные края: внутри мазка краска тоньше, по краю копится пигмент (как в акварели).
     bool wet = false;
     float wetAmount = .5f;
@@ -398,8 +405,13 @@ private:
 public:
     // Узор текстуры кисти: имя файла → текстура (задаёт программа: где лежат узоры и как их грузить)
     std::function<GLuint(const std::string&, int&, int&)> patternLoader;
+    std::function<TipTex(const std::string&)> tipLoader;   // форма второй кисти
 private:
     GLuint spat = 0; int spatW = 1, spatH = 1;
+    Tex dualTex; TipTex sdual; std::vector<Dab> pendingDual; float acc2 = 0;
+    void dualDabs(float x, float y, float pr);
+    bool dualActive() const { return sb.dual && sb.kind == K_NORMAL && dualTex.tex && !selStroke && !cpu; }
+    void drawDabs(std::vector<Dab>& v, const TipTex& tip, bool main);
     DynIn dynIn(float pr) const;
     Dynamics sd;                     // динамика текущего мазка
     int dabN = 0;                    // отпечатков с начала мазка

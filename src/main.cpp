@@ -1646,6 +1646,40 @@ void importAbr(const std::string& path) {
         b.minSize = 0;
         b.scatter = a.scatter;
         b.wet = a.wet;
+        auto grayPng = [&](const std::vector<uint8_t>& g, int W2, int H2, const std::string& path, bool square) {   // серое: 255 — краска
+            int N = square ? std::max(W2, H2) : 0, PW = square ? N : W2, PH = square ? N : H2;
+            std::vector<uint8_t> img(size_t(PW) * PH * 4, 255);
+            for (size_t k = 0; k < img.size(); k += 4) img[k + 3] = square ? 0 : 255;
+            int ox = (PW - W2) / 2, oy = (PH - H2) / 2;
+            for (int y = 0; y < H2; ++y) for (int x = 0; x < W2; ++x) {
+                uint8_t v = g[size_t(y) * W2 + x];
+                uint8_t* o = &img[(size_t(y + oy) * PW + x + ox) * 4];
+                if (square) o[3] = v; else o[0] = o[1] = o[2] = v;   // узор — яркость, форма — прозрачность
+            }
+            return stbi_write_png(path.c_str(), PW, PH, 4, img.data(), PW * 4) != 0;
+        };
+        if (a.dual) {   // двойная кисть: своя форма (или круг), размер — относительно основной
+            b.dual = true;
+            if (!a.dualGray.empty()) {
+                char fn2[96]; std::snprintf(fn2, sizeof fn2, "abr_%08x_%zu_dual.png", h, i);
+                if (grayPng(a.dualGray, a.dualW, a.dualH, app.shapeDir + fn2, true)) b.dualTip = fn2;
+            }
+            float md = a.diameter > 0 ? a.diameter : (float)std::max(W, H);
+            b.dualSize = (a.dualDiam > 0 && md > 0) ? std::clamp(a.dualDiam / md, .02f, 5.f) : .5f;
+            b.dualSp = a.dualSp; b.dualScatter = a.dualScatter; b.dualCount = a.dualCount; b.dualMode = a.dualMode;
+        }
+        if (!a.texGray.empty()) {   // текстура: узор из файла — в Brushes/Patterns
+            std::string dir = app.brushDir + "Patterns/";
+            SDL_CreateDirectory(dir.c_str());
+            uint32_t ph = 2166136261u;
+            for (char c : a.texId) ph = (ph ^ (uint8_t)c) * 16777619u;
+            char pn[64]; std::snprintf(pn, sizeof pn, "abr_%08x.png", ph);
+            SDL_PathInfo pi;
+            if (SDL_GetPathInfo((dir + pn).c_str(), &pi) || grayPng(a.texGray, a.texW, a.texH, dir + pn, false)) {
+                b.tex = pn; b.texScale = a.texScale; b.texDepth = a.texDepth; b.texInvert = a.texInvert; b.texMode = a.texMode;
+                b.texBright = 0; b.texContrast = 1;
+            }
+        }
         if (a.count > 1) { b.spray = true; b.sprCount = std::min(8, a.count); }
         for (auto& u : a.unsupported) { b.unsupported += (b.unsupported.empty() ? "" : "; ") + u; ++missing[u]; }
         app.brushes.push_back(b);
@@ -2982,6 +3016,7 @@ int main(int argc, char** argv) {
 
     if (!app.cv.init()) SDL_Log("Шейдеры не собрались");
     app.cv.patternLoader = patternTexture;
+    app.cv.tipLoader = tipTexture;
     app.cv.newDoc(app.newW, app.newH);
     generateStamps();
     checkRecovery();
@@ -3218,14 +3253,15 @@ int main(int argc, char** argv) {
             if (frame == 2 && getenv("MOLBERT_UI") && std::strcmp(getenv("MOLBERT_UI"), "fontSwitch") == 0) { app.uiFont = 3; app.showSettings = true; }   // смена шрифта на ходу
             if (frame == 3 && getenv("MOLBERT_DYNREF")) {   // эталон динамики: каждая строка — один источник → один параметр
                 const char* out = getenv("MOLBERT_DYNREF");
-                struct Row { int par, src; float lo, hi; bool flat; bool wet = false; };
+                struct Row { int par, src; float lo, hi; bool flat; bool wet = false; bool dual = false; };
                 const Row rows[] = {
                     {DP_SIZE, DS_PRESSURE, .1f, 1, false}, {DP_SIZE, DS_TILT, .1f, 1, false}, {DP_ANGLE, DS_AZIMUTH, 0, 0, true},
                     {DP_ANGLE, DS_ROTATION, 0, 0, true}, {DP_FLOW, DS_SPEED, 1, .1f, false}, {DP_ANGLE, DS_DIRECTION, 0, 0, true},
                     {DP_SIZE, DS_RANDOM, .2f, 1, false}, {DP_SIZE, DS_DISTANCE, 1, .1f, false}, {DP_HUE, DS_RANDOM, -.15f, .15f, false},
                     {DP_BG, DS_PRESSURE, 0, 1, false}, {DP_SPACING, DS_PRESSURE, 4, .3f, false}, {DP_HARD, DS_PRESSURE, .05f, 1, false},
                     {DP_SCATTER, DS_PRESSURE, 0, 1, false}, {DP_RATIO, DS_TILT, 1, .15f, false}, {DP_OPACITY, DS_PRESSURE, .05f, 1, false},
-                    {DP_SIZE, DS_PRESSURE, .5f, 1, false, true}};   // последняя строка — влажные края
+                    {DP_SIZE, DS_PRESSURE, .5f, 1, false, true},   // влажные края
+                    {DP_SIZE, DS_PRESSURE, 1, 1, false, false, true}};   // двойная кисть
                 int n = (int)(sizeof rows / sizeof rows[0]);
                 app.cv.newDoc(1400, n * 90 + 40, true);
                 float ink[3] = {.15f, .55f, .25f};
@@ -3235,6 +3271,7 @@ int main(int argc, char** argv) {
                     Brush bb; bb.size = 40; bb.hard = .8f; bb.sp = .12f; bb.flow = 1; bb.op = 1; bb.ps = false; bb.stab = 0;
                     if (rows[r].flat) { bb.ratio = .25f; bb.sp = .05f; }
                     if (rows[r].par == DP_SCATTER) bb.scatter = 1.5f;
+                    if (rows[r].dual) { bb.dual = true; bb.size = 70; bb.dualSize = .25f; bb.dualSp = .6f; bb.dualScatter = 1.2f; bb.dualCount = 3; bb.sp = .05f; }
                     if (rows[r].wet) { bb.wet = true; bb.wetAmount = .8f; bb.size = 70; bb.sp = .05f; bb.flow = .9f; }
                     bb.dyn.custom = true;
                     bb.dyn.l[rows[r].par][rows[r].src] = {true, rows[r].lo, rows[r].hi, 1, 60};

@@ -42,7 +42,7 @@ static void brushPreview(const Brush& b) {
     std::snprintf(ck, sizeof ck, "|%d|%d|%.3f|%.3f|%.3f|%d", W, H, app.color[0], app.color[1], app.color[2], darkPaper);
     std::string key = brushLine(b) + ck;
     static std::string lastKey;
-    if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else { g_pv->speedOverride = .3f; g_pv->patternLoader = app.cv.patternLoader; } }
+    if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else { g_pv->speedOverride = .3f; g_pv->patternLoader = app.cv.patternLoader; g_pv->tipLoader = app.cv.tipLoader; } }
     static Uint64 lastT = 0, cost = 0;
     // При перетаскивании ползунка: не чаще 30 раз в секунду, а для тяжёлых (смешивающих) кистей —
     // реже, по времени самой отрисовки: интерфейс остаётся свободным хотя бы 4/5 времени.
@@ -680,6 +680,45 @@ static void bsDynamics(Brush& b) {
     if (pushButton("Вернуть простые настройки", ImGui::GetContentRegionAvail().x)) b.dyn.custom = false;
     tip("Динамика снова задаётся простыми настройками кисти; подробные связи забываются");
 }
+static const char* kMaskModes[8] = {"Умножение", "Вычитание", "Затемнение основы", "Замена тёмным", "Перекрытие", "Осветление основы", "Линейный затемнитель", "Жёсткое смешение"};
+static void blendModeCombo(const char* id, int* m) {
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (comboBegin(id, kMaskModes[std::clamp(*m, 0, 7)])) {
+        for (int i = 0; i < 8; ++i) if (ImGui::Selectable(kMaskModes[i], *m == i)) *m = i;
+        ImGui::EndCombo();
+    }
+}
+static void bsDual(Brush& b) {
+    caption("Двойная кисть");
+    toggle("Вторая форма", &b.dual, "Вторая кисть ставит свои отпечатки по тому же пути и маскирует основной мазок —\nрваные, сухие, щетинистые края (Dual Brush в Photoshop, маскирующая кисть в Krita)");
+    if (!b.dual) return;
+    {   // форма — из форм кистей этого набора
+        std::vector<std::string> tips;
+        for (auto& x : app.brushes) if (!x.tip.empty() && x.set == b.set && std::find(tips.begin(), tips.end(), x.tip) == tips.end()) tips.push_back(x.tip);
+        if (!b.dualTip.empty() && std::find(tips.begin(), tips.end(), b.dualTip) == tips.end()) tips.insert(tips.begin(), b.dualTip);
+        std::string cur = b.dualTip.empty() ? "Круг" : b.dualTip;
+        for (auto& x : app.brushes) if (x.tip == b.dualTip && !b.dualTip.empty()) { cur = x.name; break; }
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (comboBegin("##dualtip", cur.c_str())) {
+            if (ImGui::Selectable("Круг", b.dualTip.empty())) b.dualTip.clear();
+            for (auto& t : tips) {
+                std::string nm = t;
+                for (auto& x : app.brushes) if (x.tip == t) { nm = x.name; break; }
+                ImGui::PushID(t.c_str());
+                if (ImGui::Selectable(nm.c_str(), b.dualTip == t)) b.dualTip = t;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+    }
+    slider("Размер второй формы", &b.dualSize, .05f, 3, "%.0f%%", b.dualSize * 100, "Относительно размера основной кисти", true);
+    slider("Интервал второй формы", &b.dualSp, .02f, 3, "%.0f%%", b.dualSp * 100, "Расстояние между её отпечатками");
+    slider("Разброс второй формы", &b.dualScatter, 0, 3, "%.0f%%", b.dualScatter * 100, "Насколько её отпечатки разлетаются от линии");
+    float cnt = (float)b.dualCount;
+    if (slider("Отпечатков за шаг", &cnt, 1, 16, "%.0f", cnt, "Сколько отпечатков второй формы ставится сразу")) b.dualCount = (int)std::lround(cnt);
+    blendModeCombo("##dualmode", &b.dualMode);
+    if (b.kind != K_NORMAL) hint("У смешивающих кистей двойная кисть пока не действует.");
+}
 static void bsTexture(Brush& b) {
     caption("Текстура в каждом отпечатке");
     {   // узоры — файлы в Brushes/Patterns (туда же кладутся узоры из импортированных наборов)
@@ -705,8 +744,7 @@ static void bsTexture(Brush& b) {
         slider("Яркость узора", &b.texBright, -1, 1, "%+.2f", b.texBright, "Сдвиг яркости узора перед наложением");
         slider("Контраст узора", &b.texContrast, 0, 4, "%.2f", b.texContrast, "Контраст узора перед наложением");
         toggle("Инвертировать узор", &b.texInvert);
-        static const char* modes[2] = {"Умножение", "Вычитание"};
-        segmented("texmode", modes, 2, &b.texMode, ImGui::GetContentRegionAvail().x);
+        blendModeCombo("##texmode", &b.texMode);
         if (b.kind != K_NORMAL) hint("У смешивающих кистей текстура пока не действует.");
     }
     ImGui::Dummy(ImVec2(0, 6 * S));
@@ -843,7 +881,7 @@ void brushStudio() {
         case 2: bsPressure(b); break;
         case 3: bsSpeed(b); break;
         case 4: bsDynamics(b); break;
-        case 5: bsGrain(b); ImGui::Dummy(ImVec2(0, 8 * S)); bsTexture(b); break;
+        case 5: bsGrain(b); ImGui::Dummy(ImVec2(0, 8 * S)); bsTexture(b); ImGui::Dummy(ImVec2(0, 8 * S)); bsDual(b); break;
         default: bsType(b); break;
         }
         grpEnd();
@@ -862,7 +900,7 @@ void brushStudio() {
         if (pushButton("Очистить", 90 * S - m)) clearPad = true;
         int PW = std::max(32, (int)(pb.x - pa.x)), PH = std::max(32, (int)(pb.y - pa.y));
         static int lastW = 0, lastH = 0;
-        if (!g_pad) { g_pad = new Canvas(); if (!g_pad->init()) { delete g_pad; g_pad = nullptr; } else g_pad->patternLoader = app.cv.patternLoader; }
+        if (!g_pad) { g_pad = new Canvas(); if (!g_pad->init()) { delete g_pad; g_pad = nullptr; } else { g_pad->patternLoader = app.cv.patternLoader; g_pad->tipLoader = app.cv.tipLoader; } }
         if (g_pad && (clearPad || PW != lastW || PH != lastH)) { g_pad->newDoc(PW, PH, true); lastW = PW; lastH = PH; clearPad = false; padUsed = false; }
         ImGui::SetCursorScreenPos(pa);
         ImGui::InvisibleButton("pad", ImVec2((float)PW, (float)PH));

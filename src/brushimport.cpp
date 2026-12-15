@@ -200,6 +200,21 @@ std::vector<KSensor> kSensors(const std::string& sx) {
     return out;
 }
 
+// Картинка формы из brush_definition (png/gbr/gih из набора).
+template <class U>
+bool kppShape(const std::string& bd, const std::map<std::string, std::vector<uint8_t>>& files, Tip& img, std::string& why, U&& unsup) {
+    std::string fn = xmlAttr(bd, "filename");
+    auto it = files.find(lower(fn));
+    if (it == files.end()) { why = "нет формы " + fn; return false; }
+    const auto& f = it->second;
+    bool ok = false;
+    if (ends(fn, ".png")) ok = fromImage(f.data(), f.size(), img, false);
+    else if (ends(fn, ".gbr")) ok = parseGbr(f.data(), f.size(), img);
+    else if (ends(fn, ".gih")) { std::vector<Tip> fr; if (parseGih(f.data(), f.size(), fr, fn) && !fr.empty()) { img = std::move(fr[0]); ok = true; } unsup("анимированная форма (.gih): только первый кадр"); }
+    if (!ok) why = "форма " + fn + " не читается";
+    return ok;
+}
+
 // Пресет Krita → кисть. Ничего не добавляется сверх пресета; чего движок не умеет — в unsupported.
 bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<uint8_t>>& files, Tip& t, std::string& why,
               const std::map<std::string, std::vector<uint8_t>>* pats = nullptr) {
@@ -233,15 +248,8 @@ bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<ui
         if (xmlNum(xmlAttr(bd, "randomness"), 0) > 0) unsup("случайность формы");
     } else if (type == "png_brush" || type == "gbr_brush") {
         std::string fn = xmlAttr(bd, "filename");
-        auto it = files.find(lower(fn));
-        if (it == files.end()) { why = "нет формы " + fn; return false; }
         Tip img;
-        const auto& f = it->second;
-        bool ok = false;
-        if (ends(fn, ".png")) ok = fromImage(f.data(), f.size(), img, false);
-        else if (ends(fn, ".gbr")) ok = parseGbr(f.data(), f.size(), img);
-        else if (ends(fn, ".gih")) { std::vector<Tip> fr; if (parseGih(f.data(), f.size(), fr, fn) && !fr.empty()) { img = std::move(fr[0]); ok = true; } unsup("анимированная форма (.gih): только первый кадр"); }
-        if (!ok) { why = "форма " + fn + " не читается"; return false; }
+        if (!kppShape(bd, files, img, why, unsup)) return false;
         t.w = img.w; t.h = img.h; t.a = std::move(img.a); t.color = img.color; t.rgba = std::move(img.rgba);
         float scale = xmlNum(xmlAttr(bd, "scale"), 1);
         b.size = std::clamp(std::max(t.w, t.h) * scale, 1.f, 120.f);
@@ -311,8 +319,12 @@ bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<ui
             b.texContrast = std::clamp(xmlNum(xmlParam(xml, "Texture/Pattern/Contrast"), 1), 0.f, 10.f);
             b.texInvert = xmlTrue(xmlParam(xml, "Texture/Pattern/Invert"));
             int mode = (int)xmlNum(xmlParam(xml, "Texture/Pattern/TexturingMode"), 0);
-            if (mode > 1) unsup("режим текстуры " + std::to_string(mode));
-            b.texMode = mode == 1 ? 1 : 0;
+            // Krita: 0 умножение, 1 вычитание, 2 карта яркости, 3 карта градиента, 4 затемнение, 5 перекрытие, 6 осветление основы,
+            // 7 затемнение основы, 8 линейный осветлитель, 9 линейный затемнитель, 10 жёсткое смешение, 11+ мягкое смешение и «высота»
+            static const int km[] = {0, 1, -1, -1, 3, 4, 5, 2, -1, 6, 7};
+            int em = mode >= 0 && mode < 11 ? km[mode] : -1;
+            if (em < 0) { unsup("режим текстуры Krita №" + std::to_string(mode) + " (взято умножение)"); em = 0; }
+            b.texMode = em;
             b.texDepth = 1;
             if (xmlTrue(xmlParam(xml, "PressureTexture/Strength/"))) {
                 b.texDepth = std::clamp(xmlNum(xmlParam(xml, "Texture/Strength/Value"), 1), 0.f, 1.f);
@@ -330,7 +342,49 @@ bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<ui
             if (xmlNum(xmlParam(xml, "Texture/Pattern/CutoffPolicy"), 0) != 0) unsup("отсечка текстуры");
         }
     }
-    if (xmlTrue(xmlParam(xml, "MaskingBrush/Enabled"))) unsup("маскирующая (двойная) кисть");
+    if (xmlTrue(xmlParam(xml, "MaskingBrush/Enabled"))) {   // маскирующая кисть Krita → двойная кисть: отпечаток маски на каждый отпечаток кисти
+        std::string mbd = xmlParam(xml, "MaskingBrush/Preset/brush_definition");
+        std::string mtype = xmlAttr(mbd, "type");
+        std::string mop = xmlParam(xml, "MaskingBrush/MaskingCompositeOp");
+        int mode = mop == "multiply" ? 0 : mop == "subtract" ? 1 : mop == "burn" ? 2 : mop == "darken" ? 3 : mop == "overlay" ? 4 :
+                   mop == "dodge" ? 5 : mop == "linear_burn" ? 6 : (mop == "hard mix" || mop == "hard_mix_photoshop") ? 7 : -1;
+        if (mode < 0) { unsup("маскирующая кисть: режим «" + mop + "» (взято умножение)"); mode = 0; }
+        float coeff = 1;
+        if (xmlParam(xml, "MaskingBrush/UseMasterSize") != "false") coeff = xmlNum(xmlParam(xml, "MaskingBrush/MasterSizeCoeff"), 1);
+        else unsup("маскирующая кисть: свой размер (взят размер основной)");
+        Tip mimg; std::string mwhy;
+        bool shapeOk = true;
+        if (mtype == "png_brush" || mtype == "gbr_brush") {
+            shapeOk = kppShape(mbd, files, mimg, mwhy, unsup) && !mimg.a.empty();
+            if (shapeOk) {
+                int N = std::max(mimg.w, mimg.h);
+                std::vector<uint8_t> img(size_t(N) * N * 4, 255);
+                for (size_t k = 3; k < img.size(); k += 4) img[k] = 0;
+                int ox = (N - mimg.w) / 2, oy = (N - mimg.h) / 2;
+                for (int y = 0; y < mimg.h; ++y) for (int x = 0; x < mimg.w; ++x) img[(size_t(y + oy) * N + x + ox) * 4 + 3] = mimg.a[size_t(y) * mimg.w + x];
+                uint32_t hh = 2166136261u;
+                for (char c : xmlAttr(mbd, "filename")) hh = (hh ^ (uint8_t)c) * 16777619u;
+                char fn[64]; std::snprintf(fn, sizeof fn, "kpp_mask_%08x.png", hh);
+                shapeOk = stbi_write_png((app.shapeDir + fn).c_str(), N, N, 4, img.data(), N * 4) != 0;
+                if (shapeOk) b.dualTip = fn;
+            }
+        } else if (mtype == "auto_brush") {
+            size_t mg = mbd.find("<MaskGenerator");
+            if (xmlAttr(mbd, "type", mg) == "rect") unsup("маскирующая кисть: прямоугольная форма");
+        } else shapeOk = false;
+        if (!shapeOk) unsup("маскирующая (двойная) кисть: форма «" + (mwhy.empty() ? mtype : mwhy) + "»");
+        else {
+            b.dual = true; b.dualMode = mode; b.dualCount = 1;
+            b.dualSize = std::clamp(coeff, .02f, 5.f);
+            b.dualSp = std::clamp(b.sp / b.dualSize, .01f, 10.f);   // в Krita маска ставится на каждый отпечаток кисти
+            b.dualScatter = 0;
+            if (xmlTrue(xmlParam(xml, "MaskingBrush/Preset/PressureScatter")))
+                b.dualScatter = std::clamp(xmlNum(xmlParam(xml, "MaskingBrush/Preset/ScatterValue"), 1), 0.f, 10.f);
+            for (const char* o : {"Size", "Opacity", "Flow", "Rotation", "Ratio", "Mirror"})
+                if (xmlTrue(xmlParam(xml, std::string("MaskingBrush/Preset/Pressure") + o)) && xmlNum(xmlParam(xml, std::string("MaskingBrush/Preset/") + o + "Value"), 1) != 0)
+                    unsup(std::string("маскирующая кисть: динамика «") + o + "»");
+        }
+    }
     if (xmlTrue(xmlParam(xml, "PaintOpSettings/isAirbrushing"))) unsup("аэрограф (накопление при удержании)");
     std::string comp = xmlParam(xml, "CompositeOp");
     if (comp == "erase" || xmlTrue(xmlParam(xml, "EraserMode"))) b.erase = true;

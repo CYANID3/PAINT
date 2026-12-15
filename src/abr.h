@@ -26,6 +26,12 @@ struct AbrBrush {
     float scatter = 0;           // рассеивание, доли размера
     int count = 1;               // отпечатков за шаг (Scattering → Count)
     bool wet = false;            // влажные края
+    // двойная кисть (Dual Brush)
+    bool dual = false; std::string dualUuid; float dualDiam = 0, dualSp = .25f, dualScatter = 0; int dualCount = 1, dualMode = 0;
+    int dualW = 0, dualH = 0; std::vector<uint8_t> dualGray;
+    // текстура (узор из раздела patt)
+    std::string texId; float texScale = 1, texDepth = 1; bool texInvert = false; int texMode = 0;
+    int texW = 0, texH = 0; std::vector<uint8_t> texGray; std::string texName;
     std::vector<std::string> unsupported;   // что из файла движок пока не умеет
 };
 

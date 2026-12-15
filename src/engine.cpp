@@ -31,6 +31,18 @@ in vec2 vUV; out vec4 o;
 uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex, uLut, uGm;
 uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn, uLutOn, uGmOn; uniform float uGmAmt;
 uniform float uSOp, uLOp, uGrain, uGrainScale; uniform vec2 uDocSize; uniform float uWet, uWetR;
+uniform sampler2D uDual; uniform int uDualOn, uDualMode;
+float blendL(float a, float p, int m){   // наложение маски p (узор, вторая кисть) на плотность a
+  if(m==1) return clamp(a-(1.0-p), 0.0, 1.0);                 // вычитание
+  if(m==2) return p<=0.0 ? 0.0 : clamp(1.0-(1.0-a)/p, 0.0, 1.0); // затемнение основы (color burn)
+  if(m==3) return min(a, p);                                    // замена тёмным
+  if(m==4) return a<0.5 ? 2.0*a*p : 1.0-2.0*(1.0-a)*(1.0-p);    // перекрытие
+  if(m==5) return p>=1.0 ? 1.0 : clamp(a/(1.0-p), 0.0, 1.0);    // осветление основы
+  if(m==6) return clamp(a+p-1.0, 0.0, 1.0);                     // линейный затемнитель
+  if(m==7) return a+p>=1.0 ? 1.0 : 0.0;                         // жёсткое смешение
+  return a*p;                                                   // умножение
+}
+
 uniform vec4 uA1, uA2;   // оттенок, насыщенность, светлота, контраст | чёрная точка, белая точка, гамма, инверсия
 float lum(vec3 c){ return dot(c, vec3(0.3,0.59,0.11)); }
 vec3 clipC(vec3 c){ float l=lum(c); float n=min(min(c.r,c.g),c.b); float x=max(max(c.r,c.g),c.b);
@@ -60,6 +72,9 @@ void main(){
   float sel=texture(uSel,vUV).a;
   if(uUseStroke==1){
     vec4 S=texture(uStroke,vUV)*uSOp*sel;
+    if(uDualOn==1 && S.a>0.0){   // двойная кисть: мазок второй формы маскирует основной
+      float k=blendL(S.a, texture(uDual,vUV).a, uDualMode)/S.a; S*=k;
+    }
     if(uWet>0.0 && S.a>0.0){   // влажные края: внутри краска тоньше, у края — пигмент копится (край темнее середины)
       float acc=0.0; vec2 px=uWetR/uDocSize;
       for(int i=0;i<12;i++){ float an=float(i)*0.5236; acc+=texture(uStroke, vUV+vec2(cos(an),sin(an))*px).a; }
@@ -110,12 +125,22 @@ void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR); vD=aD.xyz; vCol=aC; vH=a
 static const char* DAB_FS = R"(#version 330 core
 in vec2 vC; flat in float vA; flat in vec3 vD; flat in vec3 vCol; flat in float vH; flat in float vT; out vec4 o;
 uniform sampler2D uPat; uniform int uPatOn, uPatMode, uPatInv; uniform vec2 uPatSize; uniform float uPatBright, uPatContrast;
+float blendA(float a, float p, int m){   // наложение маски p (узор, вторая кисть) на плотность a
+  if(m==1) return clamp(a-(1.0-p), 0.0, 1.0);                 // вычитание
+  if(m==2) return p<=0.0 ? 0.0 : clamp(1.0-(1.0-a)/p, 0.0, 1.0); // затемнение основы (color burn)
+  if(m==3) return min(a, p);                                    // замена тёмным
+  if(m==4) return a<0.5 ? 2.0*a*p : 1.0-2.0*(1.0-a)*(1.0-p);    // перекрытие
+  if(m==5) return p>=1.0 ? 1.0 : clamp(a/(1.0-p), 0.0, 1.0);    // осветление основы
+  if(m==6) return clamp(a+p-1.0, 0.0, 1.0);                     // линейный затемнитель
+  if(m==7) return a+p>=1.0 ? 1.0 : 0.0;                         // жёсткое смешение
+  return a*p;                                                   // умножение
+}
 float texMask(float a){   // текстура кисти: узор привязан к холсту, сила — на каждый отпечаток (динамика)
   if(uPatOn==0 || vT<=0.0) return a;
   float p=texture(uPat, gl_FragCoord.xy/uPatSize).r;
   p=clamp((p-0.5)*uPatContrast+0.5+uPatBright, 0.0, 1.0);
   if(uPatInv==1) p=1.0-p;
-  return uPatMode==1 ? clamp(a-(1.0-p)*vT, 0.0, 1.0) : a*mix(1.0, p, vT);
+  return mix(a, blendA(a, p, uPatMode), vT);
 }
 uniform int uTip, uKeep, uPix, uPixRound; uniform sampler2D uTipTex, uTipCol; uniform vec2 uFlip;
 void main(){
@@ -351,7 +376,7 @@ void Canvas::freeAll() {
     for (auto& [p, x] : m) freeLayerTex(*p);
     layers.clear();
     hist.clear(); redoS.clear(); histTrimmed = false;
-    freeTex(stroke); freeTex(comp); freeTex(nav); freeTex(tlTex); freeTex(selTex);
+    freeTex(stroke); freeTex(comp); freeTex(nav); freeTex(dualTex); dualTex = Tex{}; freeTex(tlTex); freeTex(selTex);
     for (auto& t : levels) freeTex(t);
     levels.clear();
     sel.clear(); selEdges.clear(); selBox = {};
@@ -558,6 +583,17 @@ DynIn Canvas::dynIn(float pr) const {
     }
     if (pen.hasRot) { in.hasRot = true; in.rotation = pen.rot * 3.14159265f / 180.f; }
     return in;
+}
+
+// Отпечатки второй формы (двойная кисть): белые, полной плотности, с разбросом.
+void Canvas::dualDabs(float x, float y, float pr) {
+    float s = std::max(1.f, dabSize(pr) * std::clamp(sb.dualSize, .02f, 5.f));
+    int n = std::clamp(sb.dualCount, 1, 16);
+    for (int k = 0; k < n; ++k) {
+        float px = x, py = y;
+        if (sb.dualScatter > 0) { float an = rnd() * 6.2831853f, rr = std::sqrt(rnd()) * sb.dualScatter * s; px += std::cos(an) * rr; py += std::sin(an) * rr; }
+        pendingDual.push_back({px, py, s, 1.f, 0.f, 1.f, 1.f, 1.f, .99f, 1.f, 0.f});
+    }
 }
 
 // Размер без случайной части — для шага между отпечатками и рамок.
@@ -898,6 +934,18 @@ void Canvas::seg(Pt to) {
         float f = pos / d;
         dab(a.x + dx * f, a.y + dy * f, a.p + (to.p - a.p) * f);
     }
+    if (dualActive()) {   // вторая форма — свой шаг по тому же отрезку
+        float p2 = 0;
+        for (int guard = 0; guard < 100000; ++guard) {
+            float pr = a.p + (to.p - a.p) * (p2 / d);
+            float step = std::max(.3f, dabSize(pr) * std::clamp(sb.dualSize, .02f, 5.f) * std::max(.01f, sb.dualSp));
+            float need = step - acc2;
+            if (p2 + need > d) { acc2 += d - p2; break; }
+            p2 += need; acc2 = 0;
+            float f = p2 / d;
+            dualDabs(a.x + dx * f, a.y + dy * f, a.p + (to.p - a.p) * f);
+        }
+    }
     last = to;
 }
 
@@ -974,6 +1022,12 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     dabN = 0; strokeMs = SDL_GetTicks();
     spat = 0;
     if (!b.tex.empty() && patternLoader) spat = patternLoader(b.tex, spatW, spatH);
+    pendingDual.clear(); acc2 = 0;
+    if (b.dual && b.kind == K_NORMAL) {
+        if (!dualTex.tex) dualTex = makeTex(w, h, false);
+        target(dualTex); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+        sdual = (!b.dualTip.empty() && tipLoader) ? tipLoader(b.dualTip) : TipTex{};
+    }
     last = sm = raw = p; acc = 0; box = FRect{}; dir = 0;
     pxq.clear();
     target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
@@ -990,6 +1044,7 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     }
     drawing = true;
     dab(p.x, p.y, p.p);
+    if (dualActive()) dualDabs(p.x, p.y, p.p);
 }
 
 void Canvas::moveStroke(Pt r) {
@@ -1034,12 +1089,14 @@ void Canvas::strokePath(const std::vector<Pt>& pts) {
     } else {
         pending.clear();
         target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+        if (dualActive()) { pendingDual.clear(); target(dualTex); glClear(GL_COLOR_BUFFER_BIT); }
     }
     if (box.set) dirty.add(box.x0, box.y0, box.x1, box.y1);
     box = FRect{};
     pxq.clear();
-    last = pts[0]; acc = 0;
+    last = pts[0]; acc = 0; acc2 = 0;
     dab(pts[0].x, pts[0].y, pts[0].p);
+    if (dualActive()) dualDabs(pts[0].x, pts[0].y, pts[0].p);
     for (size_t i = 1; i < pts.size(); ++i) seg(pts[i]);
     sm = raw = pts.back();
 }
@@ -1068,8 +1125,15 @@ void Canvas::flushDabs() {
         write(active().t, r, toBytes(fbuf, w, r));
         return;
     }
+    if (!pendingDual.empty() && dualTex.tex) { target(dualTex); drawDabs(pendingDual, sdual, false); }
+    pendingDual.clear();
     if (pending.empty()) return;
     target(stroke);
+    drawDabs(pending, stip, true);
+}
+
+// Отпечатки в текущую цель: main — основная кисть (текстура, цвет, отражения); иначе — вторая форма, белая маска.
+void Canvas::drawDabs(std::vector<Dab>& v, const TipTex& tip, bool main) {
     glDisable(GL_SCISSOR_TEST);
     glEnable(GL_BLEND);
     glBlendEquation(GL_FUNC_ADD);
@@ -1078,10 +1142,10 @@ void Canvas::flushDabs() {
     glUniform2f(glGetUniformLocation(progDab, "uSize"), (float)w, (float)h);
     glUniform1i(glGetUniformLocation(progDab, "uPix"), sb.pixel ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uPixRound"), sb.pxRound ? 1 : 0);
-    glUniform1i(glGetUniformLocation(progDab, "uTip"), stip.mask ? 1 : 0);
-    glUniform1i(glGetUniformLocation(progDab, "uKeep"), (sb.keep && stip.mask && !serase) ? 1 : 0);
+    glUniform1i(glGetUniformLocation(progDab, "uTip"), tip.mask ? 1 : 0);
+    glUniform1i(glGetUniformLocation(progDab, "uKeep"), (main && sb.keep && tip.mask && !serase) ? 1 : 0);
     {   // текстура кисти
-        bool on = spat && !sb.tex.empty();
+        bool on = main && spat && !sb.tex.empty();
         glUniform1i(glGetUniformLocation(progDab, "uPatOn"), on ? 1 : 0);
         glUniform1i(glGetUniformLocation(progDab, "uPat"), 2);
         glUniform1i(glGetUniformLocation(progDab, "uPatMode"), sb.texMode);
@@ -1092,17 +1156,17 @@ void Canvas::flushDabs() {
         bindTex(2, on ? spat : 0);
         glActiveTexture(GL_TEXTURE0);
     }
-    glUniform2f(glGetUniformLocation(progDab, "uFlip"), sb.flipX ? -1.f : 1.f, sb.flipY ? -1.f : 1.f);
+    glUniform2f(glGetUniformLocation(progDab, "uFlip"), main && sb.flipX ? -1.f : 1.f, main && sb.flipY ? -1.f : 1.f);
     glUniform1i(glGetUniformLocation(progDab, "uTipTex"), 0);
     glUniform1i(glGetUniformLocation(progDab, "uTipCol"), 1);
-    bindTex(0, stip.mask);
-    bindTex(1, stip.color ? stip.color : stip.mask);   // у белой формы цвет — сама маска (белый с прозрачностью)
+    bindTex(0, tip.mask);
+    bindTex(1, tip.color ? tip.color : tip.mask);   // у белой формы цвет — сама маска (белый с прозрачностью)
     glBindVertexArray(vaoDab);
     glBindBuffer(GL_ARRAY_BUFFER, vboDab);
-    glBufferData(GL_ARRAY_BUFFER, pending.size() * sizeof(Dab), pending.data(), GL_STREAM_DRAW);
-    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)pending.size());
+    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(Dab), v.data(), GL_STREAM_DRAW);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)v.size());
     glDisable(GL_BLEND);
-    pending.clear();
+    v.clear();
 }
 
 Rect Canvas::clampR(const FRect& f) const {
@@ -1246,6 +1310,14 @@ void Canvas::layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStrok
     bindTex(7, gmOn ? gmTex.tex : whiteTex);
     glUniform1f(U("uGrain"), withStroke && sb.kind == K_NORMAL ? std::clamp(sb.grain, 0.f, 1.f) : 0.f);
     glUniform1f(U("uGrainScale"), std::clamp(sb.grainScale, .1f, 8.f));
+    {
+        bool dOn = withStroke && sb.dual && sb.kind == K_NORMAL && dualTex.tex;
+        glUniform1i(U("uDual"), 8);
+        glUniform1i(U("uDualOn"), dOn ? 1 : 0);
+        glUniform1i(U("uDualMode"), sb.dualMode);
+        bindTex(8, dOn ? dualTex.tex : whiteTex);
+        glActiveTexture(GL_TEXTURE0);
+    }
     glUniform1f(U("uWet"), withStroke && sb.wet && sb.kind == K_NORMAL ? std::clamp(sb.wetAmount, 0.f, 1.f) : 0.f);
     glUniform1f(U("uWetR"), std::clamp(sb.size * .3f, 2.f, 60.f));
     glUniform2f(U("uDocSize"), (float)w, (float)h);

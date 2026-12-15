@@ -204,6 +204,16 @@ PsCtl psCtl(const DVal* o) {
 }
 
 // Пресет → кисть. Каждая группа Photoshop переводится, только если она включена в пресете (use…).
+// Режимы наложения Photoshop (для двойной кисти и текстуры) → режимы маски движка (blendA в шейдерах).
+int psBlend(const DVal* e, std::vector<std::string>* uns, const char* what) {
+    if (!e) return 2;   // по умолчанию в Photoshop — «Затемнение основы»
+    const std::string& v = e->enumVal;
+    if (v == "Mltp") return 0; if (v == "Sbtr") return 1; if (v == "CBrn") return 2; if (v == "Drkn") return 3;
+    if (v == "Ovrl") return 4; if (v == "CDdg") return 5; if (v == "LBrn") return 6; if (v == "HrdM") return 7;
+    if (uns) uns->push_back(std::string(what) + ": режим «" + v + "» (взято умножение)");
+    return 0;
+}
+
 void presetToBrush(const DVal& pr, AbrBrush& b) {
     b.hasPreset = true;
     auto unsup = [&](const std::string& s) { if (std::find(b.unsupported.begin(), b.unsupported.end(), s) == b.unsupported.end()) b.unsupported.push_back(s); };
@@ -289,8 +299,37 @@ void presetToBrush(const DVal& pr, AbrBrush& b) {
         if (pr.numOr("purity", 0) != 0) unsup("чистота цвета");
         if (pr.has("colorDynamicsPerTip") && !pr.flag("colorDynamicsPerTip")) unsup("цвет один на весь мазок (не на каждый отпечаток)");
     }
-    if (pr.flag("useTexture")) unsup("текстура");
-    if (pr.flag("useDualBrush")) unsup("двойная кисть");
+    if (pr.flag("useTexture")) {
+        const DVal* tx = pr.get("Txtr");
+        if (tx) { if (const DVal* id = tx->get("Idnt")) b.texId = id->text; if (const DVal* nm = tx->get("Nm  ")) b.texName = nm->text; }
+        b.texScale = float(std::clamp(pr.numOr("textureScale", 100), 1.0, 1000.0) / 100);
+        b.texDepth = float(std::clamp(pr.numOr("textureDepth", 100), 0.0, 100.0) / 100);
+        b.texInvert = pr.flag("InvT");
+        b.texMode = psBlend(pr.get("textureBlendMode"), &b.unsupported, "текстура");
+        if (pr.has("TxtC") && !pr.flag("TxtC")) unsup("текстура на весь мазок (в Molbert — на каждый отпечаток)");
+        PsCtl td = psCtl(pr.get("textureDepthDynamics"));
+        float mnd = float(std::clamp(pr.numOr("minimumDepth", 0), 0.0, 100.0) / 100);
+        if (td.jitter > 0) setL(DP_TEXTURE, DS_RANDOM, 1 - td.jitter, 1);
+        control(DP_TEXTURE, td, mnd, 1, "глубина текстуры");
+        if (b.texId.empty()) unsup("текстура (узор не указан)");
+    }
+    if (pr.flag("useDualBrush")) {
+        const DVal* du = pr.get("dualBrush");
+        const DVal* br = du ? du->get("Brsh") : nullptr;
+        if (!br) unsup("двойная кисть (настройки не прочитаны)");
+        else {
+            b.dual = true;
+            if (const DVal* sd = br->get("sampledData")) b.dualUuid = sd->text;
+            b.dualDiam = (float)br->numOr("Dmtr", 0);
+            double sp = br->numOr("Spcn", 25);
+            b.dualSp = float(std::max(1.0, sp) / 100);
+            b.dualMode = psBlend(du->get("BlnM"), &b.unsupported, "двойная кисть");
+            if (du->flag("useScatter")) b.dualScatter = psCtl(du->get("scatterDynamics")).jitter;
+            b.dualCount = std::clamp((int)std::lround(du->numOr("Cnt ", 1)), 1, 16);
+            if (br->cls == "computedBrush") b.dualUuid.clear();
+            if (du->flag("Flip")) unsup("двойная кисть: случайное отражение");
+        }
+    }
     b.wet = pr.flag("Wtdg");
     if (pr.flag("Nose")) unsup("шум");
     if (pr.flag("Rpt ")) unsup("аэрограф (накопление при удержании)");
@@ -315,9 +354,81 @@ bool readPresets(const uint8_t* d, size_t n, std::vector<Preset>& out) {
     return true;
 }
 
+// ---------------------------------------------------------------- узоры (раздел patt): массив «виртуальной памяти» Photoshop
+struct Pattern { std::string id, name; int w = 0, h = 0; std::vector<uint8_t> gray; };
+bool readChannel(Rd& r, int w, int h, std::vector<uint8_t>& out) {   // один канал: глубина, сжатие, данные
+    uint32_t written = r.u32();
+    if (!written) return false;
+    uint32_t len = r.u32();
+    if (!len) return false;
+    size_t end = r.p + len;
+    r.u32();                                     // глубина в битах
+    int t = r.i32(), l = r.i32(), b = r.i32(), rr = r.i32();
+    int depth = r.u16(), comp = r.u8();
+    int cw = rr - l, ch = b - t;
+    if (!r.ok || cw != w || ch != h || (depth != 8 && depth != 16)) { r.p = std::min(end, r.n); return false; }
+    int bpp = depth / 8;
+    size_t rowB = size_t(w) * bpp;
+    std::vector<uint8_t> raw(rowB * h);
+    if (comp == 0) { if (!r.need(raw.size())) return false; std::memcpy(raw.data(), r.d + r.p, raw.size()); r.p += raw.size(); }
+    else {
+        std::vector<uint16_t> lens(h);
+        for (auto& x : lens) x = r.u16();
+        size_t o = 0;
+        for (int row = 0; row < h && r.ok; ++row) {
+            size_t re = r.p + lens[row], rowEnd = (row + 1) * rowB;
+            while (r.p < re && r.ok && o < rowEnd) {
+                int8_t c = (int8_t)r.u8();
+                if (c >= 0) { int k = c + 1; while (k-- && r.p < re && o < rowEnd) raw[o++] = r.u8(); }
+                else if (c != -128) { int k = 1 - c; uint8_t v = r.u8(); while (k-- && o < rowEnd) raw[o++] = v; }
+            }
+            r.p = re; o = rowEnd;
+        }
+    }
+    r.p = std::min(end, r.n);
+    out.resize(size_t(w) * h);
+    for (size_t i = 0; i < out.size(); ++i) out[i] = raw[i * bpp];
+    return r.ok;
+}
+void readPatterns(const uint8_t* d, size_t n, std::vector<Pattern>& out) {
+    Rd r{d, n};
+    while (r.p + 4 <= r.n) {
+        uint32_t len = r.u32();
+        size_t next = r.p + len;
+        while (next % 4) ++next;
+        if (!len || next > r.n + 3) break;
+        Rd q{d, std::min(r.n, r.p + len), r.p};
+        Pattern p;
+        q.u32();                                 // версия
+        uint32_t mode = q.u32();
+        p.h = q.u16(); p.w = q.u16();
+        p.name = utf16be(q, q.u32());
+        int il = q.u8();
+        if (q.need(il)) { p.id.assign((const char*)d + q.p, il); q.p += il; }
+        if (mode == 2) q.skip(256 * 3);          // таблица цветов
+        q.u32(); q.u32();                        // версия массива, длина
+        q.skip(16);                              // общий прямоугольник
+        uint32_t nch = q.u32();
+        std::vector<std::vector<uint8_t>> ch;
+        for (uint32_t c = 0; c < nch + 2 && q.ok && c < 8; ++c) {
+            std::vector<uint8_t> v;
+            if (readChannel(q, p.w, p.h, v)) ch.push_back(std::move(v));
+        }
+        if (q.ok && p.w > 0 && p.h > 0 && !ch.empty()) {
+            p.gray.resize(size_t(p.w) * p.h);
+            bool rgb = mode == 3 && ch.size() >= 3;
+            for (size_t i = 0; i < p.gray.size(); ++i)
+                p.gray[i] = rgb ? uint8_t((ch[0][i] * 30 + ch[1][i] * 59 + ch[2][i] * 11) / 100) : ch[0][i];
+            out.push_back(std::move(p));
+        }
+        r.p = next;
+    }
+}
+
 bool loadV6(Rd& r, int sub, std::vector<AbrBrush>& out) {
     const uint8_t* samp = nullptr; size_t sampN = 0;
     const uint8_t* desc = nullptr; size_t descN = 0;
+    const uint8_t* patt = nullptr; size_t pattN = 0;
     while (r.p + 12 <= r.n) {
         if (std::memcmp(r.d + r.p, "8BIM", 4) != 0) break;
         char key[5] = {0};
@@ -327,6 +438,7 @@ bool loadV6(Rd& r, int sub, std::vector<AbrBrush>& out) {
         if (!r.need(sz)) { sz = uint32_t(r.n - r.p); }
         if (!std::strcmp(key, "samp")) { samp = r.d + r.p; sampN = sz; }
         if (!std::strcmp(key, "desc")) { desc = r.d + r.p; descN = sz; }
+        if (!std::strcmp(key, "patt")) { patt = r.d + r.p; pattN = sz; }
         r.p += sz;
         while (r.p % 4 && r.p < r.n) ++r.p;   // выравнивание до 4
     }
@@ -356,12 +468,24 @@ bool loadV6(Rd& r, int sub, std::vector<AbrBrush>& out) {
     std::vector<Preset> presets;
     bool descOk = desc && readPresets(desc, descN, presets);
     if (descOk) {   // порядок и настройки — из пресетов; картинка — по uuid
+        std::vector<Pattern> pats;
+        if (patt) readPatterns(patt, pattN, pats);
         for (auto& p : presets) {
             AbrBrush b = std::move(p.meta);
             if (!b.computed) {
                 auto it = samples.find(p.uuid);
                 if (it == samples.end()) continue;   // картинки нет в файле
-                b.w = it->second.w; b.h = it->second.h; b.gray = std::move(it->second.gray);
+                b.w = it->second.w; b.h = it->second.h; b.gray = it->second.gray;   // копия: та же форма может быть второй кистью
+            }
+            if (b.dual && !b.dualUuid.empty()) {
+                auto it = samples.find(b.dualUuid);
+                if (it != samples.end()) { b.dualW = it->second.w; b.dualH = it->second.h; b.dualGray = it->second.gray; }
+                else { b.unsupported.push_back("двойная кисть: форма не найдена в файле"); b.dual = false; }
+            }
+            if (!b.texId.empty()) {
+                bool found = false;
+                for (auto& pt : pats) if (pt.id == b.texId) { b.texW = pt.w; b.texH = pt.h; b.texGray = pt.gray; if (b.texName.empty()) b.texName = pt.name; found = true; break; }
+                if (!found) { b.unsupported.push_back("текстура (узора «" + b.texName + "» нет в файле)"); b.texId.clear(); }
             }
             out.push_back(std::move(b));
         }
