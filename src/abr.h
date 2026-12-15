@@ -1,6 +1,9 @@
 #pragma once
-// Чтение наборов кистей Photoshop (.abr): версии 1, 2 и 6+ (отпечатки-картинки).
-// Вычисляемые круглые кисти Photoshop пропускаются — круглые кисти в программе и так есть.
+// Чтение наборов кистей Photoshop (.abr): версии 1, 2 и 6–10.
+// Форма — картинка-отпечаток (samp) или вычисляемая круглая кисть; настройки пресета (desc) разбираются
+// как дерево дескрипторов Photoshop и переводятся в динамику кисти. Чего движок пока не умеет —
+// перечисляется в unsupported, а не подменяется похожим.
+#include "brush_dyn.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -8,18 +11,21 @@
 struct AbrBrush {
     std::string name;
     int w = 0, h = 0;
-    std::vector<uint8_t> gray;   // 255 — краска, 0 — пусто
+    std::vector<uint8_t> gray;   // 255 — краска, 0 — пусто (пусто у вычисляемой круглой кисти)
+    bool computed = false;       // круглая кисть Photoshop: форма — круг с жёсткостью
+    float diameter = 0;          // размер из файла, px (0 — неизвестен)
+    float hardness = 1;          // жёсткость круглой кисти, 0…1
     float spacing = -1;          // интервал, доля размера (если удалось прочитать)
-    // настройки пресета Photoshop (раздел desc), если они там есть
+    bool spacingOff = false;     // в Photoshop интервал выключен (отпечатки по скорости)
+    // настройки пресета (раздел desc)
     bool hasPreset = false;
     float angle = 0;             // поворот отпечатка, градусы (против часовой, как в Photoshop)
     float roundness = 1;         // сплющенность: 1 — как есть
     bool flipX = false, flipY = false;
-    bool sizePressure = false;   // размер от нажима пера
-    bool opPressure = false;     // непрозрачность от нажима
-    bool followDir = false;      // поворот по направлению штриха
-    float angleJitter = 0;       // случайный поворот, 0..1
+    Dynamics dyn;                // связи динамики из Shape Dynamics, Transfer, Color Dynamics, Scattering
     float scatter = 0;           // рассеивание, доли размера
+    int count = 1;               // отпечатков за шаг (Scattering → Count)
+    std::vector<std::string> unsupported;   // что из файла движок пока не умеет
 };
 
 bool loadAbr(const std::string& path, std::vector<AbrBrush>& out, std::string& err);

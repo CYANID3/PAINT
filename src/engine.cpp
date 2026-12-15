@@ -465,7 +465,7 @@ float curveEval(const float* xs, const float* ys, int n, float x) {
 // ---------------------------------------------------------------- кисть
 void Canvas::emit(float x, float y, float s, float a, float rot, float hd, float rq) {
     if (hd < 0) hd = std::clamp(sb.hard, 0.f, .99f);
-    if (rq < 0) rq = std::clamp(sb.ratio, .1f, 1.f);
+    if (rq < 0) rq = std::clamp(sb.ratio, .02f, 1.f);
     float xs[24] = {x}, ys[24] = {y}, rs[24] = {rot};
     int n = 1;
     if (symRad >= 2) {   // лучи вокруг центра; калейдоскоп — с отражением внутри каждого луча
@@ -874,7 +874,7 @@ void Canvas::seg(Pt to) {
     for (int guard = 0; guard < 100000; ++guard) {
         float pr = a.p + (to.p - a.p) * (pos / d);
         float spf = sd.any(DP_SPACING) ? dynEval(sd, DP_SPACING, dynIn(pr), [this] { return rnd(); }) : 1.f;
-        float step = std::max(.3f, dabSize(pr) * sb.sp * spf * (sb.kind == K_NORMAL ? std::clamp(sb.ratio, .1f, 1.f) : 1.f));
+        float step = std::max(.3f, dabSize(pr) * sb.sp * spf * (sb.kind == K_NORMAL ? std::clamp(sb.ratio, .02f, 1.f) : 1.f));
         float need = step - acc;
         if (pos + need > d) { acc += d - pos; break; }
         pos += need; acc = 0;

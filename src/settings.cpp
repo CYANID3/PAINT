@@ -166,7 +166,7 @@ static std::vector<Brush> parseBrushesIni(const std::string& text) {
         else if (k == "sprayHue") b->sprHue = std::clamp(x, 0.f, 1.f); else if (k == "sprayValue") b->sprVal = std::clamp(x, 0.f, 1.f);
         else if (k == "angle") b->angle = x; else if (k == "jitter") b->jitter = x; else if (k == "scatter") b->scatter = x;
         else if (k == "followDirection") b->follow = n; else if (k == "keepColors") b->keep = n; else if (k == "singleStamp") b->single = n;
-        else if (k == "ratio") b->ratio = std::clamp(x, .1f, 1.f); else if (k == "grain") b->grain = std::clamp(x, 0.f, 1.f); else if (k == "grainScale") b->grainScale = std::clamp(x, .1f, 8.f);
+        else if (k == "ratio") b->ratio = std::clamp(x, .02f, 1.f); else if (k == "grain") b->grain = std::clamp(x, 0.f, 1.f); else if (k == "grainScale") b->grainScale = std::clamp(x, .1f, 8.f);
         else if (k == "pixel") b->pixel = n; else if (k == "pixelRound") b->pxRound = n;
         else applyBrushExt(*b, k, v);
     }

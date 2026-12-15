@@ -10,6 +10,7 @@
 #include <cmath>
 #include <atomic>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <thread>
 #include "gl.h"
@@ -1570,46 +1571,60 @@ void importAbr(const std::string& path) {
     uint32_t h = 2166136261u;
     for (char c : setName) h = (h ^ (uint8_t)c) * 16777619u;
     int first = (int)app.brushes.size();
+    std::map<std::string, int> missing;   // что из файла движок не умеет → у скольких кистей
     for (size_t i = 0; i < list.size(); ++i) {
         AbrBrush& a = list[i];
-        int W = a.w, H = a.h;
-        float sc = std::min(1.f, 4096.f / std::max(W, H));   // форма — в исходном разрешении (предел видеокарты учитывает загрузка)
-        int w2 = std::max(1, (int)std::lround(W * sc)), h2 = std::max(1, (int)std::lround(H * sc));
-        // квадратная картинка: отпечаток по центру, чтобы не растягивался при повороте
-        int N = std::max(w2, h2);
-        std::vector<uint8_t> img(size_t(N) * N * 4, 255);
-        for (size_t k = 0; k < img.size(); k += 4) img[k + 3] = 0;
-        int ox = (N - w2) / 2, oy = (N - h2) / 2;
-        for (int y = 0; y < h2; ++y) for (int x = 0; x < w2; ++x) {   // уменьшение усреднением
-            int x0 = x * W / w2, x1 = std::max(x0 + 1, (x + 1) * W / w2), y0 = y * H / h2, y1 = std::max(y0 + 1, (y + 1) * H / h2);
-            uint32_t acc = 0, n = 0;
-            for (int yy = y0; yy < y1; ++yy) for (int xx = x0; xx < x1; ++xx) { acc += a.gray[size_t(yy) * W + xx]; ++n; }
-            img[(size_t(y + oy) * N + x + ox) * 4 + 3] = (uint8_t)(acc / std::max(1u, n));
-        }
-        char fn[96];
-        std::snprintf(fn, sizeof fn, "abr_%08x_%zu.png", h, i);
-        stbi_write_png((app.shapeDir + fn).c_str(), N, N, 4, img.data(), N * 4);
         Brush b;
-        b.name = a.name; b.set = setName; b.tip = fn;
-        b.size = std::clamp((float)std::max(W, H), 8.f, 120.f);   // отпечатки в наборах огромные (до 2500 px) — начинаем с удобного размера, дальше клавишами
-        b.sp = a.spacing > 0 ? std::clamp(a.spacing, .02f, 3.f) : .25f;
-        b.hard = 1; b.flow = 1; b.op = 1; b.stab = 0;
-        b.ps = true; b.minSize = .5f; b.po = false;
-        // Кисть работает ровно так, как записано в наборе для Photoshop: интервал, угол, сплющенность, отражения,
-        // нажим (размер, непрозрачность), поворот по штриху, разброс. Чего в наборе нет — того нет и в Photoshop.
-        b.ps = a.sizePressure; b.po = a.opPressure; b.follow = a.followDir; b.minSize = 0;
-        if (a.hasPreset) {
-            b.angle = a.angle != 0 ? -a.angle : 0.f;   // в Photoshop угол — против часовой стрелки
-            b.flipX = a.flipX; b.flipY = a.flipY;
-            b.ratio = std::clamp(a.roundness, .05f, 1.f);
-            b.jitter = a.angleJitter; b.scatter = a.scatter;
-        }
+        b.name = a.name; b.set = setName;
+        int W = a.w, H = a.h;
+        if (!a.computed && W > 0 && H > 0) {
+            float sc = std::min(1.f, 4096.f / std::max(W, H));   // форма — в исходном разрешении (предел видеокарты учитывает загрузка)
+            int w2 = std::max(1, (int)std::lround(W * sc)), h2 = std::max(1, (int)std::lround(H * sc));
+            // квадратная картинка: отпечаток по центру, чтобы не растягивался при повороте
+            int N = std::max(w2, h2);
+            std::vector<uint8_t> img(size_t(N) * N * 4, 255);
+            for (size_t k = 0; k < img.size(); k += 4) img[k + 3] = 0;
+            int ox = (N - w2) / 2, oy = (N - h2) / 2;
+            for (int y = 0; y < h2; ++y) for (int x = 0; x < w2; ++x) {   // уменьшение усреднением
+                int x0 = x * W / w2, x1 = std::max(x0 + 1, (x + 1) * W / w2), y0 = y * H / h2, y1 = std::max(y0 + 1, (y + 1) * H / h2);
+                uint32_t acc = 0, n = 0;
+                for (int yy = y0; yy < y1; ++yy) for (int xx = x0; xx < x1; ++xx) { acc += a.gray[size_t(yy) * W + xx]; ++n; }
+                img[(size_t(y + oy) * N + x + ox) * 4 + 3] = (uint8_t)(acc / std::max(1u, n));
+            }
+            char fn[96];
+            std::snprintf(fn, sizeof fn, "abr_%08x_%zu.png", h, i);
+            stbi_write_png((app.shapeDir + fn).c_str(), N, N, 4, img.data(), N * 4);
+            b.tip = fn;
+            b.hard = 1;
+        } else b.hard = std::clamp(a.hardness, 0.f, .99f);   // круглая кисть Photoshop: круг с её жёсткостью
+        float d = a.diameter > 0 ? a.diameter : (float)std::max(W, H);
+        b.size = std::clamp(d, 1.f, 120.f);   // начальный размер не больше 120 px (в наборах до 2500) — дальше клавишами
+        // Всё остальное — ровно из файла: интервал, угол, сплющенность, отражения и динамика пресета.
+        // Чего в пресете нет — того нет и в Photoshop: нажим, поворот, разброс не добавляются.
+        b.sp = a.spacing > 0 ? std::clamp(a.spacing, .01f, 10.f) : .25f;
+        b.flow = 1; b.op = 1; b.stab = 0;
+        b.angle = a.angle != 0 ? -a.angle : 0.f;   // в Photoshop угол — против часовой стрелки
+        b.ratio = std::clamp(a.roundness, .02f, 1.f);
+        b.flipX = a.flipX; b.flipY = a.flipY;
+        b.dyn = a.dyn; b.dyn.custom = true;
+        b.ps = b.dyn.l[DP_SIZE][DS_PRESSURE].on; b.po = b.dyn.l[DP_OPACITY][DS_PRESSURE].on || b.dyn.l[DP_FLOW][DS_PRESSURE].on;   // для подписи «реагирует на нажим»
+        b.minSize = 0;
+        b.scatter = a.scatter;
+        if (a.count > 1) { b.spray = true; b.sprCount = std::min(8, a.count); }
+        for (auto& u : a.unsupported) { b.unsupported += (b.unsupported.empty() ? "" : ", ") + u; ++missing[u]; }
         app.brushes.push_back(b);
     }
     app.brushSet = setName;
     selectBrush(first);
     saveSettings();
-    showToast("Добавлено кистей: " + std::to_string(list.size()) + " — набор «" + setName + "»");
+    std::string msg = "Добавлено кистей: " + std::to_string(list.size()) + " — набор «" + setName + "»";
+    if (!missing.empty()) {   // честно: что из файла не перенесено
+        msg += "\nНе перенесено (движок пока не умеет): ";
+        int k = 0;
+        for (auto& m : missing) { if (k++) msg += "; "; msg += m.first + " (" + std::to_string(m.second) + ")"; if (k >= 4 && missing.size() > 4) { msg += "…"; break; } }
+        msg += ". Подробно — в редакторе кисти, раздел «Динамика».";
+    }
+    showToast(msg);
 }
 
 void loadBrushes(const std::string& path) {
