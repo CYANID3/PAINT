@@ -347,7 +347,7 @@ void brushesSection() {
             float px = anim(ImGui::GetID("##setx"), cell[cur].x, 22), py = anim(ImGui::GetID("##sety"), cell[cur].y, 22), pw = anim(ImGui::GetID("##setw"), cell[cur].z, 22);
             ImVec2 p0(a.x + px * cw + 2 * S, a.y + py * fh + 2 * S), p1(p0.x + pw * cw - 4 * S, p0.y + fh - 4 * S);
             dl->AddRectFilled(ImVec2(p0.x, p0.y + 1 * S), ImVec2(p1.x, p1.y + 1 * S), IM_COL32(0, 0, 0, app.dark ? 70 : 22), (R_MD - 2) * S);
-            dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : IM_COL32_WHITE, (R_MD - 2) * S);
+            dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : COLRGB(0xF8, 0xF8, 0xFA), (R_MD - 2) * S);
         }
         for (int q = 0; q < n; ++q) {
             ImVec2 o(a.x + cell[q].x * cw, a.y + cell[q].y * fh);

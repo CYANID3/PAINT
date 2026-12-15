@@ -144,9 +144,10 @@ void setupStyle(float scale) {
     if (app.dark) P = {COLRGB(0x26, 0x26, 0x29), COLRGB(0x14, 0x14, 0x16), COLRGB(0xF2, 0xF2, 0xF5), COLRGB(0x98, 0x98, 0xA0), COLRGB(0x3A, 0x3A, 0x3F),
                        IM_COL32(255, 255, 255, 30), COLRGB(0x3A, 0x3A, 0x3F), COLRGB(0xFF, 0x5A, 0x36),
                        COLRGB(0x31, 0x31, 0x35), COLRGB(0x40, 0x40, 0x45), IM_COL32(255, 255, 255, 22)};
-    else P = {COLRGB(0xF5, 0xF5, 0xF7), COLRGB(0xE3, 0xE3, 0xE8), COLRGB(0x1D, 0x1D, 0x1F), COLRGB(0x86, 0x86, 0x8B), COLRGB(0xE2, 0xE2, 0xE7),
-              IM_COL32(0, 0, 0, 26), COLRGB(0xE8, 0xE8, 0xED), COLRGB(0xFF, 0x5A, 0x36),
-              COLRGB(0xFF, 0xFF, 0xFF), COLRGB(0xEE, 0xEE, 0xF2), IM_COL32(0, 0, 0, 20)};
+    // Светлая тема — приглушённая: панели светло-серые, карточки чуть светлее, чистого белого нет (не слепит рядом с холстом).
+    else P = {COLRGB(0xE6, 0xE6, 0xE9), COLRGB(0xCF, 0xCF, 0xD4), COLRGB(0x1D, 0x1D, 0x1F), COLRGB(0x76, 0x76, 0x7C), COLRGB(0xD0, 0xD0, 0xD5),
+              IM_COL32(0, 0, 0, 28), COLRGB(0xD9, 0xD9, 0xDE), COLRGB(0xFF, 0x5A, 0x36),
+              COLRGB(0xF1, 0xF1, 0xF3), COLRGB(0xDD, 0xDD, 0xE1), IM_COL32(0, 0, 0, 22)};
     P.ac = ImGui::ColorConvertFloat4ToU32(ImVec4(app.accent[0], app.accent[1], app.accent[2], 1));
     ImGuiStyle st;
     st.WindowRounding = R_XL; st.ChildRounding = R_LG; st.FrameRounding = R_MD; st.PopupRounding = R_LG; st.GrabRounding = R_MD;
@@ -427,7 +428,7 @@ bool segmentedEx(const char* id, const char* const* opts, const Icon* icons, con
     if (*v >= 0 && *v < n) {
         ImVec2 p0(a.x + px * bw + 2 * S, a.y + 2 * S), p1(p0.x + bw - 4 * S, a.y + h - 2 * S);
         dl->AddRectFilled(ImVec2(p0.x, p0.y + 1 * S), ImVec2(p1.x, p1.y + 1 * S), IM_COL32(0, 0, 0, app.dark ? 70 : 22), rr - 2 * S);
-        dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : IM_COL32_WHITE, rr - 2 * S);
+        dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : COLRGB(0xF8, 0xF8, 0xFA), rr - 2 * S);
     }
     bool changed = false;
     for (int i = 0; i < n; ++i) {
