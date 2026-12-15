@@ -20,6 +20,7 @@
 #include "imgui_internal.h"
 #include "imgui_freetype.h"
 void molbertFontGamma(float g);   // third_party/imgui_freetype.cpp
+extern std::string g_importNote;   // brushimport.cpp: что из последнего набора не перенесено
 #include "stb_image.h"
 #include "stb_image_write.h"
 #ifdef _WIN32
@@ -1017,7 +1018,7 @@ static void dropFile(const std::string& p, float x, float y) {
     if (isBrushFile(p)) {   // GIMP, Krita, Procreate
         std::string err;
         int n = importBrushFile(p, err);
-        showToast(n ? "Добавлено кистей: " + std::to_string(n) + " — набор «" + app.brushSet + "»" : err);
+        showToast(n ? "Добавлено кистей: " + std::to_string(n) + " — набор «" + app.brushSet + "»" + (g_importNote.empty() ? "" : "\n" + g_importNote) : err);
         std::string keep = app.brushDir + "Imported/" + fileStem(p) + ext;
         if (n && !app.brushDir.empty() && keep != p) SDL_CopyFile(p.c_str(), keep.c_str());
         return;
@@ -1242,7 +1243,7 @@ static bool processDialogs() {
         case 11: {
             if (hasExt(p, ".abr")) importAbr(p);
             else if (hasExt(p, ".molbrush")) loadBrushes(p);
-            else { std::string err; int n = importBrushFile(p, err); showToast(n ? "Добавлено кистей: " + std::to_string(n) + " — набор «" + app.brushSet + "»" : err); }
+            else { std::string err; int n = importBrushFile(p, err); showToast(n ? "Добавлено кистей: " + std::to_string(n) + " — набор «" + app.brushSet + "»" + (g_importNote.empty() ? "" : "\n" + g_importNote) : err); }
             break;
         }
         case 12: importPalette(p); break;
@@ -1611,7 +1612,7 @@ void importAbr(const std::string& path) {
         b.minSize = 0;
         b.scatter = a.scatter;
         if (a.count > 1) { b.spray = true; b.sprCount = std::min(8, a.count); }
-        for (auto& u : a.unsupported) { b.unsupported += (b.unsupported.empty() ? "" : ", ") + u; ++missing[u]; }
+        for (auto& u : a.unsupported) { b.unsupported += (b.unsupported.empty() ? "" : "; ") + u; ++missing[u]; }
         app.brushes.push_back(b);
     }
     app.brushSet = setName;
@@ -2956,6 +2957,11 @@ int main(int argc, char** argv) {
     if (const char* rp = getenv("MOLBERT_REF")) refLoad(rp);   // для проверки окна-референса
     if (const char* pp = getenv("MOLBERT_PAL")) importPalette(pp);   // для проверки импорта палитр
     if (const char* ap = getenv("MOLBERT_ABR")) importAbr(ap);   // для проверки импорта кистей Photoshop
+    if (const char* ip = getenv("MOLBERT_IMPORT")) {   // для проверки импорта наборов Krita и др.
+        std::string err; int n = importBrushFile(ip, err);
+        SDL_Log("import: %d brushes%s%s", n, n ? "" : " — ", n ? "" : err.c_str());
+        if (!g_importNote.empty()) SDL_Log("import note: %s", g_importNote.c_str());
+    }
     else if (!app.refPath.empty()) {   // референс с прошлого раза
         SDL_PathInfo pi;
         bool col = app.panelCollapsed["ref"];
@@ -3268,6 +3274,24 @@ int main(int argc, char** argv) {
                 setColor(ink); stroke(2, 1200, 100);
                 stroke(4, 700, 300);   // ластик
                 stroke(2, 1400, 50); app.cv.undo();   // этот мазок отменён
+                if (const char* setp = getenv("MOLBERT_SETTEST")) {   // кисти набора: по мазку каждой (нажим 0→1→0, волна)
+                    app.cv.newDoc(2400, 1600, true);
+                    std::vector<int> ids;
+                    for (int i = 0; i < (int)app.brushes.size(); ++i) if (app.brushes[i].set.rfind(setp, 0) == 0) ids.push_back(i);
+                    int rows = 16, cols = std::max(1, ((int)ids.size() + rows - 1) / rows);
+                    float cw = 2400.f / cols;
+                    for (size_t k = 0; k < ids.size(); ++k) {
+                        selectBrush(ids[k]);
+                        Brush bb = app.brushes[ids[k]];
+                        bb.size = std::min(bb.size, 46.f);
+                        float x0 = (k / rows) * cw + 30, y0 = 60 + (k % rows) * 96.f;
+                        app.cv.seedRandom(99u);
+                        app.cv.speedOverride = .3f;
+                        app.cv.beginStroke(bb, {x0, y0, .05f}, ink, tipTexture(bb.tip));
+                        for (int j = 1; j <= 120; ++j) { float t = j / 120.f; app.cv.moveStroke({x0 + t * (cw - 80), y0 + std::sin(t * 9.f) * 22, std::sin(t * 3.14f)}); }
+                        app.cv.endStroke();
+                    }
+                }
                 if (getenv("MOLBERT_ABRTEST")) {   // кисти из .abr: чистый холст, мазки разным нажимом и направлением
                     app.cv.addLayer();
                     int k = 0;

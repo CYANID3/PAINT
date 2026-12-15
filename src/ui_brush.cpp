@@ -665,7 +665,10 @@ static void bsDynamics(Brush& b) {
             const char* inName1 = s == DS_RANDOM ? "случайное 1" : s == DS_DISTANCE || s == DS_TIME ? "в конце шкалы" : "при максимуме";
             slider((std::string("Значение ") + inName).c_str(), &L.lo, lo, hi, fmt, L.lo, "Значение параметра, когда источник на нуле");
             slider((std::string("Значение ") + inName1).c_str(), &L.hi, lo, hi, fmt, L.hi, "Значение параметра, когда источник на максимуме");
-            if (s != DS_RANDOM) slider("Кривая", &L.curve, .25f, 4, L.curve > .97f && L.curve < 1.03f ? "прямая" : "%.2f", L.curve,
+            if (L.np >= 2) {
+                hint("Кривая отклика — по точкам из файла кисти.");
+                if (pushButton("Заменить простой кривой", ImGui::GetContentRegionAvail().x)) L.np = 0;
+            } else if (s != DS_RANDOM) slider("Кривая", &L.curve, .25f, 4, L.curve > .97f && L.curve < 1.03f ? "прямая" : "%.2f", L.curve,
                                        "Меньше 1 — меняется уже в начале, больше 1 — к концу", true);
             if (s == DS_DISTANCE) slider("Длина шкалы", &L.range, 1, 1000, "%.0f отпеч.", L.range, "Через сколько отпечатков от начала мазка источник доходит до максимума", true);
             if (s == DS_TIME) slider("Длина шкалы", &L.range, .1f, 20, "%.1f с", L.range, "Через сколько секунд от начала мазка источник доходит до максимума", true);

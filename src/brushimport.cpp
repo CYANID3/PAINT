@@ -1,6 +1,8 @@
 // Импорт кистей из других программ. Переносится форма отпечатка; поведение (нажим, интервал) подбирается похожим.
 //   GIMP .gbr / .gih            — формы кистей
-//   Krita .bundle               — ZIP: формы из brushes/ (.gbr, .gih, .png)
+//   Krita .bundle               — ZIP: пресеты paintoppresets/*.kpp (движок pixel/paintbrush) с формами из brushes/;
+//                                  без пресетов — только формы
+//   Krita .kpp                  — один пресет (формы-картинки берутся из папки рядом, если есть)
 //   Procreate .brushset / .brush — ZIP: Shape.png каждой кисти (белое — краска)
 //   Картинки и папки картинок   — например, SAI: brushtex / elemap (.bmp) — каждая картинка становится кистью
 #include "app.h"
@@ -12,9 +14,13 @@
 #include <map>
 
 void selectBrush(int i);
+std::string g_importNote;   // что из последнего набора не перенесено целиком (пресеты чужих движков и т. п.)
 
 namespace {
-struct Tip { std::string name; int w = 0, h = 0; std::vector<uint8_t> a; float spacing = -1; bool color = false; std::vector<uint8_t> rgba; };
+struct Tip {
+    std::string name; int w = 0, h = 0; std::vector<uint8_t> a; float spacing = -1; bool color = false; std::vector<uint8_t> rgba;
+    bool hasBrush = false; Brush brush;   // настройки кисти из файла (пресет Krita) — без своих добавок
+};
 
 std::string lower(std::string s) { for (char& c : s) c = (char)std::tolower((unsigned char)c); return s; }
 bool ends(const std::string& s, const char* e) { std::string l = lower(s); size_t n = std::strlen(e); return l.size() >= n && l.compare(l.size() - n, n, e) == 0; }
@@ -82,6 +88,223 @@ bool fromImage(const uint8_t* d, size_t n, Tip& t, bool whiteIsPaint) {
         t.a[i] = opaque ? (uint8_t)(whiteIsPaint ? lum : 255 - lum) : p[3];
     }
     stbi_image_free(img);
+    return true;
+}
+
+// ---------------------------------------------------------------- Krita: пресеты .kpp
+// .kpp — PNG-превью, в текстовом фрагменте «preset» — XML: <Preset paintopid="…"><param name="…"><![CDATA[…]]></param>…
+// Движок pixel (paintbrush): форма в brush_definition (auto_brush — круг с затуханием, png/gbr_brush — картинка),
+// опции «Pressure<Опция>» = включена, <Опция>Sensor — источники с кривыми, <Опция>Value — сила, curveMode 0 — умножение.
+std::string pngText(const std::vector<uint8_t>& png, const char* key) {
+    size_t p = 8;
+    while (p + 12 <= png.size()) {
+        uint32_t len = uint32_t(png[p]) << 24 | uint32_t(png[p + 1]) << 16 | uint32_t(png[p + 2]) << 8 | png[p + 3];
+        if (p + 12 + len > png.size()) break;
+        const char* t = (const char*)&png[p + 4];
+        const char* c = (const char*)&png[p + 8];
+        std::string k(c, strnlen(c, len));
+        if (k == key && len > k.size() + 1) {
+            const char* v = c + k.size() + 1;
+            size_t vn = len - k.size() - 1;
+            if (!std::memcmp(t, "tEXt", 4)) return std::string(v, vn);
+            bool z = !std::memcmp(t, "zTXt", 4);
+            if (!std::memcmp(t, "iTXt", 4)) {   // флаг сжатия, метод, язык\0, перевод ключа\0, текст
+                bool comp = vn > 0 && v[0];
+                size_t q = 2;
+                while (q < vn && v[q]) ++q;
+                ++q;
+                while (q < vn && v[q]) ++q;
+                ++q;
+                if (q > vn) return {};
+                if (!comp) return std::string(v + q, vn - q);
+                v += q; vn -= q; z = true;
+                int outn = 0;
+                char* o = stbi_zlib_decode_malloc(v, (int)vn, &outn);
+                std::string s = o ? std::string(o, outn) : std::string();
+                free(o);
+                return s;
+            }
+            if (z && vn > 1) {
+                int outn = 0;
+                char* o = stbi_zlib_decode_malloc(v + 1, (int)vn - 1, &outn);
+                std::string s = o ? std::string(o, outn) : std::string();
+                free(o);
+                return s;
+            }
+        }
+        p += 12 + len;
+    }
+    return {};
+}
+std::string xmlParam(const std::string& xml, const std::string& name) {
+    std::string tag = "name=\"" + name + "\"";
+    size_t p = xml.find(tag);
+    if (p == std::string::npos) return {};
+    size_t a = xml.find("<![CDATA[", p), e = xml.find("</param>", p);
+    if (a == std::string::npos || e == std::string::npos || a > e) return {};
+    a += 9;
+    size_t b = xml.rfind("]]>", e);
+    std::string v = b != std::string::npos && b >= a ? xml.substr(a, b - a) : std::string();
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\n' || v.back() == '\r')) v.pop_back();
+    while (!v.empty() && (v[0] == ' ' || v[0] == '\n')) v.erase(0, 1);
+    return v;
+}
+std::string xmlAttr(const std::string& s, const char* a, size_t from = 0, size_t to = std::string::npos) {
+    std::string k = std::string(" ") + a + "=\"";
+    size_t p = s.find(k, from);
+    if (p == std::string::npos || p >= to) return {};
+    p += k.size();
+    size_t e = s.find('"', p);
+    return e == std::string::npos ? std::string() : s.substr(p, e - p);
+}
+bool xmlTrue(const std::string& v) { return v == "true" || v == "1"; }
+float xmlNum(const std::string& v, float d) { return v.empty() ? d : (float)std::atof(v.c_str()); }
+
+// Кривая Krita «x,y;x,y;» → точки связи (не больше 8: лишние прореживаются равномерно).
+void kCurve(const std::string& s, DynLink& L) {
+    std::vector<std::pair<float, float>> pts;
+    const char* c = s.c_str();
+    float x, y; int used = 0;
+    while (std::sscanf(c, "%f,%f;%n", &x, &y, &used) == 2 && used > 0) { pts.push_back({x, y}); c += used; }
+    if (pts.size() < 2) { L.np = 0; return; }
+    bool linear = pts.size() == 2 && pts[0].first == 0 && pts[0].second == 0 && pts[1].first == 1 && pts[1].second == 1;
+    if (linear) { L.np = 0; return; }
+    int n = (int)std::min<size_t>(8, pts.size());
+    for (int i = 0; i < n; ++i) {
+        size_t k = n == (int)pts.size() ? i : (size_t)std::lround(i * (pts.size() - 1) / double(n - 1));
+        L.cx[i] = pts[k].first; L.cy[i] = pts[k].second;
+    }
+    L.np = (uint8_t)n;
+}
+
+struct KSensor { std::string id, curve; float length = 0, offset = 0; };
+std::vector<KSensor> kSensors(const std::string& sx) {
+    std::vector<KSensor> out;
+    auto one = [&](size_t from, size_t to) {
+        KSensor s;
+        s.id = xmlAttr(sx, "id", from, to);
+        size_t c = sx.find("<curve>", from);
+        if (c != std::string::npos && c < to) { size_t e = sx.find("</curve>", c); if (e != std::string::npos) s.curve = sx.substr(c + 7, e - c - 7); }
+        s.length = xmlNum(xmlAttr(sx, "length", from, to), 0);
+        s.offset = xmlNum(xmlAttr(sx, "angleOffset", from, to), 0);
+        out.push_back(s);
+    };
+    std::string id = xmlAttr(sx, "id");
+    if (id == "sensorslist") {
+        for (size_t p = sx.find("<ChildSensor"); p != std::string::npos; p = sx.find("<ChildSensor", p + 1)) {
+            size_t e = sx.find("</ChildSensor>", p), e2 = sx.find("/>", p);
+            size_t end = e != std::string::npos ? e : e2;
+            one(p, end == std::string::npos ? sx.size() : end + 1);
+        }
+    } else if (!id.empty()) one(0, sx.size());
+    return out;
+}
+
+// Пресет Krita → кисть. Ничего не добавляется сверх пресета; чего движок не умеет — в unsupported.
+bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<uint8_t>>& files, Tip& t, std::string& why) {
+    std::string op = xmlAttr(xml, "paintopid");
+    Brush& b = t.brush;
+    std::vector<std::string> uns;
+    auto unsup = [&](const std::string& s) { if (std::find(uns.begin(), uns.end(), s) == uns.end()) uns.push_back(s); };
+    if (op == "colorsmudge") { b.kind = K_MIX; unsup("движок Krita «Color Smudge» перенесён как смешивающая кисть Molbert (приблизительно)"); }
+    else if (op != "paintbrush") { why = op; return false; }
+    t.name = xmlAttr(xml, "name");
+    b.flow = 1; b.op = 1; b.stab = 0; b.dyn = Dynamics{}; b.dyn.custom = true; b.ps = b.po = false; b.minSize = 0;
+    // форма
+    std::string bd = xmlParam(xml, "brush_definition");
+    std::string type = xmlAttr(bd, "type");
+    float rad2deg = 57.29578f;
+    b.sp = std::clamp(xmlNum(xmlAttr(bd, "spacing"), .1f), .005f, 10.f);
+    if (xmlTrue(xmlAttr(bd, "useAutoSpacing"))) unsup("автоинтервал");
+    b.angle = -xmlNum(xmlAttr(bd, "angle"), 0) * rad2deg;   // Krita: радианы, против часовой
+    if (type == "auto_brush") {
+        size_t mg = bd.find("<MaskGenerator");
+        float d = xmlNum(xmlAttr(bd, "diameter", mg), 40);
+        b.size = std::clamp(d, 1.f, 120.f);
+        b.ratio = std::clamp(xmlNum(xmlAttr(bd, "ratio", mg), 1), .02f, 1.f);
+        float hf = xmlNum(xmlAttr(bd, "hfade", mg), 1), vf = xmlNum(xmlAttr(bd, "vfade", mg), 1);
+        b.hard = std::clamp((hf + vf) * .5f, 0.f, .99f);
+        if (xmlAttr(bd, "type", mg) == "rect") unsup("прямоугольная форма");
+        if (xmlNum(xmlAttr(bd, "spikes", mg), 2) > 2) unsup("лучи формы (spikes)");
+        std::string mid = xmlAttr(bd, "id", mg);
+        if (!mid.empty() && mid != "default" && mid != "gauss") unsup("профиль края «" + mid + "»");
+        if (xmlNum(xmlAttr(bd, "density"), 1) < 1) unsup("плотность формы");
+        if (xmlNum(xmlAttr(bd, "randomness"), 0) > 0) unsup("случайность формы");
+    } else if (type == "png_brush" || type == "gbr_brush") {
+        std::string fn = xmlAttr(bd, "filename");
+        auto it = files.find(lower(fn));
+        if (it == files.end()) { why = "нет формы " + fn; return false; }
+        Tip img;
+        const auto& f = it->second;
+        bool ok = false;
+        if (ends(fn, ".png")) ok = fromImage(f.data(), f.size(), img, false);
+        else if (ends(fn, ".gbr")) ok = parseGbr(f.data(), f.size(), img);
+        else if (ends(fn, ".gih")) { std::vector<Tip> fr; if (parseGih(f.data(), f.size(), fr, fn) && !fr.empty()) { img = std::move(fr[0]); ok = true; } unsup("анимированная форма (.gih): только первый кадр"); }
+        if (!ok) { why = "форма " + fn + " не читается"; return false; }
+        t.w = img.w; t.h = img.h; t.a = std::move(img.a); t.color = img.color; t.rgba = std::move(img.rgba);
+        float scale = xmlNum(xmlAttr(bd, "scale"), 1);
+        b.size = std::clamp(std::max(t.w, t.h) * scale, 1.f, 120.f);
+        if (xmlAttr(bd, "ColorAsMask") == "0" && t.color) b.keep = true;   // цветная картинка без маски — штамп в своих цветах
+        if (xmlNum(xmlAttr(bd, "BrightnessAdjustment"), 0) != 0 || xmlNum(xmlAttr(bd, "ContrastAdjustment"), 0) != 0) unsup("яркость/контраст формы");
+    } else { why = "форма «" + type + "»"; return false; }
+    // опции с датчиками
+    auto option = [&](const std::string& name, int par, bool angleLike) {
+        if (!xmlTrue(xmlParam(xml, "Pressure" + name))) return;
+        float v = std::clamp(xmlNum(xmlParam(xml, name + "Value"), 1), 0.f, 1.f);
+        bool same = xmlParam(xml, name + "UseSameCurve") != "false";
+        std::string common = xmlParam(xml, name + "commonCurve");
+        if (xmlNum(xmlParam(xml, name + "curveMode"), 0) != 0) unsup(name + ": сложение датчиков не умножением");
+        for (auto& s : kSensors(xmlParam(xml, name + "Sensor"))) {
+            int src = -1;
+            if (s.id == "pressure" || s.id == "pressurein") src = DS_PRESSURE;
+            else if (s.id == "fuzzy") src = DS_RANDOM;
+            else if (s.id == "speed") src = DS_SPEED;
+            else if (s.id == "distance" || s.id == "fade") src = DS_DISTANCE;
+            else if (s.id == "time") src = DS_TIME;
+            else if (s.id == "drawingangle") src = DS_DIRECTION;
+            else if (s.id == "rotation") src = DS_ROTATION;
+            else if (s.id == "ascension" || s.id == "tiltdirection") src = DS_AZIMUTH;
+            else if (s.id == "declination" || s.id == "tiltelevation") src = DS_TILT;
+            if (src < 0) { unsup(name + ": датчик «" + s.id + "»"); continue; }
+            DynLink L; L.on = true;
+            kCurve(same ? common : s.curve, L);
+            if (angleLike) {
+                if (dynIsAngleSrc(src)) { b.dyn.l[par][src].on = true; b.angle -= s.offset; continue; }   // следовать за направлением / пером
+                L.lo = 0; L.hi = -360 * v;
+            } else { L.lo = 1 - v; L.hi = 1; }
+            if (src == DS_DISTANCE) L.range = s.length > 0 ? s.length / std::max(1.f, b.size * b.sp) : 50;   // длина в пикселях → в отпечатках
+            if (src == DS_TIME) L.range = s.length > 0 ? s.length / 1000.f : 2;
+            b.dyn.l[par][src] = L;
+        }
+    };
+    option("Size", DP_SIZE, false);
+    option("Opacity", DP_OPACITY, false);
+    option("Flow", DP_FLOW, false);
+    option("Rotation", DP_ANGLE, true);
+    option("Ratio", DP_RATIO, false);
+    if (xmlTrue(xmlParam(xml, "PressureScatter"))) {
+        b.scatter = std::clamp(xmlNum(xmlParam(xml, "ScatterValue"), 1), 0.f, 10.f);
+        unsup("разброс: в Krita — по осям X/Y, в Molbert — по кругу");
+        option("Scatter", DP_SCATTER, false);
+    }
+    if (xmlTrue(xmlParam(xml, "PressureSpacing"))) option("Spacing", DP_SPACING, false);
+    for (const char* o : {"Mirror", "Sharpness", "Softness", "h", "s", "v", "Darken", "Mix", "Rate", "Texture/Strength/"})
+        if (xmlTrue(xmlParam(xml, std::string("Pressure") + o))) {
+            std::string n = o;
+            unsup(n == "Mirror" ? "случайное отражение" : n == "Texture/Strength/" ? "текстура" : n == "h" || n == "s" || n == "v" ? "оттенок/насыщенность/яркость (HSV)" : n == "Darken" ? "затемнение" : n == "Rate" ? "скорость аэрографа" : n == "Mix" ? "смешивание цвета" : "резкость/мягкость");
+        }
+    if (xmlTrue(xmlParam(xml, "Texture/Pattern/Enabled"))) unsup("текстура");
+    if (xmlTrue(xmlParam(xml, "MaskingBrush/Enabled"))) unsup("маскирующая (двойная) кисть");
+    if (xmlTrue(xmlParam(xml, "PaintOpSettings/isAirbrushing"))) unsup("аэрограф (накопление при удержании)");
+    std::string comp = xmlParam(xml, "CompositeOp");
+    if (comp == "erase" || xmlTrue(xmlParam(xml, "EraserMode"))) b.erase = true;
+    else if (!comp.empty() && comp != "normal") unsup("режим наложения «" + comp + "»");
+    std::string cs = xmlParam(xml, "ColorSource/Type");
+    if (!cs.empty() && cs != "plain") unsup("источник цвета «" + cs + "»");
+    b.ps = b.dyn.l[DP_SIZE][DS_PRESSURE].on;
+    b.po = b.dyn.l[DP_OPACITY][DS_PRESSURE].on || b.dyn.l[DP_FLOW][DS_PRESSURE].on;
+    for (auto& u : uns) b.unsupported += (b.unsupported.empty() ? "" : "; ") + u;
+    t.hasBrush = true;
     return true;
 }
 
@@ -156,6 +379,13 @@ int addTips(std::vector<Tip>& tips, const std::string& setBase0) {
     for (size_t i = 0; i < tips.size() && i < 200; ++i) {
         Tip& t = tips[i];
         int W = t.w, H = t.h;
+        if (t.hasBrush && (W <= 0 || H <= 0)) {   // круглая кисть из пресета — без картинки
+            Brush b = t.brush;
+            b.name = t.name.empty() ? setName + " " + std::to_string(i + 1) : t.name;
+            b.set = setName; b.tip.clear();
+            app.brushes.push_back(b);
+            continue;
+        }
         float sc = std::min(1.f, 4096.f / std::max(W, H));   // форма — в исходном разрешении
         int w2 = std::max(1, (int)std::lround(W * sc)), h2 = std::max(1, (int)std::lround(H * sc)), N = std::max(w2, h2);
         std::vector<uint8_t> img(size_t(N) * N * 4, 0);
@@ -175,6 +405,13 @@ int addTips(std::vector<Tip>& tips, const std::string& setBase0) {
         char fn[96];
         std::snprintf(fn, sizeof fn, "imp_%08x_%zu.png", hh, i);
         if (!stbi_write_png((app.shapeDir + fn).c_str(), N, N, 4, img.data(), N * 4)) continue;
+        if (t.hasBrush) {   // пресет: настройки — ровно из файла
+            Brush b = t.brush;
+            b.name = t.name.empty() ? setName + " " + std::to_string(i + 1) : t.name;
+            b.set = setName; b.tip = fn;
+            app.brushes.push_back(b);
+            continue;
+        }
         Brush b;
         b.name = t.name.empty() ? setName + " " + std::to_string(i + 1) : t.name;
         b.set = setName; b.tip = fn;
@@ -190,6 +427,30 @@ int addTips(std::vector<Tip>& tips, const std::string& setBase0) {
     return added;
 }
 
+// Что из файла не перенесено: «что — у скольких кистей», и пресеты, которые пропущены целиком.
+std::string unsupportedReport(int first, const std::map<std::string, int>& skipped) {
+    std::map<std::string, int> cnt;
+    for (int i = first; i < (int)app.brushes.size(); ++i) {
+        const std::string& u = app.brushes[i].unsupported;
+        for (size_t a = 0; a < u.size();) {
+            size_t e = u.find("; ", a);
+            std::string item = u.substr(a, e == std::string::npos ? std::string::npos : e - a);
+            if (!item.empty()) ++cnt[item];
+            if (e == std::string::npos) break;
+            a = e + 2;
+        }
+    }
+    std::string o;
+    int k = 0;
+    for (auto& c : cnt) { if (k++ == 5) { o += "…"; break; } o += (o.empty() ? "" : "; ") + c.first + " (" + std::to_string(c.second) + ")"; }
+    std::string sk;
+    for (auto& s : skipped) sk += (sk.empty() ? "" : "; ") + s.first + " (" + std::to_string(s.second) + ")";
+    std::string r;
+    if (!o.empty()) r += "Не перенесено (движок пока не умеет): " + o + ".";
+    if (!sk.empty()) r += (r.empty() ? "" : "\n") + std::string("Пропущены пресеты других движков: ") + sk + ".";
+    return r;
+}
+
 bool isImage(const std::string& f) {
     for (const char* e : {".png", ".bmp", ".jpg", ".jpeg", ".tga", ".gif", ".psd"}) if (ends(f, e)) return true;
     return false;
@@ -197,12 +458,13 @@ bool isImage(const std::string& f) {
 }   // namespace
 
 bool isBrushFile(const std::string& p) {
-    for (const char* e : {".gbr", ".gih", ".bundle", ".brushset", ".brush"}) if (ends(p, e)) return true;
+    for (const char* e : {".gbr", ".gih", ".bundle", ".brushset", ".brush", ".kpp"}) if (ends(p, e)) return true;
     return false;
 }
 
 // Файл кистей (не .abr и не .molbrush — те отдельно). Возвращает число добавленных кистей; err — понятная причина.
 int importBrushFile(const std::string& path, std::string& err) {
+    g_importNote.clear();
     size_t n = 0;
     void* raw = SDL_LoadFile(path.c_str(), &n);
     if (!raw) { err = "Не удалось открыть файл"; return 0; }
@@ -222,6 +484,34 @@ int importBrushFile(const std::string& path, std::string& err) {
         std::vector<ZipEntry> es;
         if (!zipList(d, es)) { err = "Файл повреждён или это не архив кистей"; return 0; }
         bool procreate = !ends(path, ".bundle");
+        if (!procreate) {   // Krita: сначала пресеты (настройки + форма), формы без пресетов — только если пресетов нет
+            std::map<std::string, std::vector<uint8_t>> files;
+            for (auto& e : es) {
+                std::string ln = lower(e.name);
+                if (ln.rfind("brushes/", 0) != 0) continue;
+                std::vector<uint8_t> f;
+                if (zipRead(d, e, f)) files[lower(e.name.substr(8))] = std::move(f);
+            }
+            std::map<std::string, int> skipped;
+            for (auto& e : es) {
+                std::string ln = lower(e.name);
+                if (ln.rfind("paintoppresets/", 0) != 0 || !ends(ln, ".kpp")) continue;
+                std::vector<uint8_t> f;
+                if (!zipRead(d, e, f)) continue;
+                std::string xml = pngText(f, "preset");
+                if (xml.empty()) { ++skipped["пресет не читается"]; continue; }
+                Tip t; std::string why;
+                if (kppToTip(xml, files, t, why)) tips.push_back(std::move(t));
+                else ++skipped[why];
+            }
+            if (!tips.empty()) {
+                int first = (int)app.brushes.size();
+                int added = addTips(tips, set);
+                if (!added) err = "Не удалось добавить кисти";
+                g_importNote = unsupportedReport(first, skipped);
+                return added;
+            }
+        }
         for (auto& e : es) {
             std::string ln = lower(e.name);
             std::vector<uint8_t> f;
@@ -241,6 +531,17 @@ int importBrushFile(const std::string& path, std::string& err) {
             }
         }
         if (tips.empty()) { err = procreate ? "В архиве Procreate не нашлось форм кистей" : "В наборе Krita нет форм кистей (кисти-формулы не переносятся)"; return 0; }
+    } else if (ends(path, ".kpp")) {   // один пресет Krita: форма-картинка в нём не хранится — подходит круглая кисть
+        std::string xml = pngText(d, "preset");
+        if (xml.empty()) { err = "Это не пресет Krita (.kpp)"; return 0; }
+        Tip t; std::string why;
+        std::map<std::string, std::vector<uint8_t>> none;
+        if (!kppToTip(xml, none, t, why)) { err = "Пресет Krita не перенесён: " + why + ". Перетащите весь набор .bundle"; return 0; }
+        int first = (int)app.brushes.size();
+        tips.push_back(std::move(t));
+        int added = addTips(tips, "Krita");
+        g_importNote = unsupportedReport(first, {});
+        return added;
     } else { err = "Этот формат кистей не поддерживается"; return 0; }
     int added = addTips(tips, set);
     if (!added) err = "Не удалось добавить кисти";

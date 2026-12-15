@@ -10,7 +10,7 @@ EXPECT = {
     "Динамика": {"size": "64", "spacing": "0.1", "angle": "-30", "ratio": "0.5", "flipY": "1", "scatter": "1.5",
                  "sprayCount": "3", "dynamics": "custom", "dyn.size.pressure": "0.2 1 1 1", "dyn.size.random": "0.7 1 1 1",
                  "dyn.opacity.pressure": "0 1 1 1", "dyn.angle.direction": "0 1 1 1", "dyn.hue.random": "-0.1 0.1 1 1",
-                 "unsupported": "текстура, двойная кисть"},
+                 "unsupported": "текстура; двойная кисть"},
     "Статичная": {"size": "64", "spacing": "0.25", "dynamics": "custom", "!dyn": ""},   # динамики в файле нет — и в кисти нет
     "Круглая": {"size": "30", "hardness": "0.4", "spacing": "0.15", "tip": ""},
 }

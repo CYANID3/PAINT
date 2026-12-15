@@ -18,7 +18,33 @@ struct DynLink {
     float lo = 0, hi = 1;   // значение при входе 0 и при входе 1
     float curve = 1;        // степень: <1 — быстрее растёт в начале, >1 — позже
     float range = 1;        // расстояние: отпечатков до входа 1; время: секунд
+    uint8_t np = 0;         // точки кривой отклика (как в Krita): np ≥ 2 — сплайн по точкам вместо степени
+    float cx[8] = {}, cy[8] = {};
 };
+
+// Естественный кубический сплайн по точкам (x по возрастанию, 0…1) — так кривые считает Krita; результат 0…1.
+inline float dynSpline(const DynLink& L, float x) {
+    int n = L.np;
+    if (n < 2) return x;
+    if (x <= L.cx[0]) return L.cy[0];
+    if (x >= L.cx[n - 1]) return L.cy[n - 1];
+    float m[8] = {}, c[8] = {}, d[8] = {};   // вторые производные: прогонка, на краях 0
+    for (int i = 1; i < n - 1; ++i) {
+        float h0 = L.cx[i] - L.cx[i - 1], h1 = L.cx[i + 1] - L.cx[i];
+        float a = h0, b = 2 * (h0 + h1), cc = h1;
+        float r = 6 * ((L.cy[i + 1] - L.cy[i]) / (h1 > 0 ? h1 : 1e-6f) - (L.cy[i] - L.cy[i - 1]) / (h0 > 0 ? h0 : 1e-6f));
+        float den = b - a * c[i - 1];
+        c[i] = cc / den; d[i] = (r - a * d[i - 1]) / den;
+    }
+    for (int i = n - 2; i >= 1; --i) m[i] = d[i] - c[i] * m[i + 1];
+    int k = 0;
+    while (k < n - 2 && x > L.cx[k + 1]) ++k;
+    float h = L.cx[k + 1] - L.cx[k];
+    if (h <= 0) return L.cy[k];
+    float t = (x - L.cx[k]) / h, u = 1 - t;
+    float y = u * L.cy[k] + t * L.cy[k + 1] + ((u * u * u - u) * m[k] + (t * t * t - t) * m[k + 1]) * h * h / 6;
+    return y < 0 ? 0.f : y > 1 ? 1.f : y;
+}
 
 struct Dynamics {
     bool custom = false;    // true — связи заданы явно (импорт, подробный редактор); false — выводятся из простых настроек кисти
@@ -92,7 +118,8 @@ inline float dynEval(const Dynamics& d, int p, const DynIn& in, R&& rnd, bool sk
         float x;
         if (!dynInput(s, in, L, rnd, x)) continue;
         x = x < 0 ? 0.f : x > 1 ? 1.f : x;
-        float y = L.lo + (L.hi - L.lo) * (L.curve == 1 ? x : std::pow(x, L.curve));
+        float cv = L.np >= 2 ? dynSpline(L, x) : L.curve == 1 ? x : std::pow(x, L.curve);
+        float y = L.lo + (L.hi - L.lo) * cv;
         if (p == DP_ANGLE) v += y * 3.14159265f / 180.f;
         else if (add) v += y;
         else v *= y;

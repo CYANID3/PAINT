@@ -95,8 +95,13 @@ std::string brushExtLines(const Brush& b) {
         for (int p = 0; p < DP_COUNT; ++p) for (int s = 0; s < DS_COUNT; ++s) {
             const DynLink& L = b.dyn.l[p][s];
             if (!L.on) continue;
-            std::snprintf(buf, sizeof buf, "dyn.%s.%s=%g %g %g %g\n", dynParKey(p), dynSrcKey(s), L.lo, L.hi, L.curve, L.range);
+            std::snprintf(buf, sizeof buf, "dyn.%s.%s=%g %g %g %g", dynParKey(p), dynSrcKey(s), L.lo, L.hi, L.curve, L.range);
             o += buf;
+            if (L.np >= 2) {   // точки кривой: x,y;x,y;
+                o += " ";
+                for (int i = 0; i < L.np; ++i) { std::snprintf(buf, sizeof buf, "%g,%g;", L.cx[i], L.cy[i]); o += buf; }
+            }
+            o += "\n";
         }
     }
     return o;
@@ -116,6 +121,16 @@ bool applyBrushExt(Brush& b, const std::string& k, const std::string& v) {
         if (p < 0 || s < 0) return true;   // неизвестная связь из более новой версии — пропускаем
         DynLink L; L.on = true;
         std::sscanf(v.c_str(), "%f %f %f %f", &L.lo, &L.hi, &L.curve, &L.range);
+        {   // необязательные точки кривой пятым словом
+            int sp = 0; size_t q = 0;
+            while (sp < 4 && q != std::string::npos) { q = v.find(' ', q); if (q != std::string::npos) { ++q; ++sp; } }
+            if (sp == 4 && q != std::string::npos) {
+                const char* c = v.c_str() + q;
+                float x, y; int used = 0;
+                while (L.np < 8 && std::sscanf(c, "%f,%f;%n", &x, &y, &used) == 2 && used > 0) { L.cx[L.np] = x; L.cy[L.np] = y; ++L.np; c += used; }
+                if (L.np < 2) L.np = 0;
+            }
+        }
         L.curve = std::clamp(L.curve, .1f, 10.f);
         b.dyn.l[p][s] = L;
     } else return false;
