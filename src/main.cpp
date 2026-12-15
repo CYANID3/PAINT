@@ -1495,6 +1495,21 @@ static bool saveBrushes(const std::string& path) {
 
 // Импорт кистей Photoshop: каждая картинка-отпечаток становится кистью с формой из картинки,
 // все — в новый набор с именем файла. Большие отпечатки уменьшаются до 512 px, чтобы кисть не тормозила.
+// Наборы кистей из Photoshop, GIMP и т. п. часто сохранены без динамики: отпечаток одного размера, не поворачивается,
+// с большим интервалом — на деле это штамп. Чтобы рисовать ими как кистью:
+//  размер и плотность от нажима пера; отпечаток поворачивается по ходу штриха (ворс ложится вдоль мазка);
+//  отпечатки идут часто — мазок сплошной, без «бусин»; краска набирается от повторных проходов.
+void importedBrushFeel(Brush& b) {
+    b.ps = true; b.minSize = .3f; b.pcurve = 1;
+    b.po = true;
+    b.follow = true;
+    b.angle = 90;   // длинная сторона отпечатка — поперёк штриха (как плоская кисть): полосы ворса тянутся вдоль мазка
+    b.sp = std::min(b.sp, .1f);
+    b.flow = .75f;  // не сплошь с первого касания — фактура отпечатка видна
+    b.jitter = std::max(b.jitter, .03f);   // лёгкое дрожание угла (±5°) — без ровной «ряби» от одинаковых отпечатков
+    b.single = false;
+}
+
 void importAbr(const std::string& path) {
     std::vector<AbrBrush> list;
     std::string err;
@@ -1536,12 +1551,14 @@ void importAbr(const std::string& path) {
         b.sp = a.spacing > 0 ? std::clamp(a.spacing, .02f, 3.f) : .25f;
         b.hard = 1; b.flow = 1; b.op = 1; b.stab = 0;
         b.ps = true; b.minSize = .5f; b.po = false;
-        if (a.hasPreset) {   // настройки пресета Photoshop: так кисть рисует, как задумал автор набора
-            b.ps = a.sizePressure; b.po = a.opPressure;
+        if (a.hasPreset) {   // настройки пресета Photoshop: угол, сплющенность, разброс — как задумал автор набора
             b.angle = a.angle != 0 ? -a.angle : 0.f;   // в Photoshop угол — против часовой стрелки
             b.ratio = std::clamp(a.roundness, .05f, 1.f);
-            b.follow = a.followDir; b.jitter = a.angleJitter; b.scatter = a.scatter;
+            b.jitter = a.angleJitter; b.scatter = a.scatter;
         }
+        bool hasDyn = a.hasPreset && (a.sizePressure || a.opPressure || a.followDir);
+        if (hasDyn) { b.ps = a.sizePressure; b.po = a.opPressure; b.follow = a.followDir; b.minSize = .3f; }
+        else importedBrushFeel(b);   // в наборе динамики нет — делаем кистью (нажим, поворот по штриху, сплошной мазок)
         app.brushes.push_back(b);
     }
     app.brushSet = setName;
@@ -3103,6 +3120,24 @@ int main(int argc, char** argv) {
                 setColor(ink); stroke(2, 1200, 100);
                 stroke(4, 700, 300);   // ластик
                 stroke(2, 1400, 50); app.cv.undo();   // этот мазок отменён
+                if (getenv("MOLBERT_ABRTEST")) {   // кисти из .abr: чистый холст, мазки разным нажимом и направлением
+                    app.cv.addLayer();
+                    int k = 0;
+                    for (int i = 0; i < (int)app.brushes.size() && k < 4; ++i) {
+                        if (app.brushes[i].tip.rfind("abr_", 0) != 0) continue;
+                        selectBrush(i);
+                        Brush bb = app.brushes[i];
+                        setColor(ink);
+                        float y0 = 250 + k * 330.f;
+                        app.cv.beginStroke(bb, {150, y0, .05f}, app.color, tipTexture(bb.tip));   // слабо → сильно → слабо, волной
+                        for (int j = 1; j <= 160; ++j) { float t = j / 160.f; app.cv.moveStroke({150 + t * 1300, y0 + std::sin(t * 9.f) * 90, std::sin(t * 3.14f)}); }
+                        app.cv.endStroke();
+                        app.cv.beginStroke(bb, {1700 + k * 160.f, 150, .2f}, app.color, tipTexture(bb.tip));   // вертикальный
+                        for (int j = 1; j <= 80; ++j) app.cv.moveStroke({1700 + k * 160.f, 150 + j * 16.f, .2f + .8f * j / 80.f});
+                        app.cv.endStroke();
+                        ++k; i += 3;
+                    }
+                }
                 if (const char* tipf = getenv("MOLBERT_TIP")) {   // кисть и штамп из картинки
                     loadTipFromImage(tipf, 1);
                     Brush& tb = app.brushes.back(); tb.follow = true; tb.scatter = .3f; tb.spray = true; tb.size = 70;

@@ -181,8 +181,8 @@ int addTips(std::vector<Tip>& tips, const std::string& setBase0) {
         b.size = std::clamp((float)std::max(W, H), 8.f, 120.f);   // начальный размер удобный, а не во весь отпечаток
         b.sp = t.spacing > 0 ? std::clamp(t.spacing, .02f, 3.f) : .2f;
         b.hard = 1; b.flow = 1; b.op = 1; b.stab = 0;
-        b.ps = true; b.minSize = .5f; b.po = false;
         b.keep = t.color;   // цветная форма — штамп в своих цветах
+        if (!b.keep) importedBrushFeel(b);   // одноцветная форма — кисть: нажим, поворот по штриху, сплошной мазок
         app.brushes.push_back(b);
     }
     int added = (int)app.brushes.size() - first;
