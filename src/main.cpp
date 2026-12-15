@@ -272,6 +272,43 @@ static GLuint patternTexture(const std::string& name, int& w, int& h) {
     return tex;
 }
 
+// Те же форма и узор в памяти процессора — для смешивающих кистей (палец, смешивание, размытие).
+// Правило маски — как в tipTexture и patternTexture: прозрачная картинка — по прозрачности, непрозрачная — тёмное = краска.
+static std::shared_ptr<const GrayMip> grayFromFile(const std::string& path, bool pattern) {
+    auto g = std::make_shared<GrayMip>();
+    size_t n = 0;
+    void* d = SDL_LoadFile(path.c_str(), &n);
+    if (!d) return g;
+    int w = 0, h = 0, c = 0;
+    uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4);
+    SDL_free(d);
+    if (!img) return g;
+    size_t N = size_t(w) * h;
+    bool opaque = true;
+    for (size_t i = 0; i < N && opaque; ++i) if (img[i * 4 + 3] < 250) opaque = false;
+    std::vector<uint8_t> m(N);
+    for (size_t i = 0; i < N; ++i) {
+        const uint8_t* p = img + i * 4;
+        float lum = p[0] * .3f + p[1] * .59f + p[2] * .11f, a = p[3] / 255.f;
+        m[i] = pattern ? (uint8_t)std::lround(lum * a + 255 * (1 - a)) : opaque ? (uint8_t)std::lround(255 - lum) : p[3];
+    }
+    stbi_image_free(img);
+    g->build(std::move(m), w, h);
+    return g;
+}
+static std::shared_ptr<const GrayMip> tipGray(const std::string& name) {
+    static std::map<std::string, std::shared_ptr<const GrayMip>> cache;
+    auto& e = cache[name];
+    if (!e) e = grayFromFile(app.shapeDir + name, false);
+    return e;
+}
+static std::shared_ptr<const GrayMip> patternGray(const std::string& name) {
+    static std::map<std::string, std::shared_ptr<const GrayMip>> cache;
+    auto& e = cache[name];
+    if (!e) e = grayFromFile(app.brushDir + "Patterns/" + name, true);
+    return e;
+}
+
 TipTex tipTexture(const std::string& name) {
     if (name.empty()) return {};
     auto it = app.tips.find(name);
@@ -3017,6 +3054,8 @@ int main(int argc, char** argv) {
     if (!app.cv.init()) SDL_Log("Шейдеры не собрались");
     app.cv.patternLoader = patternTexture;
     app.cv.tipLoader = tipTexture;
+    app.cv.tipGrayLoader = tipGray;
+    app.cv.patternGrayLoader = patternGray;
     app.cv.newDoc(app.newW, app.newH);
     generateStamps();
     checkRecovery();
@@ -3258,6 +3297,49 @@ int main(int argc, char** argv) {
         if (selftest) {
             ++frame; busy = 3;
             if (frame == 2 && getenv("MOLBERT_UI") && std::strcmp(getenv("MOLBERT_UI"), "fontSwitch") == 0) { app.uiFont = 3; app.showSettings = true; }   // смена шрифта на ходу
+            if (frame == 3 && getenv("MOLBERT_MIXREF")) {   // эталон смешивающих кистей: форма, сплющивание, поворот и текстура
+                const char* out = getenv("MOLBERT_MIXREF");
+                {   // узор для теста: крупные пятна, 32×32
+                    std::vector<uint8_t> pat(32 * 32 * 4);
+                    for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; ++x) {
+                        uint8_t v = ((x / 8 + y / 8) % 2) ? 255 : 40;
+                        uint8_t* o = &pat[(y * 32 + x) * 4]; o[0] = o[1] = o[2] = v; o[3] = 255;
+                    }
+                    SDL_CreateDirectory((app.brushDir + "Patterns").c_str());
+                    stbi_write_png((app.brushDir + "Patterns/test_checker.png").c_str(), 32, 32, 4, pat.data(), 32 * 4);
+                }
+                struct Row { int kind; const char* tip; float ratio, angle; bool tex; bool pigment; float mix; };
+                const Row rows[] = {{K_SMUDGE, "", 1, 0, false, false, .9f}, {K_SMUDGE, "", .25f, 45, false, false, .9f},
+                                    {K_SMUDGE, "stamp_leaf.png", 1, 0, false, false, .9f}, {K_SMUDGE, "", 1, 0, true, false, .9f},
+                                    {K_MIX, "stamp_leaf.png", 1, 0, false, true, .3f}, {K_MIX, "", .3f, -30, true, true, .3f},
+                                    {K_BLUR, "stamp_leaf.png", 1, 0, false, false, 1}, {K_PAINT, "", .3f, 60, false, true, .5f}};
+                int n = (int)(sizeof rows / sizeof rows[0]);
+                int H = n * 110 + 40;
+                app.cv.newDoc(1400, H, true);
+                const float cols[4][3] = {{.85f, .2f, .15f}, {.95f, .8f, .1f}, {.15f, .35f, .85f}, {.1f, .6f, .3f}};
+                Brush st; st.size = 70; st.hard = 1; st.sp = .05f; st.flow = 1; st.op = 1; st.ps = false; st.stab = 0;
+                for (int k = 0; k < 14; ++k) {   // цветные полосы — что размазывать
+                    float x = 80 + k * 90.f;
+                    app.cv.beginStroke(st, {x, 10, 1}, cols[k % 4], TipTex{});
+                    app.cv.moveStroke({x, (float)H - 10, 1});
+                    app.cv.endStroke();
+                }
+                float ink[3] = {.95f, .95f, .95f};
+                for (int r = 0; r < n; ++r) {
+                    Brush bb; bb.kind = rows[r].kind; bb.size = 60; bb.hard = .6f; bb.sp = .08f; bb.flow = 1; bb.op = 1;
+                    bb.ps = false; bb.po = false; bb.stab = 0; bb.tip = rows[r].tip; bb.ratio = rows[r].ratio; bb.angle = rows[r].angle;
+                    bb.pigment = rows[r].pigment; bb.mix = rows[r].mix; bb.persist = .7f;
+                    if (rows[r].tex) { bb.tex = "test_checker.png"; bb.texScale = 1; bb.texDepth = 1; bb.texMode = 0; }
+                    float y = 75 + r * 110.f;
+                    app.cv.beginStroke(bb, {60, y, 1}, ink, TipTex{});
+                    for (int j = 1; j <= 60; ++j) app.cv.moveStroke({60 + j * 21.f, y + std::sin(j * .1f) * 12, 1});
+                    app.cv.endStroke();
+                }
+                app.cv.update();
+                app.cv.saveImage(out, 0, 90, false);
+                SDL_Log("mixref: %d rows -> %s", n, out);
+                app.wantQuit = true;
+            } else
             if (frame == 3 && getenv("MOLBERT_STABREF")) {   // эталон пера: сглаживание линии и нажима, независимость от частоты событий
                 const char* out = getenv("MOLBERT_STABREF");
                 struct Row { int stab, mode, pstab; float hz; bool speed; };

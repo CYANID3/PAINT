@@ -106,7 +106,18 @@ struct Brush {
 // Так старые и стандартные кисти рисуют ровно как раньше, а подробный редактор начинает с того же.
 Dynamics legacyDynamics(const Brush& b);
 
-struct TipTex { GLuint mask = 0, color = 0; int w = 0, h = 0; };   // mask — один канал (R8, читается как белый с альфой), с уровнями детализации
+struct TipTex { GLuint mask = 0, color = 0; int w = 0, h = 0; };
+
+// Серая картинка с уровнями детализации — для кистей, которые считаются на процессоре (смешивание, палец, размытие):
+// форма отпечатка и узор текстуры читаются так же, как в шейдере.
+struct GrayMip {
+    std::vector<std::vector<uint8_t>> lv; std::vector<int> lw, lh;
+    void build(std::vector<uint8_t> base, int w, int h);
+    // u, v — доли размера; tpp — сколько точек картинки приходится на пиксель холста (выбор уровня); wrap — узор повторяется
+    float sample(float u, float v, float tpp, bool wrap) const;
+    int w() const { return lw.empty() ? 0 : lw[0]; }
+    int h() const { return lh.empty() ? 0 : lh[0]; }
+};   // mask — один канал (R8, читается как белый с альфой), с уровнями детализации
 
 struct FRect {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -413,6 +424,7 @@ public:
     // Узор текстуры кисти: имя файла → текстура (задаёт программа: где лежат узоры и как их грузить)
     std::function<GLuint(const std::string&, int&, int&)> patternLoader;
     std::function<TipTex(const std::string&)> tipLoader;   // форма второй кисти
+    std::function<std::shared_ptr<const GrayMip>(const std::string&)> tipGrayLoader, patternGrayLoader;   // те же форма и узор — для процессора
 private:
     GLuint spat = 0; int spatW = 1, spatH = 1;
     Tex dualTex; TipTex sdual; std::vector<Dab> pendingDual; float acc2 = 0;
@@ -423,7 +435,8 @@ private:
     Dynamics sd;                     // динамика текущего мазка
     int dabN = 0;                    // отпечатков с начала мазка
     uint64_t strokeMs = 0;
-    void cpuDab(float x, float y, float s, float a);
+    void cpuDab(float x, float y, float s, float a, float rot, float hd, float rq, float td);
+    std::shared_ptr<const GrayMip> ctip, cpat;   // форма и узор кисти для смешивающих кистей
     void seg(Pt to);
     void flushDabs();
     void composeLevel(int lo, int hi, int depth, Tex& dst, const Rect& r);

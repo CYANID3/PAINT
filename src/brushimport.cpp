@@ -222,8 +222,8 @@ bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<ui
     Brush& b = t.brush;
     std::vector<std::string> uns;
     auto unsup = [&](const std::string& s) { if (std::find(uns.begin(), uns.end(), s) == uns.end()) uns.push_back(s); };
-    if (op == "colorsmudge") { b.kind = K_MIX; unsup("движок Krita «Color Smudge» перенесён как смешивающая кисть Molbert (приблизительно)"); }
-    else if (op != "paintbrush") { why = op; return false; }
+    bool smudge = op == "colorsmudge";
+    if (op != "paintbrush" && !smudge) { why = op; return false; }
     t.name = xmlAttr(xml, "name");
     b.flow = 1; b.op = 1; b.stab = 0; b.dyn = Dynamics{}; b.dyn.custom = true; b.ps = b.po = false; b.minSize = 0;
     // форма
@@ -289,6 +289,29 @@ bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<ui
     option("Size", DP_SIZE, false);
     option("Opacity", DP_OPACITY, false);
     option("Flow", DP_FLOW, false);
+    if (smudge) {   // Krita Color Smudge: размазывание (smearing) — палец, размывание (dulling) — смешивание с краской кисти
+        int mode = (int)xmlNum(xmlParam(xml, "SmudgeRateMode"), 0);
+        bool colorOn = xmlTrue(xmlParam(xml, "PressureColorRate"));
+        float cr = colorOn ? std::clamp(xmlNum(xmlParam(xml, "ColorRateValue"), 1), 0.f, 1.f) : 0.f;
+        b.pigment = false;   // смешивание Krita — по цвету, без модели красок
+        if (mode == 0) {
+            b.kind = K_SMUDGE; b.mix = 1; b.persist = 0;   // каждый отпечаток тянет краску с места предыдущего
+            if (cr > 0) unsup("Color Smudge: подмешивание цвета кисти при размазывании");
+        } else {
+            b.kind = K_MIX; b.mix = cr; b.persist = 0;     // размывание: средний цвет под кистью + доля цвета кисти
+            unsup("Color Smudge: радиус пробы цвета (в Molbert — по размеру кисти)");
+        }
+        if (xmlTrue(xmlParam(xml, "PressureSmudgeRate"))) {   // сила размазывания → плотность отпечатка, с теми же датчиками
+            if (b.dyn.any(DP_FLOW)) unsup("Color Smudge: сила размазывания и поток вместе (взят поток)");
+            else option("SmudgeRate", DP_FLOW, false);
+        }
+        if (colorOn && xmlParam(xml, "ColorRateUseCurve") == "true" && !xmlParam(xml, "ColorRateSensor").empty())
+            unsup("Color Smudge: доля цвета кисти по датчикам (взято постоянное значение)");
+        if (xmlTrue(xmlParam(xml, "PressurePaintThickness")) || xmlTrue(xmlParam(xml, "PressureOverlay")))
+            unsup("Color Smudge: толщина краски / режим наложения поверх");
+        if (xmlTrue(xmlParam(xml, "PressureGradient"))) unsup("Color Smudge: цвет из градиента");
+        if (xmlTrue(xmlParam(xml, "PressureSmudgeRadius")) && mode == 0) unsup("Color Smudge: радиус размазывания");
+    }
     option("Rotation", DP_ANGLE, true);
     option("Ratio", DP_RATIO, false);
     if (xmlTrue(xmlParam(xml, "PressureScatter"))) {

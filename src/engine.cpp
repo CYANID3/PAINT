@@ -530,7 +530,7 @@ void Canvas::emit(float x, float y, float s, float a, float rot, float hd, float
         box.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
         dirty.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
         if (selStroke) { selDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
-        else if (cpu) { cpuDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
+        else if (cpu) { cpuDab(xs[i], ys[i], s, a, rs[i], hd, rq, td); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
         else pending.push_back({xs[i], ys[i], s, a, rs[i], dcol[0], dcol[1], dcol[2], hd, rq, td});
     }
 }
@@ -688,20 +688,97 @@ void Canvas::ensureTiles(int x0, int y0, int x1, int y1) {
         }
 }
 
-void Canvas::cpuDab(float x, float y, float s, float a) {
+void GrayMip::build(std::vector<uint8_t> base, int w, int h) {
+    lv.clear(); lw.clear(); lh.clear();
+    if (w <= 0 || h <= 0 || base.size() < size_t(w) * h) return;
+    lv.push_back(std::move(base)); lw.push_back(w); lh.push_back(h);
+    while (lw.back() > 1 || lh.back() > 1) {   // каждый уровень — среднее 2×2 предыдущего
+        int pw = lw.back(), ph = lh.back(), nw = std::max(1, pw / 2), nh = std::max(1, ph / 2);
+        const auto& p = lv.back();
+        std::vector<uint8_t> n(size_t(nw) * nh);
+        for (int y = 0; y < nh; ++y) for (int x = 0; x < nw; ++x) {
+            int x0 = std::min(pw - 1, x * 2), x1 = std::min(pw - 1, x * 2 + 1), y0 = std::min(ph - 1, y * 2), y1 = std::min(ph - 1, y * 2 + 1);
+            n[size_t(y) * nw + x] = (uint8_t)((p[size_t(y0) * pw + x0] + p[size_t(y0) * pw + x1] + p[size_t(y1) * pw + x0] + p[size_t(y1) * pw + x1] + 2) / 4);
+        }
+        lv.push_back(std::move(n)); lw.push_back(nw); lh.push_back(nh);
+    }
+}
+
+float GrayMip::sample(float u, float v, float tpp, bool wrap) const {
+    if (lv.empty()) return 1.f;
+    int L = tpp > 1 ? std::min((int)lv.size() - 1, (int)std::floor(std::log2(tpp))) : 0;
+    int W = lw[L], H = lh[L];
+    const uint8_t* d = lv[L].data();
+    float fx = u * W - .5f, fy = v * H - .5f;
+    int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
+    float tx = fx - x0, ty = fy - y0;
+    auto at = [&](int x, int y) -> float {
+        if (wrap) { x %= W; if (x < 0) x += W; y %= H; if (y < 0) y += H; }
+        else { if (x < 0 || y < 0 || x >= W || y >= H) return 0.f; }   // за краем формы — пусто (как CLAMP_TO_EDGE у прозрачной рамки)
+        return d[size_t(y) * W + x];
+    };
+    float a = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * tx;
+    float b = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * tx;
+    return (a + (b - a) * ty) / 255.f;
+}
+
+// Наложение маски p на плотность a — те же режимы, что blendA в шейдере отпечатка.
+static float blendMaskA(float a, float p, int m) {
+    switch (m) {
+    case 1: return std::clamp(a - (1 - p), 0.f, 1.f);
+    case 2: return p <= 0 ? 0.f : std::clamp(1 - (1 - a) / p, 0.f, 1.f);
+    case 3: return std::min(a, p);
+    case 4: return a < .5f ? 2 * a * p : 1 - 2 * (1 - a) * (1 - p);
+    case 5: return p >= 1 ? 1.f : std::clamp(a / (1 - p), 0.f, 1.f);
+    case 6: return std::clamp(a + p - 1, 0.f, 1.f);
+    case 7: return a + p >= 1 ? 1.f : 0.f;
+    default: return a * p;
+    }
+}
+
+void Canvas::cpuDab(float x, float y, float s, float a, float rot, float hd, float rq, float td) {
     float rad = s * .5f;
     if (rad < .75f) rad = .75f;
-    int x0 = std::max(0, (int)std::floor(x - rad)), x1 = std::min(w, (int)std::ceil(x + rad));
-    int y0 = std::max(0, (int)std::floor(y - rad)), y1 = std::min(h, (int)std::ceil(y + rad));
+    float ratio = std::clamp(rq >= 0 ? rq : sb.ratio, .02f, 1.f);
+    bool round = !ctip && ratio >= .999f;
+    float ext = round ? rad : rad * 1.415f;   // повёрнутый квадрат формы выходит за круг
+    int x0 = std::max(0, (int)std::floor(x - ext)), x1 = std::min(w, (int)std::ceil(x + ext));
+    int y0 = std::max(0, (int)std::floor(y - ext)), y1 = std::min(h, (int)std::ceil(y + ext));
     if (x1 <= x0 || y1 <= y0) return;
     const int WD = pigOn ? pig::W : 4;
-    float hard = std::clamp(sb.hard, 0.f, .99f);
+    float hard = std::clamp(hd >= 0 ? hd : sb.hard, 0.f, .99f);
+    float cr = std::cos(rot), sr = std::sin(rot);
+    float fxS = sb.flipX ? -1.f : 1.f, fyS = sb.flipY ? -1.f : 1.f;
+    float tpp = ctip ? std::max(ctip->w(), ctip->h()) / std::max(1.f, s) : 1.f;   // точек формы на пиксель холста
+    bool texOn = cpat && !sb.tex.empty() && td > 0;
+    float pscale = std::max(.05f, sb.texScale);
+    // Форма отпечатка — как в шейдере: точка холста → координаты отпечатка (поворот, сплющивание, отражение) → форма × текстура
     auto maskAt = [&](int px, int py) {
-        float d = std::hypot(px + .5f - x, py + .5f - y) / rad;
-        if (d >= 1) return 0.f;
-        if (d <= hard) return 1.f;
-        float t = (d - hard) / (1 - hard);
-        return 1 - t * t * (3 - 2 * t);   // смешивающим кистям мягкий спад не нужен: иначе мазок полосатит
+        float dx = px + .5f - x, dy = py + .5f - y;
+        float m;
+        if (round) {
+            float d = std::hypot(dx, dy) / rad;
+            if (d >= 1) return 0.f;
+            if (d <= hard) m = 1.f;
+            else { float t = (d - hard) / (1 - hard); m = 1 - t * t * (3 - 2 * t); }   // смешивающим кистям мягкий спад не нужен: иначе мазок полосатит
+        } else {
+            float qx = (dx * cr + dy * sr) / rad, qy = (-dx * sr + dy * cr) / rad / ratio;
+            if (std::fabs(qx) >= 1 || std::fabs(qy) >= 1) return 0.f;
+            if (ctip) m = ctip->sample((qx * fxS) * .5f + .5f, (qy * fyS) * .5f + .5f, tpp, false);
+            else {
+                float d = std::hypot(qx, qy);
+                if (d >= 1) return 0.f;
+                if (d <= hard) m = 1.f;
+                else { float t = (d - hard) / (1 - hard); m = 1 - t * t * (3 - 2 * t); }
+            }
+        }
+        if (texOn && m > 0) {
+            float p = cpat->sample((px + .5f) / (cpat->w() * pscale), (py + .5f) / (cpat->h() * pscale), 1.f / pscale, true);
+            p = std::clamp((p - .5f) * sb.texContrast + .5f + sb.texBright, 0.f, 1.f);
+            if (sb.texInvert) p = 1 - p;
+            m = m + (blendMaskA(m, p, sb.texMode) - m) * td;
+        }
+        return m;
     };
     bool lockA = active().lockA;
     auto selAt = [&](size_t i) { return sel.empty() ? 1.f : sel[i] / 255.f; };
@@ -1026,6 +1103,13 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     dabN = 0; strokeMs = SDL_GetTicks();
     spat = 0;
     if (!b.tex.empty() && patternLoader) spat = patternLoader(b.tex, spatW, spatH);
+    ctip.reset(); cpat.reset();
+    if (b.kind != K_NORMAL) {   // смешивающие кисти считаются на процессоре — им нужна та же форма и тот же узор
+        if (!b.tip.empty() && tipGrayLoader) ctip = tipGrayLoader(b.tip);
+        if (ctip && ctip->lv.empty()) ctip.reset();
+        if (!b.tex.empty() && patternGrayLoader) cpat = patternGrayLoader(b.tex);
+        if (cpat && cpat->lv.empty()) cpat.reset();
+    }
     pendingDual.clear(); acc2 = 0;
     if (b.dual && b.kind == K_NORMAL) {
         if (!dualTex.tex) dualTex = makeTex(w, h, false);

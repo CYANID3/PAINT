@@ -42,7 +42,7 @@ static void brushPreview(const Brush& b) {
     std::snprintf(ck, sizeof ck, "|%d|%d|%.3f|%.3f|%.3f|%d", W, H, app.color[0], app.color[1], app.color[2], darkPaper);
     std::string key = brushLine(b) + ck;
     static std::string lastKey;
-    if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else { g_pv->speedOverride = .3f; g_pv->patternLoader = app.cv.patternLoader; g_pv->tipLoader = app.cv.tipLoader; } }
+    if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else { g_pv->speedOverride = .3f; g_pv->patternLoader = app.cv.patternLoader; g_pv->tipLoader = app.cv.tipLoader; g_pv->tipGrayLoader = app.cv.tipGrayLoader; g_pv->patternGrayLoader = app.cv.patternGrayLoader; } }
     static Uint64 lastT = 0, cost = 0;
     // При перетаскивании ползунка: не чаще 30 раз в секунду, а для тяжёлых (смешивающих) кистей —
     // реже, по времени самой отрисовки: интерфейс остаётся свободным хотя бы 4/5 времени.
@@ -754,10 +754,10 @@ static void bsTexture(Brush& b) {
         slider("Контраст узора", &b.texContrast, 0, 4, "%.2f", b.texContrast, "Контраст узора перед наложением");
         toggle("Инвертировать узор", &b.texInvert);
         blendModeCombo("##texmode", &b.texMode);
-        if (b.kind != K_NORMAL) hint("У смешивающих кистей текстура пока не действует.");
     }
     ImGui::Dummy(ImVec2(0, 6 * S));
     toggle("Влажные края", &b.wet, "Внутри мазка краска тоньше, по краю копится пигмент — как у акварели");
+    if (b.wet && b.kind != K_NORMAL) hint("У смешивающих кистей влажные края не действуют.");
     if (b.wet) slider("Сила влажных краёв", &b.wetAmount, 0, 1, "%.0f%%", b.wetAmount * 100, "Насколько середина мазка светлее края");
 }
 static void bsGrain(Brush& b) {
@@ -910,7 +910,7 @@ void brushStudio() {
         if (pushButton("Очистить", 90 * S - m)) clearPad = true;
         int PW = std::max(32, (int)(pb.x - pa.x)), PH = std::max(32, (int)(pb.y - pa.y));
         static int lastW = 0, lastH = 0;
-        if (!g_pad) { g_pad = new Canvas(); if (!g_pad->init()) { delete g_pad; g_pad = nullptr; } else { g_pad->patternLoader = app.cv.patternLoader; g_pad->tipLoader = app.cv.tipLoader; } }
+        if (!g_pad) { g_pad = new Canvas(); if (!g_pad->init()) { delete g_pad; g_pad = nullptr; } else { g_pad->patternLoader = app.cv.patternLoader; g_pad->tipLoader = app.cv.tipLoader; g_pad->tipGrayLoader = app.cv.tipGrayLoader; g_pad->patternGrayLoader = app.cv.patternGrayLoader; } }
         if (g_pad && (clearPad || PW != lastW || PH != lastH)) { g_pad->newDoc(PW, PH, true); lastW = PW; lastH = PH; clearPad = false; padUsed = false; }
         ImGui::SetCursorScreenPos(pa);
         ImGui::InvisibleButton("pad", ImVec2((float)PW, (float)PH));
