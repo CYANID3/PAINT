@@ -13,6 +13,10 @@
 const char* kBlendNames[B_COUNT] = {"Обычный", "Умножение", "Экран", "Перекрытие", "Мягкий свет",
                                     "Осветление основы", "Затемнение основы", "Яркость"};
 
+// Время точки: из события (точные метки драйвера), иначе — текущее. События одного кадра приходят пачкой,
+// поэтому SDL_GetTicks() дал бы им почти одинаковое время и завысил скорость.
+static double nowMs() { return (double)SDL_GetTicksNS() / 1e6; }
+
 static const size_t kUndoBudget = size_t(1536) * 1024 * 1024;  // 1.5 ГБ на историю
 
 // ---------------------------------------------------------------- шейдеры
@@ -999,7 +1003,7 @@ void Canvas::selRefresh(bool full) {
 
 void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex) {
     if (drawing) return;
-    speedN = 0; lastMoveMs = SDL_GetTicks();
+    speedN = 0; lastT = evMs >= 0 ? evMs : nowMs();
     if (b.kind == K_SELPEN || b.kind == K_SELERASE) {   // кисть выделения: слой не трогаем
         sb = b; stip = TipTex{}; serase = false;
         sd = b.dyn.custom ? b.dyn : legacyDynamics(b); dabN = 0; strokeMs = SDL_GetTicks();
@@ -1047,22 +1051,47 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     if (dualActive()) dualDabs(p.x, p.y, p.p);
 }
 
+void Canvas::stabStep(float dt) {
+    // постоянная времени: 7 мс на деление — при частоте пера ~200 Гц совпадает с прежним сглаживанием «по событиям»
+    if (sb.stab > 0 && sb.stabMode == 1) {   // верёвка: точка тянется, только когда перо дальше длины верёвки
+        float R = sb.stab * 3.f / std::max(.05f, viewScale);
+        float dx = raw.x - sm.x, dy = raw.y - sm.y, d = std::hypot(dx, dy);
+        if (d > R) { float k = (d - R) / d; sm.x += dx * k; sm.y += dy * k; }
+    } else if (sb.stab > 0) {
+        float k = 1.f - std::exp(-dt / (sb.stab * 7.f));
+        sm.x += (raw.x - sm.x) * k; sm.y += (raw.y - sm.y) * k;
+    } else { sm.x = raw.x; sm.y = raw.y; }
+    float ps = sb.pstab >= 0 ? (float)sb.pstab : sb.stab * .5f;
+    if (ps > 0) sm.p += (raw.p - sm.p) * (1.f - std::exp(-dt / (ps * 7.f)));
+    else sm.p = raw.p;
+}
+
 void Canvas::moveStroke(Pt r) {
     if (!drawing) return;
+    double t = evMs >= 0 ? evMs : nowMs();
+    float dt = (float)std::clamp(t - lastT, .25, 100.0);
+    lastT = std::max(lastT, t);
     {   // скорость пера в пикселях холста за миллисекунду, сглаженная
-        uint64_t t = SDL_GetTicks();
-        float dt = (float)std::max<uint64_t>(1, t - lastMoveMs);
-        lastMoveMs = t;
         float v = std::hypot(r.x - raw.x, r.y - raw.y) / dt;
         float vn = std::clamp(v / 3.f, 0.f, 1.f);
-        speedN += (vn - speedN) * .3f;
+        speedN += (vn - speedN) * (1.f - std::exp(-dt / 16.f));   // ≈ прежние 0.3 на событие при 200 Гц, но не зависит от частоты
         if (speedOverride >= 0) speedN = speedOverride;
     }
     raw = r;
-    if (sb.stab > 0) {
-        float k = 1.f / (1.f + sb.stab * 1.4f);
-        sm = {sm.x + (r.x - sm.x) * k, sm.y + (r.y - sm.y) * k, sm.p + (r.p - sm.p) * std::min(1.f, k * 2)};
-    } else sm = r;
+    Pt prev = sm;
+    stabStep(dt);
+    if (sb.stab > 0 && sm.x == prev.x && sm.y == prev.y) return;   // верёвка не натянута — линия стоит
+    if (vdraw || verase) { vecAdd(sm); return; }
+    seg(sm);
+}
+
+void Canvas::stabTick(double now) {
+    if (!drawing || sb.stab <= 0 || sb.stabMode != 0) return;
+    if (now - lastT < 30) return;   // перо ещё движется — догоняем по событиям
+    float dt = (float)std::min(100.0, now - lastT);
+    lastT = now;
+    if (std::hypot(raw.x - sm.x, raw.y - sm.y) < .25f && std::fabs(raw.p - sm.p) < .002f) return;
+    stabStep(dt);
     if (vdraw || verase) { vecAdd(sm); return; }
     seg(sm);
 }

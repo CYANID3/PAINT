@@ -560,7 +560,16 @@ static void bsPressure(Brush& b) {
 }
 static void bsSpeed(Brush& b) {
     float st = (float)b.stab;
-    if (slider("Сглаживание линии", &st, 0, 15, b.stab ? "%.0f" : "выкл", st, "Стабилизатор: линия догоняет перо с задержкой и выходит ровнее.")) b.stab = (int)std::lround(st);
+    if (slider("Сглаживание линии", &st, 0, 15, b.stab ? "%.0f" : "выкл", st,
+               b.stabMode ? "Верёвка: линия стоит, пока перо не отойдёт на её длину, затем тянется за ним.\nУглы остаются острыми, дрожь руки не видна."
+                          : "Линия плавно догоняет перо с задержкой и выходит ровнее.\nКогда перо остановилось, линия доходит до него сама.")) b.stab = (int)std::lround(st);
+    if (b.stab) {
+        static const char* modes[] = {"Плавно", "Верёвка"};
+        segmented("stabmode", modes, 2, &b.stabMode, ImGui::GetContentRegionAvail().x);
+    }
+    float pst = b.pstab < 0 ? b.stab * .5f : (float)b.pstab;
+    if (slider("Сглаживание нажима", &pst, 0, 15, b.pstab < 0 ? (b.stab ? "как у линии" : "выкл") : b.pstab ? "%.0f" : "выкл", pst,
+               "Сглаживает скачки силы нажима отдельно от линии: толщина и плотность меняются плавнее.")) b.pstab = (int)std::lround(pst);
     if (b.dyn.custom) { dynCustomNote(); return; }
     slider("Толщина от скорости", &b.speedSize, -1, 1, b.speedSize > .01f ? "тоньше на %.0f%%" : b.speedSize < -.01f ? "толще на %.0f%%" : "нет", std::fabs(b.speedSize) * 80,
            "Вправо — быстрый штрих тоньше, как у туши и пера.\nВлево — быстрый штрих толще, как у мягкой кисти.");
@@ -817,6 +826,7 @@ void brushStudio() {
     if (!app.showStudio) { backupIdx = -1; return; }
     if (app.testPop == "studioShape") { section = 1; app.testPop.clear(); }
     if (app.testPop == "studioDyn") { section = 4; app.testPop.clear(); }
+    if (app.testPop == "studioPen") { section = 3; app.testPop.clear(); }
     Brush& b = app.brushes[app.cur];
     if (backupIdx != app.cur) { backup = b; backupIdx = app.cur; }
     {   // не шире и не выше окна; место — над холстом, панели не перекрывает, если помещается

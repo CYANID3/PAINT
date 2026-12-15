@@ -3065,6 +3065,7 @@ int main(int argc, char** argv) {
             busy = 6;   // несколько кадров после события: новым окнам ImGui нужно 2–3 кадра, чтобы встать по размеру
             if (navEvent(e)) { got = SDL_PollEvent(&e); continue; }   // событие окна навигатора
             ImGui_ImplSDL3_ProcessEvent(&e);
+            app.cv.evMs = e.common.timestamp ? (double)e.common.timestamp / 1e6 : -1;   // точное время события — для скорости и сглаживания
             switch (e.type) {
             case SDL_EVENT_QUIT: requestQuit(); break;
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED: requestQuit(); break;
@@ -3097,10 +3098,13 @@ int main(int argc, char** argv) {
                 else zoomAt(e.wheel.mouse_x, e.wheel.mouse_y, app.v.z * std::pow(1.15f, e.wheel.y));
                 break;
             case SDL_EVENT_PEN_PROXIMITY_IN: app.penIn = true; app.cv.pen.hasTilt = app.penTiltSeen; app.cv.pen.hasRot = app.penRotSeen; break;
-            case SDL_EVENT_PEN_PROXIMITY_OUT: app.penIn = false; app.hover = false; app.cv.pen.hasTilt = app.cv.pen.hasRot = false; break;
+            case SDL_EVENT_PEN_PROXIMITY_OUT:   // перо ушло из зоны планшета, не подняв кончик (бывает при резком отрыве) — мазок закрываем
+                app.penIn = false; app.hover = false; app.cv.pen.hasTilt = app.cv.pen.hasRot = false; if (app.penPSeen) app.penP = 0;
+                if (app.mode == M_DRAW || app.mode == M_ADJ) pointerUp();
+                break;
             case SDL_EVENT_PEN_AXIS:
                 if (e.paxis.axis == SDL_PEN_AXIS_PRESSURE) {
-                    app.penP = e.paxis.value;
+                    app.penP = e.paxis.value; app.penPSeen = true;
                     if (app.showSettings) { app.penTrace.push_back(app.penP); if (app.penTrace.size() > 300) app.penTrace.erase(app.penTrace.begin()); }
                 }
                 else if (e.paxis.axis == SDL_PEN_AXIS_XTILT) { app.penTiltX = e.paxis.value; app.penTiltSeen = true; }
@@ -3120,7 +3124,7 @@ int main(int argc, char** argv) {
                 pointerDown(e.ptouch.x, e.ptouch.y, b, curveP(app.penP), e.ptouch.eraser);
                 break;
             }
-            case SDL_EVENT_PEN_UP: pointerUp(); break;
+            case SDL_EVENT_PEN_UP: pointerUp(); if (app.penPSeen) app.penP = 0; break;   // следующий мазок не начнётся с давления прошлого
             case SDL_EVENT_PEN_BUTTON_DOWN:   // кнопка на пере без касания: нажатие, двойное, удержание
                 app.penLastBtn = e.pbutton.button == 1 ? "Нижняя кнопка пера — нажата" : e.pbutton.button == 2 ? "Верхняя кнопка пера — нажата" : "Кнопка пера " + std::to_string(e.pbutton.button) + " — нажата";
                 app.penLastBtnT = now();
@@ -3154,6 +3158,9 @@ int main(int argc, char** argv) {
             }
             got = SDL_PollEvent(&e);
         }
+        app.cv.evMs = -1;
+        app.cv.viewScale = app.v.z;
+        app.cv.stabTick((double)SDL_GetTicksNS() / 1e6);   // перо замерло — сглаженная линия доходит до него
         if (processDialogs()) hadEvent = true;
         dropTick();
         {
@@ -3251,6 +3258,43 @@ int main(int argc, char** argv) {
         if (selftest) {
             ++frame; busy = 3;
             if (frame == 2 && getenv("MOLBERT_UI") && std::strcmp(getenv("MOLBERT_UI"), "fontSwitch") == 0) { app.uiFont = 3; app.showSettings = true; }   // смена шрифта на ходу
+            if (frame == 3 && getenv("MOLBERT_STABREF")) {   // эталон пера: сглаживание линии и нажима, независимость от частоты событий
+                const char* out = getenv("MOLBERT_STABREF");
+                struct Row { int stab, mode, pstab; float hz; bool speed; };
+                const Row rows[] = {{0, 0, 0, 200, false}, {5, 0, 0, 200, false}, {12, 0, 0, 200, false}, {5, 1, 0, 200, false}, {12, 1, 0, 200, false},
+                                    {0, 0, 10, 200, false}, {12, 0, 0, 100, false}, {12, 0, 0, 500, false},
+                                    {0, 0, 0, 100, true}, {0, 0, 0, 500, true}};   // одна и та же рука при 100 и 500 Гц — одинаковые линии
+                int n = (int)(sizeof rows / sizeof rows[0]);
+                app.cv.newDoc(1400, n * 90 + 40, true);
+                float ink[3] = {.15f, .2f, .6f};
+                app.cv.viewScale = 1;
+                for (int r = 0; r < n; ++r) {
+                    Brush bb; bb.size = 14; bb.hard = .9f; bb.sp = .05f; bb.flow = 1; bb.op = 1; bb.ps = true; bb.minSize = .1f;
+                    bb.stab = rows[r].stab; bb.stabMode = rows[r].mode; bb.pstab = rows[r].pstab;
+                    if (rows[r].speed) { bb.ps = false; bb.speedSize = .8f; }
+                    float y0 = 60 + r * 90.f;
+                    double T = 1000;   // рука: 1.2 с, дрожь по высоте и скачки нажима; точки — с частотой пера
+                    int N = (int)(1.2f * rows[r].hz);
+                    uint32_t seed = 7;
+                    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.f; };
+                    for (int j = 0; j <= N; ++j) {
+                        float t = j / (float)N;
+                        float sp = rows[r].speed ? t * t : t;   // строки скорости: разгон
+                        float x = 60 + sp * 1280, y = y0 + std::sin(t * 6.283f) * 25 + (rows[r].speed ? 0 : (rnd() - .5f) * 6);
+                        float pr = std::sin(t * 3.1416f) * (rows[r].speed ? 1 : .8f + .2f * ((int)(t * 40) % 2));
+                        app.cv.evMs = T + t * 1200;
+                        if (j == 0) app.cv.beginStroke(bb, {x, y, pr}, ink, TipTex{});
+                        else app.cv.moveStroke({x, y, pr});
+                    }
+                    app.cv.evMs = -1;
+                    app.cv.stabTick(T + 1200 + 200);   // перо стоит 200 мс — линия доходит сама
+                    app.cv.endStroke();
+                }
+                app.cv.update();
+                app.cv.saveImage(out, 0, 90, false);
+                SDL_Log("stabref: %d rows -> %s", n, out);
+                app.wantQuit = true;
+            } else
             if (frame == 3 && getenv("MOLBERT_DYNREF")) {   // эталон динамики: каждая строка — один источник → один параметр
                 const char* out = getenv("MOLBERT_DYNREF");
                 struct Row { int par, src; float lo, hi; bool flat; bool wet = false; bool dual = false; };
@@ -3537,6 +3581,7 @@ int main(int argc, char** argv) {
                     tb.dyn.l[DP_RATIO][DS_TILT] = {true, 1, .3f, 1, 1};
                     app.showStudio = true; app.testPop = "studioDyn";
                 }
+                if (ui == "studioPen") { selectBrush(0); app.brushes[0].stab = 6; app.brushes[0].stabMode = 1; app.showStudio = true; app.testPop = "studioPen"; }
                 if (ui == "sprayStudio") { selectBrush(brushIdx("Листва")); app.showStudio = true; app.testPop = "studioShape"; }
                 if (ui == "liq") {   // пластика на видеокарте: закрутить полосы
                     app.cv.selectLayer(1);

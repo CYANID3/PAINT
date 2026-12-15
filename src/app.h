@@ -116,6 +116,7 @@ struct App {
     float hx = 0, hy = 0;
     bool hover = false;
     float penP = 1.f;
+    bool penPSeen = false;   // перо сообщало нажим (у пера без нажима penP остаётся 1)
     float penTiltX = 0, penTiltY = 0;   // наклон пера, градусы (если планшет сообщает)
     bool penTiltSeen = false, penEraserSeen = false;
     float penRot = 0; bool penRotSeen = false;   // поворот пера вокруг оси, градусы (только у перьев, которые его сообщают)

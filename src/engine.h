@@ -53,6 +53,8 @@ struct Brush {
     std::string name = "Кисть";
     float size = 10, op = 1, flow = 1, hard = .8f, sp = .08f;
     int stab = 0;
+    int stabMode = 0;    // 0 — плавное догоняние (по времени), 1 — «верёвка»: линия стоит, пока перо не отойдёт на длину верёвки
+    int pstab = -1;      // сглаживание нажима 0..15; -1 — как раньше: половина сглаживания линии
     bool ps = true, po = false, erase = false;
     std::string tip;   // имя файла формы в папке настроек; пусто = круг
     float angle = 0;     // поворот отпечатка, градусы
@@ -268,7 +270,12 @@ struct Canvas {
     float speedN = 0;                // скорость пера, 0..1 (сглаженная)
     float bgColor[3] = {1, 1, 1};    // фоновый цвет — для динамики «К фоновому цвету» (задаёт ввод)
     struct PenState { float tiltX = 0, tiltY = 0, rot = 0; bool hasTilt = false, hasRot = false; } pen;   // наклон (°) и поворот (°) пера сейчас — задаёт ввод
-    uint64_t lastMoveMs = 0;
+    uint64_t lastMoveMs = 0;         // (не используется — время берётся из событий)
+    double evMs = -1;                // время события пера/мыши, мс (часы SDL); < 0 — текущее время
+    double lastT = 0;                // время предыдущей точки мазка
+    float viewScale = 1;             // масштаб вида: длина «верёвки» задаётся в точках экрана
+    void stabStep(float dt);         // сглаживание: позиция и нажим — независимо
+    void stabTick(double nowMs);     // перо стоит: линия плавно догоняет его без новых событий
     float speedOverride = -1;        // превью: постоянная «средняя» скорость   // накопленное за кадр — на текстуру слоя
     void liqEnd();
     void liqCancel();

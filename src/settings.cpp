@@ -99,6 +99,8 @@ std::string brushExtLines(const Brush& b) {
         o += "dualBrush=" + b.dualTip + buf;
     }
     if (b.wet) { std::snprintf(buf, sizeof buf, "wetEdges=%g\n", b.wetAmount); o += buf; }
+    if (b.stabMode) o += "stabilizerMode=" + std::to_string(b.stabMode) + "\n";
+    if (b.pstab >= 0) o += "pressureSmoothing=" + std::to_string(b.pstab) + "\n";
     if (b.dyn.custom) {
         o += "dynamics=custom\n";
         for (int p = 0; p < DP_COUNT; ++p) for (int s = 0; s < DS_COUNT; ++s) {
@@ -132,6 +134,8 @@ bool applyBrushExt(Brush& b, const std::string& k, const std::string& v) {
         if (bar != std::string::npos) std::sscanf(v.c_str() + bar, "|%f|%f|%f|%d|%d", &b.dualSize, &b.dualSp, &b.dualScatter, &b.dualCount, &b.dualMode);
         b.dualMode = std::clamp(b.dualMode, 0, 7); b.dualCount = std::clamp(b.dualCount, 1, 16);
     }
+    else if (k == "stabilizerMode") b.stabMode = std::clamp(std::atoi(v.c_str()), 0, 1);
+    else if (k == "pressureSmoothing") b.pstab = std::clamp(std::atoi(v.c_str()), -1, 15);
     else if (k == "wetEdges") { b.wet = true; b.wetAmount = std::clamp((float)std::atof(v.c_str()), 0.f, 1.f); }
     else if (k == "dynamics") b.dyn.custom = v == "custom";
     else if (k.rfind("dyn.", 0) == 0) {
