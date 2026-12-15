@@ -102,9 +102,10 @@ void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR); vD=aD.xyz; vCol=aC;
 
 static const char* DAB_FS = R"(#version 330 core
 in vec2 vC; flat in float vA; flat in vec3 vD; flat in vec3 vCol; out vec4 o;
-uniform float uHard; uniform int uTip, uKeep, uPix, uPixRound; uniform sampler2D uTipTex, uTipCol;
+uniform float uHard; uniform int uTip, uKeep, uPix, uPixRound; uniform sampler2D uTipTex, uTipCol; uniform vec2 uFlip;
 void main(){
   float a;
+  vec2 tc=(vC*uFlip)*0.5+0.5;   // отражение формы отпечатка
   if(uPix==1){   // пиксель-арт: пиксель целиком или ничего — без сглаживания
     float n=max(1.0, floor(vD.z+0.5));
     vec2 c=(mod(n,2.0)==1.0) ? floor(vD.xy)+0.5 : floor(vD.xy+0.5);
@@ -113,8 +114,8 @@ void main(){
     else if(abs(d.x)>n*0.5-0.01 || abs(d.y)>n*0.5-0.01) discard;
     o=vec4(vCol*vA, vA); return;
   }
-  if(uTip==1 && uKeep==1){ vec4 t=texture(uTipCol, vC*0.5+0.5); o=vec4(min(t.rgb*vCol, vec3(t.a)), t.a)*vA; return; }
-  if(uTip==1){ a=texture(uTipTex, vC*0.5+0.5).a; }
+  if(uTip==1 && uKeep==1){ vec4 t=texture(uTipCol, tc); o=vec4(min(t.rgb*vCol, vec3(t.a)), t.a)*vA; return; }
+  if(uTip==1){ a=texture(uTipTex, tc).a; }
   else { float d=length(vC); float fw=max(fwidth(d)*1.2, 0.0001); float e=min(uHard, 1.0-fw); a=1.0-smoothstep(e,1.0,d);
          a=pow(a, 1.0+max(0.0,0.5-uHard)*4.0); }   // сильное размытие края — мягкий спад, как у аэрографа
   a*=vA; o=vec4(vCol*a,a);
@@ -521,7 +522,7 @@ void Canvas::dab(float x, float y, float pr) {
     if (a <= 0) return;
     if (s < 1.5f) { a *= s / 1.5f; s = 1.5f; }
     const float D2R = 3.14159265f / 180.f;
-    bool keepCol = sb.keep && stip.color && !serase;
+    bool keepCol = sb.keep && stip.mask && !serase;   // белая форма без своей картинки цвета — белый штамп (как раньше)
     if (!sb.spray) {   // все отпечатки одинаковые
         for (int c = 0; c < 3; ++c) dcol[c] = keepCol ? 1.f : scol[c];
         emit(x, y, s, a, sb.angle * D2R + (sb.follow ? dir : 0.f));
@@ -1006,11 +1007,12 @@ void Canvas::flushDabs() {
     glUniform1i(glGetUniformLocation(progDab, "uPix"), sb.pixel ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uPixRound"), sb.pxRound ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uTip"), stip.mask ? 1 : 0);
-    glUniform1i(glGetUniformLocation(progDab, "uKeep"), (sb.keep && stip.color && !serase) ? 1 : 0);
+    glUniform1i(glGetUniformLocation(progDab, "uKeep"), (sb.keep && stip.mask && !serase) ? 1 : 0);
+    glUniform2f(glGetUniformLocation(progDab, "uFlip"), sb.flipX ? -1.f : 1.f, sb.flipY ? -1.f : 1.f);
     glUniform1i(glGetUniformLocation(progDab, "uTipTex"), 0);
     glUniform1i(glGetUniformLocation(progDab, "uTipCol"), 1);
     bindTex(0, stip.mask);
-    bindTex(1, stip.color);
+    bindTex(1, stip.color ? stip.color : stip.mask);   // у белой формы цвет — сама маска (белый с прозрачностью)
     glBindVertexArray(vaoDab);
     glBindBuffer(GL_ARRAY_BUFFER, vboDab);
     glBufferData(GL_ARRAY_BUFFER, pending.size() * sizeof(Dab), pending.data(), GL_STREAM_DRAW);

@@ -12,6 +12,9 @@ typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr;
 
 #define GL_ZERO 0
 #define GL_ONE 1
+#ifndef GL_TEXTURE_SWIZZLE_RGBA
+#define GL_TEXTURE_SWIZZLE_RGBA 0x8E46
+#endif
 #define GL_TRIANGLE_STRIP 0x0005
 #define GL_SRC_ALPHA 0x0302
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
@@ -91,6 +94,7 @@ typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr;
  X(void, TexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
  X(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*)) \
  X(void, TexParameteri, (GLenum, GLenum, GLint)) \
+ X(void, TexParameteriv, (GLenum, GLenum, const GLint*)) \
  X(void, GenerateMipmap, (GLenum)) \
  X(void, GenFramebuffers, (GLsizei, GLuint*)) \
  X(void, DeleteFramebuffers, (GLsizei, const GLuint*)) \
@@ -152,6 +156,7 @@ SH_GL_FUNCS(SH_GL_DECL)
 #define glTexImage2D sh_glTexImage2D
 #define glTexSubImage2D sh_glTexSubImage2D
 #define glTexParameteri sh_glTexParameteri
+#define glTexParameteriv sh_glTexParameteriv
 #define glGenerateMipmap sh_glGenerateMipmap
 #define glGenFramebuffers sh_glGenFramebuffers
 #define glDeleteFramebuffers sh_glDeleteFramebuffers

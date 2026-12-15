@@ -156,7 +156,7 @@ int addTips(std::vector<Tip>& tips, const std::string& setBase0) {
     for (size_t i = 0; i < tips.size() && i < 200; ++i) {
         Tip& t = tips[i];
         int W = t.w, H = t.h;
-        float sc = std::min(1.f, 512.f / std::max(W, H));
+        float sc = std::min(1.f, 4096.f / std::max(W, H));   // форма — в исходном разрешении
         int w2 = std::max(1, (int)std::lround(W * sc)), h2 = std::max(1, (int)std::lround(H * sc)), N = std::max(w2, h2);
         std::vector<uint8_t> img(size_t(N) * N * 4, 0);
         int ox = (N - w2) / 2, oy = (N - h2) / 2;

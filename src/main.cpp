@@ -248,24 +248,67 @@ TipTex tipTexture(const std::string& name) {
         uint8_t* img = stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4);
         SDL_free(d);
         if (img) {
+            // Отпечаток — в полном разрешении (до предела видеокарты и 4096 px), с уровнями детализации (mipmap):
+            // маленькая кисть из большого отпечатка берёт усреднённый уровень, а не каждый N-й пиксель — без ряби и с фактурой.
+            GLint maxTex = 4096; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+            int lim = std::min(4096, (int)maxTex);
+            if (w > lim || h > lim) {   // уменьшение усреднением — только если не помещается в видеокарту
+                float k = (float)lim / std::max(w, h);
+                int nw = std::max(1, (int)(w * k)), nh = std::max(1, (int)(h * k));
+                std::vector<uint8_t> o(size_t(nw) * nh * 4);
+                for (int y = 0; y < nh; ++y) for (int x = 0; x < nw; ++x) {
+                    int x0 = x * w / nw, x1 = std::max(x0 + 1, (x + 1) * w / nw), y0 = y * h / nh, y1 = std::max(y0 + 1, (y + 1) * h / nh);
+                    uint32_t acc[4] = {0, 0, 0, 0}, n = 0;
+                    for (int yy = y0; yy < y1; ++yy) for (int xx = x0; xx < x1; ++xx) { for (int c = 0; c < 4; ++c) acc[c] += img[(size_t(yy) * w + xx) * 4 + c]; ++n; }
+                    for (int c = 0; c < 4; ++c) o[(size_t(y) * nw + x) * 4 + c] = (uint8_t)(acc[c] / n);
+                }
+                stbi_image_free(img);
+                img = (uint8_t*)malloc(o.size()); std::memcpy(img, o.data(), o.size());
+                w = nw; h = nh;
+            }
             size_t N = size_t(w) * h;
-            bool opaque = true;
-            for (size_t i = 0; i < N; ++i) if (img[i * 4 + 3] < 250) { opaque = false; break; }
-            std::vector<uint8_t> mask(N * 4, 0), col(N * 4);
+            bool opaque = true, gray = true;
+            for (size_t i = 0; i < N; ++i) {
+                const uint8_t* p = img + i * 4;
+                if (p[3] < 250) opaque = false;
+                if (p[3] > 8 && (p[0] < 245 || p[1] < 245 || p[2] < 245)) gray = false;   // не чистая белая форма
+            }
+            if (opaque) gray = false;   // картинка на фоне: её цвета нужны штампу «в своих цветах»
+            std::vector<uint8_t> mask(N), col;
+            if (!gray) col.resize(N * 4);   // картинка со своими цветами — для штампов «в своих цветах»; белой форме хватает маски
             for (size_t i = 0; i < N; ++i) {
                 const uint8_t* p = img + i * 4;
                 float lum = (p[0] * .3f + p[1] * .59f + p[2] * .11f) / 255.f;
                 // непрозрачная картинка: тёмное = краска, белый фон уходит
-                mask[i * 4] = mask[i * 4 + 1] = mask[i * 4 + 2] = 255;   // белая форма: в интерфейсе её можно подкрасить
-                mask[i * 4 + 3] = opaque ? (uint8_t)std::lround((1 - lum) * 255) : p[3];
-                float a = opaque ? std::clamp((1.f - lum) / .06f, 0.f, 1.f) : p[3] / 255.f;
-                for (int k = 0; k < 3; ++k) col[i * 4 + k] = (uint8_t)std::lround(p[k] * a);
-                col[i * 4 + 3] = (uint8_t)std::lround(a * 255);
+                mask[i] = opaque ? (uint8_t)std::lround((1 - lum) * 255) : p[3];
+                if (!gray) {
+                    float a = opaque ? std::clamp((1.f - lum) / .06f, 0.f, 1.f) : p[3] / 255.f;
+                    for (int k = 0; k < 3; ++k) col[i * 4 + k] = (uint8_t)std::lround(p[k] * a);
+                    col[i * 4 + 3] = (uint8_t)std::lround(a * 255);
+                }
             }
-            stbi_image_free(img);
-            Tex m = makeTex(w, h, false, mask.data()), cc = makeTex(w, h, false, col.data());
-            glDeleteFramebuffers(1, &m.fbo); glDeleteFramebuffers(1, &cc.fbo);   // FBO не нужны
-            t.mask = m.tex; t.color = cc.tex;
+            free(img);
+            auto upload = [&](GLenum ifmt, GLenum fmt, const void* data, bool alphaSwizzle) {
+                GLuint tex = 0;
+                glGenTextures(1, &tex);
+                glBindTexture(GL_TEXTURE_2D, tex);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                glTexImage2D(GL_TEXTURE_2D, 0, ifmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, data);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                if (alphaSwizzle) {   // маска в одном канале: читается как белый цвет с прозрачностью — для шейдера и для значков интерфейса
+                    GLint sw[4] = {GL_ONE, GL_ONE, GL_ONE, GL_RED};
+                    glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, sw);
+                }
+                glGenerateMipmap(GL_TEXTURE_2D);
+                return tex;
+            };
+            t.mask = upload(GL_R8, GL_RED, mask.data(), true);
+            if (!gray) t.color = upload(GL_RGBA8, GL_RGBA, col.data(), false);
+            t.w = w; t.h = h;
         }
     }
     app.tips[name] = t;
@@ -1494,7 +1537,7 @@ static bool saveBrushes(const std::string& path) {
 }
 
 // Импорт кистей Photoshop: каждая картинка-отпечаток становится кистью с формой из картинки,
-// все — в новый набор с именем файла. Большие отпечатки уменьшаются до 512 px, чтобы кисть не тормозила.
+// все — в новый набор с именем файла. Форма хранится в исходном разрешении; видеокарта рисует её через mipmap.
 // Наборы кистей из Photoshop, GIMP и т. п. часто сохранены без динамики: отпечаток одного размера, не поворачивается,
 // с большим интервалом — на деле это штамп. Чтобы рисовать ими как кистью:
 //  размер и плотность от нажима пера; отпечаток поворачивается по ходу штриха (ворс ложится вдоль мазка);
@@ -1528,7 +1571,7 @@ void importAbr(const std::string& path) {
     for (size_t i = 0; i < list.size(); ++i) {
         AbrBrush& a = list[i];
         int W = a.w, H = a.h;
-        float sc = std::min(1.f, 512.f / std::max(W, H));
+        float sc = std::min(1.f, 4096.f / std::max(W, H));   // форма — в исходном разрешении (предел видеокарты учитывает загрузка)
         int w2 = std::max(1, (int)std::lround(W * sc)), h2 = std::max(1, (int)std::lround(H * sc));
         // квадратная картинка: отпечаток по центру, чтобы не растягивался при повороте
         int N = std::max(w2, h2);
@@ -1539,8 +1582,7 @@ void importAbr(const std::string& path) {
             int x0 = x * W / w2, x1 = std::max(x0 + 1, (x + 1) * W / w2), y0 = y * H / h2, y1 = std::max(y0 + 1, (y + 1) * H / h2);
             uint32_t acc = 0, n = 0;
             for (int yy = y0; yy < y1; ++yy) for (int xx = x0; xx < x1; ++xx) { acc += a.gray[size_t(yy) * W + xx]; ++n; }
-            int tx = a.flipX ? w2 - 1 - x : x, ty = a.flipY ? h2 - 1 - y : y;   // отражения из пресета
-            img[(size_t(ty + oy) * N + tx + ox) * 4 + 3] = (uint8_t)(acc / std::max(1u, n));
+            img[(size_t(y + oy) * N + x + ox) * 4 + 3] = (uint8_t)(acc / std::max(1u, n));
         }
         char fn[96];
         std::snprintf(fn, sizeof fn, "abr_%08x_%zu.png", h, i);
@@ -1556,6 +1598,7 @@ void importAbr(const std::string& path) {
         b.ps = a.sizePressure; b.po = a.opPressure; b.follow = a.followDir; b.minSize = 0;
         if (a.hasPreset) {
             b.angle = a.angle != 0 ? -a.angle : 0.f;   // в Photoshop угол — против часовой стрелки
+            b.flipX = a.flipX; b.flipY = a.flipY;
             b.ratio = std::clamp(a.roundness, .05f, 1.f);
             b.jitter = a.angleJitter; b.scatter = a.scatter;
         }
@@ -3103,6 +3146,38 @@ int main(int argc, char** argv) {
         if (selftest) {
             ++frame; busy = 3;
             if (frame == 2 && getenv("MOLBERT_UI") && std::strcmp(getenv("MOLBERT_UI"), "fontSwitch") == 0) { app.uiFont = 3; app.showSettings = true; }   // смена шрифта на ходу
+            if (frame == 3 && getenv("MOLBERT_BRUSHREF")) {   // эталонный лист кистей: каждая кисть — одни и те же мазки (тесты регрессий)
+                const char* out = getenv("MOLBERT_BRUSHREF");
+                const int cols = 4, cw = 600, ch = 220;
+                int n = (int)app.brushes.size(), rows = (n + cols - 1) / cols;
+                app.cv.newDoc(cols * cw, rows * ch, true);
+                app.cv.speedOverride = .3f;
+                float ink[3] = {.1f, .1f, .12f}, red[3] = {.9f, .25f, .15f}, blue[3] = {.15f, .4f, .9f};
+                auto run = [&](const Brush& bb, const std::vector<Pt>& pts, const float* col) {
+                    app.cv.seedRandom(2463534242u);   // одна и та же «случайность» в каждом прогоне
+                    app.cv.beginStroke(bb, pts[0], col, tipTexture(bb.tip));
+                    for (size_t j = 1; j < pts.size(); ++j) app.cv.moveStroke(pts[j]);
+                    app.cv.endStroke();
+                };
+                for (int i = 0; i < n; ++i) {
+                    Brush bb = app.brushes[i];
+                    if (bb.kind == K_SELPEN || bb.kind == K_SELERASE) continue;
+                    bb.stab = 0;
+                    bb.size = std::min(bb.size, 60.f);
+                    float x0 = (i % cols) * cw + 40.f, y0 = (i / cols) * ch + 40.f;
+                    Brush pen; pen.size = 26; pen.hard = .9f; pen.sp = .05f; pen.ps = false; pen.stab = 0; pen.op = 1; pen.flow = 1;
+                    std::vector<Pt> b1, b2, w1, w2;
+                    for (int j = 0; j <= 40; ++j) { float t = j / 40.f; b1.push_back({x0 + t * 520, y0 + 40, 1}); b2.push_back({x0 + t * 520, y0 + 110, 1}); }
+                    run(pen, b1, red); run(pen, b2, blue);   // подложка: по ней видно смешивание и ластик
+                    for (int j = 0; j <= 120; ++j) { float t = j / 120.f; w1.push_back({x0 + t * 520, y0 + 75 + std::sin(t * 9.4f) * 45, std::sin(t * 3.1416f)}); }
+                    for (int j = 0; j <= 30; ++j) { float t = j / 30.f; w2.push_back({x0 + 30 + t * 120, y0 + 150, t}); }   // нажим 0 → 1
+                    run(bb, w1, ink); run(bb, w2, ink);
+                }
+                app.cv.update();
+                app.cv.saveImage(out, 0, 90, false);
+                SDL_Log("brushref: %d brushes -> %s", n, out);
+                app.wantQuit = true;
+            } else
             if (frame == 3) {   // несколько мазков разными кистями, слой, отмена
                 auto stroke = [](int bi, float y0, float amp) {
                     selectBrush(bi);

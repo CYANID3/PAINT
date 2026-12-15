@@ -93,6 +93,8 @@ static std::string brushIni(const Brush& b) {
     i("pressureSize", b.ps); i("pressureOpacity", b.po); f("minSize", b.minSize); f("pressureCurve", b.pcurve); f("speedSize", b.speedSize);
     i("eraser", b.erase); i("kind", b.kind); f("mix", b.mix); f("persist", b.persist); i("pigment", b.pigment);
     f("angle", b.angle); f("jitter", b.jitter); f("scatter", b.scatter);
+    if (b.flipX) i("flipX", 1);
+    if (b.flipY) i("flipY", 1);
     i("spray", b.spray); i("sprayCount", b.sprCount); f("spraySize", b.sprSize); f("sprayHue", b.sprHue); f("sprayValue", b.sprVal); i("followDirection", b.follow); i("keepColors", b.keep); i("singleStamp", b.single);
     f("ratio", b.ratio); f("grain", b.grain); f("grainScale", b.grainScale); i("pixel", b.pixel); i("pixelRound", b.pxRound);
     return o;
@@ -127,6 +129,7 @@ static std::vector<Brush> parseBrushesIni(const std::string& text) {
         else if (k == "followDirection") b->follow = n; else if (k == "keepColors") b->keep = n; else if (k == "singleStamp") b->single = n;
         else if (k == "ratio") b->ratio = std::clamp(x, .1f, 1.f); else if (k == "grain") b->grain = std::clamp(x, 0.f, 1.f); else if (k == "grainScale") b->grainScale = std::clamp(x, .1f, 8.f);
         else if (k == "pixel") b->pixel = n; else if (k == "pixelRound") b->pxRound = n;
+        else if (k == "flipX") b->flipX = n; else if (k == "flipY") b->flipY = n;
     }
     for (size_t i = 0; i < out.size(); ++i) if (!sprayKnown[i]) out[i].spray = out[i].jitter > 0 || out[i].scatter > 0;
     for (auto& q : out) if (q.set.empty()) q.set = "Основные";

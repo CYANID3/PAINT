@@ -54,6 +54,7 @@ struct Brush {
     bool ps = true, po = false, erase = false;
     std::string tip;   // имя файла формы в папке настроек; пусто = круг
     float angle = 0;     // поворот отпечатка, градусы
+    bool flipX = false, flipY = false;   // отражение формы отпечатка
     float jitter = 0;    // случайный поворот, 0..1 (1 = ±180°)
     float scatter = 0;   // рассеивание, доли размера
     bool spray = false;  // разброс: поворот, рассеивание, размер, оттенок — у каждого отпечатка свои (иначе отпечатки одинаковые)
@@ -80,7 +81,7 @@ struct Brush {
     bool pxRound = false; // пиксельное перо: круг из пикселей вместо квадрата
 };
 
-struct TipTex { GLuint mask = 0, color = 0; };
+struct TipTex { GLuint mask = 0, color = 0; int w = 0, h = 0; };   // mask — один канал (R8, читается как белый с альфой), с уровнями детализации
 
 struct FRect {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -325,6 +326,9 @@ private:
     TipTex stip;
     float dir = 0;
     uint32_t rng = 0x9E3779B9u;
+public:
+    void seedRandom(uint32_t s) { rng = s ? s : 0x9E3779B9u; }   // тесты: одинаковая «случайность» в каждом прогоне
+private:
     float rnd() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (rng & 0xFFFFFF) / float(0xFFFFFF); }
     Pt last{}, sm{}, raw{};
     float acc = 0;
