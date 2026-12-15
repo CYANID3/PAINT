@@ -177,7 +177,17 @@ static void generalPage() {
         }
     }
     rowEnd();
-    row("Размер окна", "Каким открывать окно программы. Размеры больше экрана недоступны.", 220 * S);
+    row("Шрифт", "Inter и JetBrains Mono встроены — на любом компьютере выглядят одинаково.", 220 * S);
+    {
+        static const char* fonts[] = {"Inter", "Segoe UI (Windows)", "Arial", "JetBrains Mono"};
+        ImGui::SetNextItemWidth(220 * S);
+        if (comboBegin("##uifont", fonts[std::clamp(app.uiFont, 0, 3)])) {
+            for (int i = 0; i < 4; ++i) if (ImGui::Selectable(fonts[i], app.uiFont == i)) { app.uiFont = i; saveSettings(); }
+            ImGui::EndCombo();
+        }
+    }
+    rowEnd();
+    row("Размер окна", "Каким открывать окно программы. Размеры больше монитора недоступны.", 220 * S);
     {
         int mw = 0, mh = 0; windowLimits(mw, mh);
         struct Pre { int w, h; const char* name; };
@@ -255,7 +265,14 @@ static void generalPage() {
                                                       : "Без анимаций и теней, холст при отдалении рисуется проще. Для слабых компьютеров.", 36 * S);
     if (switchCtl("perf", &app.perfMode)) { app.perfModeSaved = true; saveSettings(); }
     rowEnd();
-    row("Синхронизация кадров (VSync)", "Без разрывов картинки. Выключите, если линия отстаёт от пера.", 36 * S);
+    {
+        char d[128];
+        if (app.fps > 0) std::snprintf(d, sizeof d, "Сейчас: %.0f кадров в секунду, %.1f мс на кадр. Замер — пока что-то движется.", app.fps, app.frameMs);
+        else std::snprintf(d, sizeof d, "Подвигайте холст или порисуйте — здесь появится замер.");
+        row("Плавность", d, 0);
+        rowEnd();
+    }
+    row("Синхронизация кадров (VSync)", "Без разрывов картинки. Кадр, не успевший к обновлению экрана, выводится сразу.", 36 * S);
     switchCtl("vsync", &app.vsync);
     rowEnd();
     cardEnd();

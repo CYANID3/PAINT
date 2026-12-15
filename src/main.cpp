@@ -16,6 +16,9 @@
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl3.h"
+#include "imgui_internal.h"
+#include "imgui_freetype.h"
+void molbertFontGamma(float g);   // third_party/imgui_freetype.cpp
 #include "stb_image.h"
 #include "stb_image_write.h"
 #ifdef _WIN32
@@ -173,10 +176,11 @@ void flipViewV() {   // отражение сверху вниз: так вид�
     app.v.fy = !app.v.fy;
     pinAt(px, py, cx, cy);
 }
-void windowLimits(int& maxW, int& maxH) {
+void windowLimits(int& maxW, int& maxH, bool usable) {
     SDL_Rect r{0, 0, 1280, 720};
     SDL_DisplayID d = SDL_GetDisplayForWindow(app.win);
-    if (!d || !SDL_GetDisplayUsableBounds(d, &r)) { if (d) SDL_GetDisplayBounds(d, &r); }
+    // usable — без панели задач (под это подгоняется окно); иначе весь экран (по нему решаем, доступен ли размер)
+    if (d && !(usable && SDL_GetDisplayUsableBounds(d, &r))) SDL_GetDisplayBounds(d, &r);
     float pd = app.win ? SDL_GetWindowPixelDensity(app.win) : 1; if (pd <= 0) pd = 1;
     maxW = (int)std::lround(r.w * pd); maxH = (int)std::lround(r.h * pd);
 }
@@ -186,7 +190,7 @@ void applyWindowMode() {
     SDL_SetWindowFullscreen(app.win, false);
     if (app.winMode == 0) { SDL_MaximizeWindow(app.win); return; }
     SDL_RestoreWindow(app.win);
-    int mw, mh; windowLimits(mw, mh);
+    int mw, mh; windowLimits(mw, mh, true);   // 1920×1080 на таком же мониторе — окно во всю высоту над панелью задач
     float pd = SDL_GetWindowPixelDensity(app.win); if (pd <= 0) pd = 1;   // размер задан в пикселях, окно меряется в точках
     int w = (int)std::lround(std::min(app.winPW, mw) / pd), h = (int)std::lround(std::min(app.winPH, mh) / pd);
     SDL_SetWindowSize(app.win, w, h);
@@ -1078,8 +1082,25 @@ static void dropTick() {
         int w = 0, h = 0;
         uint8_t* img = d ? decodeImage(d, n, w, h) : nullptr;
         if (d) SDL_free(d);
-        SDL_RemovePath(f.c_str());   // временный файл больше не нужен
-        if (!img) { showToast("По ссылке не картинка (или формат не поддерживается)"); continue; }
+        if (img) SDL_RemovePath(f.c_str());   // временный файл больше не нужен
+        if (!img) {   // не картинка: может быть набор кистей или палитра (перетащили из загрузок браузера)
+            std::string ext;   // у временного файла расширение .tmp — тип узнаём по содержимому
+            if (n >= 8) {
+                d = SDL_LoadFile(f.c_str(), &n);
+                const uint8_t* b = (const uint8_t*)d;
+                if (b && n >= 8 && (std::memcmp(b + 4, "8BIM", 4) == 0)) ext = ".abr";
+                else if (b && n >= 4 && std::memcmp(b, "GIMP", 4) == 0) ext = ".gpl";
+                else if (b && n >= 4 && std::memcmp(b, "ASEF", 4) == 0) ext = ".ase";
+                if (d) SDL_free(d);
+            }
+            if (!ext.empty()) {
+                std::string named = f + ext;
+                if (SDL_RenamePath(f.c_str(), named.c_str())) { dropFile(named, g_dropX, g_dropY); SDL_RemovePath(named.c_str()); continue; }
+            }
+            SDL_RemovePath(f.c_str());
+            showToast("По ссылке не картинка и не кисти — сохраните файл и перетащите его из папки");
+            continue;
+        }
         dropPrepare();
         bool ok = placeBegin(img, w, h, "Картинка");
         stbi_image_free(img);
@@ -1482,6 +1503,7 @@ void importAbr(const std::string& path) {
     size_t sl = stem.find_last_of("/\\");
     if (sl != std::string::npos) stem = stem.substr(sl + 1);
     if (stem.size() > 4) stem.resize(stem.size() - 4);
+    stem = niceSetName(stem);
     std::string setName = stem;
     auto setExists = [&](const std::string& n) { return std::any_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& b) { return b.set == n; }); };
     for (int k = 2; setExists(setName); ++k) setName = stem + " " + std::to_string(k);
@@ -2702,27 +2724,60 @@ static SDL_HitTestResult SDLCALL hitTest(SDL_Window* w, const SDL_Point* p, void
 
 extern ImFont* g_bold;
 
+struct EmbeddedFont { const char* name; const unsigned char* data; size_t size; };
+extern const EmbeddedFont g_embeddedFonts[];   // fonts_embed.cpp (собирается из res/fonts)
+
+// Чёткость как в браузере: хинтинг только по вертикали (форма и ширина букв — как у шрифта),
+// по горизонтали — точность 1/3 пикселя (см. third_party/imgui_freetype.cpp), без округления шага до целых пикселей.
+static ImFontConfig uiFontCfg() {
+    ImFontConfig cfg;
+    cfg.PixelSnapH = false;
+    cfg.PixelSnapV = true;
+    cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
+    return cfg;
+}
+static ImFont* loadEmbedded(const char* name, float size) {
+    for (const EmbeddedFont* f = g_embeddedFonts; f->name; ++f)
+        if (std::strcmp(f->name, name) == 0) {
+            ImFontConfig cfg = uiFontCfg();
+            cfg.FontDataOwnedByAtlas = false;   // данные лежат в exe, освобождать нечего
+            return ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)f->data, (int)f->size, size, &cfg);
+        }
+    return nullptr;
+}
 static ImFont* loadFont(const std::vector<const char*>& paths, float size) {
     for (auto p : paths) {
         SDL_IOStream* f = SDL_IOFromFile(p, "rb");
         if (!f) continue;
         SDL_CloseIO(f);
-        // Чёткость: шаг между буквами — целые пиксели. Иначе каждая буква встаёт со сдвигом в долю пикселя,
-        // при выводе её размывает по двум столбцам — текст выглядит зернистым (особенно при 125 %, 150 %).
-        ImFontConfig cfg;
-        cfg.PixelSnapH = true;
-        cfg.PixelSnapV = true;
+        ImFontConfig cfg = uiFontCfg();
         if (ImFont* ft = ImGui::GetIO().Fonts->AddFontFromFileTTF(p, size, &cfg)) return ft;
     }
     return nullptr;
 }
 
-// Шрифт интерфейса в текущий контекст ImGui (главное окно, окно навигатора).
+// Шрифт интерфейса в текущий контекст ImGui (главное окно, окно навигатора). Системного нет — встроенный Inter.
 ImFont* loadUiFont(bool bold) {
-    if (bold) return loadFont({"C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                               "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"}, 15.f);
-    return loadFont({"C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                     "/usr/share/fonts/TTF/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"}, 15.f);
+    ImFont* f = nullptr;
+    switch (app.uiFont) {
+    case 1: f = bold ? loadFont({"C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf"}, 15.f) : loadFont({"C:\\Windows\\Fonts\\segoeui.ttf"}, 15.f); break;
+    case 2: f = bold ? loadFont({"C:\\Windows\\Fonts\\arialbd.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/usr/share/fonts/truetype/msttcorefonts/Arial_Bold.ttf"}, 15.f)
+                     : loadFont({"C:\\Windows\\Fonts\\arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf"}, 15.f); break;
+    case 3: f = loadEmbedded(bold ? "JetBrainsMono-Bold" : "JetBrainsMono-Regular", 14.f); break;   // моноширинный крупнее на вид — на пункт меньше
+    default: break;
+    }
+    if (!f) f = loadEmbedded(bold ? "Inter-SemiBold" : "Inter-Regular", 15.f);
+    return f;
+}
+
+// Смена шрифта на ходу: атлас главного окна пересобирается между кадрами.
+void reloadUiFonts() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+    ImFont* body = loadUiFont(false);
+    if (!body) body = io.Fonts->AddFontDefault();
+    io.FontDefault = body;
+    g_bold = loadUiFont(true);
 }
 
 int main(int argc, char** argv) {
@@ -2753,7 +2808,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_GL_MakeCurrent(app.win, gl);
-    SDL_GL_SetSwapInterval(app.vsync ? 1 : 0);
+    // Адаптивная синхронизация: кадр, не успевший к обновлению экрана, выводится сразу, а не ждёт следующего —
+    // при обычной VSync один такой кадр роняет частоту с 60 до 30. Нет поддержки — обычная.
+    auto setVsync = [](bool on) { if (!on) SDL_GL_SetSwapInterval(0); else if (!SDL_GL_SetSwapInterval(-1)) SDL_GL_SetSwapInterval(1); };
+    setVsync(app.vsync);
     {   // какая видеокарта: слабой сразу включаем режим производительности (если пользователь его ещё не трогал)
         typedef const unsigned char*(GLAPIENTRY * GetStr)(unsigned);
         auto gs = (GetStr)SDL_GL_GetProcAddress("glGetString");
@@ -2772,7 +2830,7 @@ int main(int argc, char** argv) {
     }
     {   // наименьший размер окна: панели, строка состояния и холст ещё помещаются без наложений
         float ds = SDL_GetWindowDisplayScale(app.win); if (ds <= 0) ds = 1;
-        int mw, mh; windowLimits(mw, mh);
+        int mw, mh; windowLimits(mw, mh, true);
         float pd = SDL_GetWindowPixelDensity(app.win); if (pd <= 0) pd = 1;
         SDL_SetWindowMinimumSize(app.win, std::min((int)(960 * ds / pd), (int)(mw / pd)), std::min((int)(600 * ds / pd), (int)(mh / pd)));
     }
@@ -2819,6 +2877,7 @@ int main(int argc, char** argv) {
     if (int nb = scanBrushInbox()) showToast("Добавлены кисти из папки Brushes: " + std::to_string(nb));
 
     bool vs = app.vsync, dark = app.dark;
+    molbertFontGamma(app.dark ? .9f : .75f);
     float uis = app.uiScale;
     bool zen = app.zen;
     float acc[3] = {app.accent[0], app.accent[1], app.accent[2]};
@@ -2937,9 +2996,17 @@ int main(int argc, char** argv) {
             app.titleH = zen ? 0 : 36 * scale * app.uiScale;
             if (zen) showToast("Только холст. Выход — " + (app.binds["zen"].empty() ? std::string("Esc") : app.binds["zen"]) + " или Esc");
         }
-        if (vs != app.vsync) { vs = app.vsync; SDL_GL_SetSwapInterval(vs ? 1 : 0); }
+        if (vs != app.vsync) { vs = app.vsync; setVsync(vs); }
         if (float ds = SDL_GetWindowDisplayScale(app.win); ds > 0 && std::fabs(ds - scale) > .001f) {
             scale = ds; uis = -1;   // окно перенесли на монитор с другим масштабом Windows — пересобрать стиль под него
+        }
+        {   // шрифт интерфейса сменили в настройках
+            static int font = app.uiFont;
+            if (font != app.uiFont) { font = app.uiFont; reloadUiFonts(); }
+        }
+        if (dark != app.dark) {   // тёмный текст на светлом нужно плотнее, светлый на тёмном — почти без поправки
+            molbertFontGamma(app.dark ? .9f : .75f);
+            ImFontAtlasBuildDiscardBakes(ImGui::GetIO().Fonts, 0);
         }
         if (dark != app.dark || uis != app.uiScale || std::memcmp(acc, app.accent, sizeof acc) != 0) {
             dark = app.dark; uis = app.uiScale; std::memcpy(acc, app.accent, sizeof acc);
@@ -3011,6 +3078,7 @@ int main(int argc, char** argv) {
         if (profN && frame >= 8 && frame < 8 + profN) { profUi += pf1 - pf0; profGl += pf2 - pf1; ++profK; }
         if (selftest) {
             ++frame; busy = 3;
+            if (frame == 2 && getenv("MOLBERT_UI") && std::strcmp(getenv("MOLBERT_UI"), "fontSwitch") == 0) { app.uiFont = 3; app.showSettings = true; }   // смена шрифта на ходу
             if (frame == 3) {   // несколько мазков разными кистями, слой, отмена
                 auto stroke = [](int bi, float y0, float amp) {
                     selectBrush(bi);
@@ -3453,6 +3521,16 @@ int main(int argc, char** argv) {
             }
         }
         SDL_GL_SwapWindow(app.win);
+        // Задержка ввода: драйвер копит до 3 готовых кадров, и линия отстаёт от пера на 50 мс и больше.
+        // Ждём, пока кадр уйдёт на экран, — в очереди не больше одного кадра. На слабой видеокарте не ждём.
+        if (!app.perfMode) glFinish();
+        {   // замер частоты кадров — только пока кадры идут подряд
+            static double t0 = 0, last = 0; static int n = 0;
+            double t = now();
+            if (t - last > .25) { t0 = t; n = 0; }
+            else if (++n >= 20) { app.fps = n / float(t - t0); app.frameMs = 1000.f / std::max(1.f, app.fps); t0 = t; n = 0; }
+            last = t;
+        }
         double pn0 = now();
         if (selftest && frame == 8 + profN && navIsOpen()) {   // самопроверка навигатора: его кадр рядом со снимком
             std::vector<uint8_t> np; int nw = 0, nh = 0;

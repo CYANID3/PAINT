@@ -187,6 +187,7 @@ struct App {
     std::vector<std::string> radialItems;
     std::vector<std::string> toolbarItems;
     bool perfMode = false;
+    float fps = 0, frameMs = 0;   // замер на ходу: кадров в секунду и время кадра (только пока что-то движется)
     bool perfModeSaved = false;   // пользователь уже выбирал (иначе — по видеокарте)
     std::string gpuName, gpuVendor, gpuVerdict;   // что за видеокарта и что о ней думает программа
     int gpuClass = 2;             // 0 программная отрисовка, 1 встроенная/слабая, 2 нормальная // режим производительности: без анимаций и теней, проще отрисовка холста
@@ -238,6 +239,7 @@ struct App {
     bool showStart = true, showRadialSetup = false, showExport = false, showSettings = false;
     int settingsTab = -1;       // какую вкладку открыть (-1 — не менять)
     float uiScale = 1.f;        // масштаб интерфейса
+    int uiFont = 0;             // шрифт интерфейса: 0 Inter (встроен), 1 Segoe UI, 2 Arial, 3 JetBrains Mono (встроен)
     int winMode = 0;            // окно при запуске: 0 — развёрнуто, 1 — заданный размер, 2 — во весь экран
     int winPW = 1600, winPH = 900;   // заданный размер окна в пикселях экрана
     float accent[3] = {1.f, .353f, .212f};   // акцентный цвет интерфейса
@@ -275,8 +277,9 @@ void zoomAt(float sx, float sy, float z);
 void rotBy(float deg, bool reset = false);
 void flipView();
 void flipViewV();
+std::string niceSetName(std::string s);   // имя набора из имени файла: без «_», «-», лишних пробелов, не длиннее 24 знаков
 void applyWindowMode();   // применить app.winMode / winPW×winPH к окну (с учётом рабочей области монитора)
-void windowLimits(int& maxW, int& maxH);   // сколько пикселей доступно на мониторе окна
+void windowLimits(int& maxW, int& maxH, bool usable = false);   // размер монитора окна в пикселях (usable — без панели задач)
 void showToast(const std::string& s);
 void showHud(float x, float y, const std::string& s);
 std::string adjText(const std::string& t);

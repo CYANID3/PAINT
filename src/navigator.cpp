@@ -193,6 +193,14 @@ void navFrame(std::vector<uint8_t>* snap, int* sw, int* sh) {
     g_bold = N.bold;
     {   // тема, акцент или масштаб интерфейса поменялись — обновить стиль и здесь
         static float key = -1;
+        static int font = app.uiFont;
+        if (font != app.uiFont) {   // шрифт сменили — и здесь тот же
+            font = app.uiFont;
+            ImGui::GetIO().Fonts->Clear();
+            ImFont* body = loadUiFont(false);
+            ImGui::GetIO().FontDefault = body ? body : ImGui::GetIO().Fonts->AddFontDefault();
+            N.bold = g_bold = loadUiFont(true);
+        }
         float k = (app.dark ? 1000.f : 0.f) + app.uiScale * 10 + app.accent[0] + app.accent[1] * 3 + app.accent[2] * 7;
         if (k != key) { key = k; float sc = SDL_GetWindowDisplayScale(app.win); setupStyle((sc > 0 ? sc : 1) * app.uiScale); }
     }

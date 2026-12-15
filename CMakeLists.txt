@@ -27,18 +27,24 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(freetype GIT_REPOSITORY https://github.com/freetype/freetype.git GIT_TAG VER-2-13-3 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(SDL3 imgui stb nanosvg freetype)
 
-add_executable(molbert WIN32
+# Шрифты интерфейса (Inter, JetBrains Mono — лицензия OFL) встраиваются в exe
+set(FONTS_CPP ${CMAKE_BINARY_DIR}/fonts_embed.cpp)
+file(GLOB FONT_FILES ${CMAKE_SOURCE_DIR}/res/fonts/*.ttf)
+add_custom_command(OUTPUT ${FONTS_CPP}
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/res/fonts -DOUT=${FONTS_CPP} -P ${CMAKE_SOURCE_DIR}/cmake/embed_fonts.cmake
+  DEPENDS ${FONT_FILES} ${CMAKE_SOURCE_DIR}/cmake/embed_fonts.cmake COMMENT "Встраиваю шрифты")
+add_executable(molbert WIN32 ${FONTS_CPP}
   src/main.cpp src/ui.cpp src/engine.cpp src/gl.cpp src/settings.cpp src/stb_impl.cpp src/abr.cpp src/ui_brush.cpp src/ui_settings.cpp src/palette.cpp src/navigator.cpp src/datadir.cpp src/brushimport.cpp src/vector.cpp src/mixer.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
-  ${imgui_SOURCE_DIR}/misc/freetype/imgui_freetype.cpp)
+  src/third_party/imgui_freetype.cpp)   # копия с передискретизацией и гаммой (см. заголовок файла)
 target_compile_definitions(molbert PRIVATE IMGUI_ENABLE_FREETYPE)
 if(WIN32)
   target_sources(molbert PRIVATE res/molbert.rc)
   target_link_libraries(molbert PRIVATE urlmon ole32 uuid shell32 mfplat mfreadwrite mfuuid)   # ссылки из браузера; ярлыки при установке
 endif()
-target_include_directories(molbert PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR} ${nanosvg_SOURCE_DIR}/src)
+target_include_directories(molbert PRIVATE src ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/freetype ${stb_SOURCE_DIR} ${nanosvg_SOURCE_DIR}/src)
 target_link_libraries(molbert PRIVATE SDL3::SDL3-static freetype)
 set_target_properties(molbert PROPERTIES OUTPUT_NAME "Molbert")
 if(MSVC)

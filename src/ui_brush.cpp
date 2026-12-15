@@ -268,8 +268,11 @@ static void brushCell(int i, float w, float h) {
     dl->PopClipRect();
     TipTex tt = b.tip.empty() ? TipTex{} : tipTexture(b.tip);
     ImVec2 ic(a.x + w - 14 * S, a.y + h - 13 * S);
-    bool stampLook = !b.tip.empty() && (b.single || b.sp >= .4f);   // картинку отпечатка показываем только у штампов
-    if (tt.mask && !b.erase && stampLook) dl->AddImage((ImTextureID)(intptr_t)(b.keep ? tt.color : tt.mask), ImVec2(ic.x - 10 * S, ic.y - 10 * S), ImVec2(ic.x + 10 * S, ic.y + 10 * S),
+    bool imported = b.tip.rfind("abr_", 0) == 0 || b.tip.rfind("imp_", 0) == 0;
+    bool stampLook = !b.tip.empty() && (b.single || b.sp >= .4f || imported);   // картинку отпечатка — у штампов и у кистей из файлов (их иначе не различить)
+    float tr = imported ? 13 * S : 10 * S;
+    if (imported) ic = ImVec2(a.x + w - 17 * S, a.y + h - 16 * S);
+    if (tt.mask && !b.erase && stampLook) dl->AddImage((ImTextureID)(intptr_t)(b.keep ? tt.color : tt.mask), ImVec2(ic.x - tr, ic.y - tr), ImVec2(ic.x + tr, ic.y + tr),
                                           ImVec2(0, 0), ImVec2(1, 1), b.keep ? IM_COL32_WHITE : tc);
     else drawIcon(dl, ic, 15 * S, brushKindIcon(b), tc);
     std::string k = brushKey(i);

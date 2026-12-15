@@ -129,8 +129,24 @@ bool zipRead(const std::vector<uint8_t>& z, const ZipEntry& ze, std::vector<uint
 }
 
 // Найденные формы → кисти нового набора (формы — в Brushes/Shapes).
-int addTips(std::vector<Tip>& tips, const std::string& setBase) {
+}  // namespace
+std::string niceSetName(std::string s) {
+    for (char& c : s) if (c == '_' || c == '-' || c == '.') c = ' ';
+    std::string o;
+    for (char c : s) if (!(c == ' ' && (o.empty() || o.back() == ' '))) o += c;
+    while (!o.empty() && o.back() == ' ') o.pop_back();
+    if (o.empty()) o = "Импорт";
+    // не длиннее 24 знаков (UTF-8: режем по границе символа), с многоточием
+    size_t chars = 0, cut = std::string::npos;
+    for (size_t i = 0; i < o.size(); ++i) if (((unsigned char)o[i] & 0xC0) != 0x80) { if (chars == 23) cut = i; ++chars; }
+    if (chars > 24 && cut != std::string::npos) { o.resize(cut); while (!o.empty() && o.back() == ' ') o.pop_back(); o += "…"; }
+    return o;
+}
+namespace {
+
+int addTips(std::vector<Tip>& tips, const std::string& setBase0) {
     if (tips.empty()) return 0;
+    const std::string setBase = niceSetName(setBase0);
     std::string setName = setBase;
     auto setExists = [&](const std::string& n) { return std::any_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& b) { return b.set == n; }); };
     for (int k = 2; setExists(setName); ++k) setName = setBase + " " + std::to_string(k);

@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
+#include <SDL3/SDL.h>
 #include <iterator>
 #include <map>
 
@@ -168,9 +168,13 @@ bool loadV6(Rd& r, int sub, std::vector<AbrBrush>& out) {
 }  // namespace
 
 bool loadAbr(const std::string& path, std::vector<AbrBrush>& out, std::string& err) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) { err = "Не удалось открыть файл"; return false; }
-    std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    // SDL_LoadFile понимает пути UTF-8 и на Windows (кириллица в имени папки) и читает файл целиком сразу
+    size_t n = 0;
+    void* raw = SDL_LoadFile(path.c_str(), &n);
+    if (!raw) { err = "Не удалось открыть файл кистей: " + path; return false; }
+    std::vector<uint8_t> data((uint8_t*)raw, (uint8_t*)raw + n);
+    SDL_free(raw);
+    if (data.size() < 4) { err = "Файл кистей пустой или повреждён"; return false; }
     Rd r{data.data(), data.size()};
     int ver = r.u16();
     bool ok = false;
