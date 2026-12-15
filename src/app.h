@@ -277,7 +277,7 @@ void zoomAt(float sx, float sy, float z);
 void rotBy(float deg, bool reset = false);
 void flipView();
 void flipViewV();
-std::string niceSetName(std::string s);   // имя набора из имени файла: без «_», «-», лишних пробелов, не длиннее 24 знаков
+std::string niceSetName(std::string s);   // имя набора из имени файла: без «_», «-», лишних пробелов, не длиннее 40 знаков
 void applyWindowMode();   // применить app.winMode / winPW×winPH к окну (с учётом рабочей области монитора)
 void windowLimits(int& maxW, int& maxH, bool usable = false);   // размер монитора окна в пикселях (usable — без панели задач)
 void showToast(const std::string& s);

@@ -314,36 +314,65 @@ void brushesSection() {
         float gw = full;
         int n = (int)sets.size(), cols = std::max(1, n);
         ImFont* bf = g_bold ? g_bold : ImGui::GetFont();
-        float fs = ImGui::GetFontSize() * .93f, maxW = 0;
-        for (auto& st : sets) maxW = std::max(maxW, bf->CalcTextSizeA(fs, 1e9f, 0, st.c_str()).x);
-        while (cols > 1 && gw / cols < maxW * .8f + 10 * S) cols = cols > 2 ? (cols + 1) / 2 : 1;   // лучше чуть уменьшить шрифт, чем ставить в столбик
-        int rows = (n + cols - 1) / cols;
-        float cw = gw / cols, gh = rows * fh;
+        float fs = ImGui::GetFontSize() * .93f, pad = 20 * S;
+        auto textW = [&](const std::string& t) { return bf->CalcTextSizeA(fs, 1e9f, 0, t.c_str()).x; };
+        float minW = 1e9f;
+        for (auto& st : sets) minW = std::min(minW, textW(st));
+        // столбцов — сколько влезает по самому короткому имени (не больше 2: ровная сетка как в SAI)
+        cols = std::clamp((int)(gw / (minW + pad)), 1, std::min(2, n));
+        float cw = gw / cols;
+        // Раскладка: короткое имя — одна клетка, длинное — на всю строку. Текст всегда обычного размера;
+        // если не влезает и во всю ширину — обрезается многоточием. Пустое место в строке достаётся последней вкладке.
+        std::vector<ImVec4> cell(n);   // x, y (в строках), ширина в клетках
+        int row = 0, col = 0;
+        for (int q = 0; q < n; ++q) {
+            int span = textW(sets[q]) + pad <= cw ? 1 : cols;
+            if (col + span > cols) {
+                if (q > 0) cell[q - 1].z += float(cols - col);   // добить строку
+                ++row; col = 0;
+            }
+            cell[q] = ImVec4((float)col, (float)row, (float)span, 0);
+            col += span;
+            if (col >= cols && q + 1 < n) { ++row; col = 0; }
+        }
+        if (n && col > 0 && col < cols) cell[n - 1].z += float(cols - col);
+        int rows = n ? (int)cell[n - 1].y + 1 : 1;
+        float gh = rows * fh;
         ImVec2 a = ImGui::GetCursorScreenPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(a, ImVec2(a.x + gw, a.y + gh), P.fill, R_MD * S);
         int cur = 0;
         for (int q = 0; q < n; ++q) if (sets[q] == app.brushSet) cur = q;
-        float px = anim(ImGui::GetID("##setx"), (float)(cur % cols), 22), py = anim(ImGui::GetID("##sety"), (float)(cur / cols), 22);
-        {   // белая «таблетка» выбранного набора плавно переезжает
-            ImVec2 p0(a.x + px * cw + 2 * S, a.y + py * fh + 2 * S), p1(p0.x + cw - 4 * S, p0.y + fh - 4 * S);
+        if (n) {   // белая «таблетка» выбранного набора плавно переезжает и меняет ширину
+            float px = anim(ImGui::GetID("##setx"), cell[cur].x, 22), py = anim(ImGui::GetID("##sety"), cell[cur].y, 22), pw = anim(ImGui::GetID("##setw"), cell[cur].z, 22);
+            ImVec2 p0(a.x + px * cw + 2 * S, a.y + py * fh + 2 * S), p1(p0.x + pw * cw - 4 * S, p0.y + fh - 4 * S);
             dl->AddRectFilled(ImVec2(p0.x, p0.y + 1 * S), ImVec2(p1.x, p1.y + 1 * S), IM_COL32(0, 0, 0, app.dark ? 70 : 22), (R_MD - 2) * S);
             dl->AddRectFilled(p0, p1, app.dark ? COLRGB(0x5A, 0x5A, 0x60) : IM_COL32_WHITE, (R_MD - 2) * S);
         }
         for (int q = 0; q < n; ++q) {
-            int c = q % cols, r = q / cols;
-            ImVec2 o(a.x + c * cw, a.y + r * fh);
+            ImVec2 o(a.x + cell[q].x * cw, a.y + cell[q].y * fh);
+            float w = cell[q].z * cw;
             ImGui::SetCursorScreenPos(o);
             ImGui::PushID(q);
-            if (ImGui::InvisibleButton("set", ImVec2(cw, fh)) && q != cur) { app.brushSet = sets[q]; saveSettings(); }
+            if (ImGui::InvisibleButton("set", ImVec2(w, fh)) && q != cur) { app.brushSet = sets[q]; saveSettings(); }
             bool hov = ImGui::IsItemHovered();
             ImGui::PopID();
             bool on = q == cur;
             ImFont* f = on ? bf : ImGui::GetFont();
-            float tfs = fs;
-            ImVec2 ts = f->CalcTextSizeA(tfs, 1e9f, 0, sets[q].c_str());
-            if (ts.x > cw - 10 * S) { tfs *= (cw - 10 * S) / ts.x; ts = f->CalcTextSizeA(tfs, 1e9f, 0, sets[q].c_str()); }
-            dl->AddText(f, tfs, ImVec2(std::floor(o.x + (cw - ts.x) / 2), std::floor(o.y + (fh - ts.y) / 2)), on || hov ? P.ink : lerpCol(P.ink, P.mut, .45f), sets[q].c_str());
+            std::string label = sets[q];
+            float room = w - pad;
+            if (f->CalcTextSizeA(fs, 1e9f, 0, label.c_str()).x > room) {   // обрезать по символам UTF-8, с многоточием
+                if (hov) tip(sets[q].c_str());
+                while (!label.empty() && f->CalcTextSizeA(fs, 1e9f, 0, (label + "…").c_str()).x > room) {
+                    size_t k = label.size() - 1;
+                    while (k > 0 && ((unsigned char)label[k] & 0xC0) == 0x80) --k;
+                    label.resize(k);
+                }
+                while (!label.empty() && label.back() == ' ') label.pop_back();
+                label += "…";
+            }
+            ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0, label.c_str());
+            dl->AddText(f, fs, ImVec2(std::floor(o.x + (w - ts.x) / 2), std::floor(o.y + (fh - ts.y) / 2)), on || hov ? P.ink : lerpCol(P.ink, P.mut, .45f), label.c_str());
         }
         ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + gh));
         ImGui::Dummy(ImVec2(full, 2 * S));

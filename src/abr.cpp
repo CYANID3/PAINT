@@ -99,25 +99,78 @@ bool loadV12(Rd& r, int ver, std::vector<AbrBrush>& out) {
     return !out.empty();
 }
 
-// В 'desc' у каждой кисти: имя 'Nm  ', интервал 'Spcn' и ссылка на картинку 'sampledData' (uuid).
-// Полностью разбирать дескрипторы не нужно: идём по байтам и запоминаем последнее имя и интервал перед ссылкой.
-void readDesc(const uint8_t* d, size_t n, std::map<std::string, std::pair<std::string, float>>& meta) {
-    std::string lastName;
-    float lastSp = -1;
-    auto at = [&](size_t p, const char* s) { size_t k = std::strlen(s); return p + k <= n && std::memcmp(d + p, s, k) == 0; };
-    for (size_t p = 0; p + 12 < n; ++p) {
-        if (at(p, "Nm  TEXT")) {
-            Rd r{d, n, p + 8};
-            std::string s = utf16be(r, r.u32());
-            if (r.ok) lastName = s;
-        } else if (at(p, "SpcnUntF#Prc")) {
-            Rd r{d, n, p + 12};
+// В 'desc' у каждой кисти — дескриптор brushPreset: имя 'Nm  ', интервал 'Spcn', угол 'Angl', сплющенность 'Rndn',
+// отражения 'flipX'/'flipY', ссылка на картинку 'sampledData' (uuid) и динамика: 'szVr' (размер), 'opVr' (непрозрачность),
+// 'angleDynamics' (поворот) — у каждой 'bVTy': 0 выкл, 2 нажим пера, 6 направление; 'jitter' — случайный разброс.
+// Полностью разбирать дескрипторы не нужно: делим на пресеты по 'brushPreset' и ищем ключи внутри каждого.
+struct Meta {
+    std::string name;
+    float sp = -1, angle = 0, round = 1, angleJit = 0, scatter = 0;
+    bool flipX = false, flipY = false, sizeP = false, opP = false, follow = false, preset = false;
+};
+void readDesc(const uint8_t* d, size_t n, std::map<std::string, Meta>& meta) {
+    auto find = [&](size_t from, size_t to, const char* s) -> size_t {
+        size_t k = std::strlen(s);
+        for (size_t p = from; p + k <= to; ++p) if (std::memcmp(d + p, s, k) == 0) return p;
+        return std::string::npos;
+    };
+    std::vector<size_t> starts;
+    for (size_t p = find(0, n, "brushPreset"); p != std::string::npos; p = find(p + 11, n, "brushPreset")) starts.push_back(p);
+    if (starts.empty()) starts.push_back(0);
+    for (size_t i = 0; i < starts.size(); ++i) {
+        size_t a = starts[i], b = i + 1 < starts.size() ? starts[i + 1] : n;
+        Meta m; m.preset = starts.size() > 1 || find(a, b, "brushPreset") != std::string::npos;
+        auto num = [&](const char* key, double& out) {   // 'KeyUntF' + единица (4 байта) + double
+            std::string k = std::string(key) + "UntF";
+            size_t p = find(a, b, k.c_str());
+            if (p == std::string::npos) return false;
+            Rd r{d, b, p + k.size() + 4};
             double v = r.f64();
-            if (r.ok && v > 0 && v < 1000) lastSp = float(v / 100);
-        } else if (at(p, "sampledDataTEXT")) {
-            Rd r{d, n, p + 15};
+            if (!r.ok) return false;
+            out = v; return true;
+        };
+        auto flag = [&](const char* key) {
+            std::string k = std::string(key) + "bool";
+            size_t p = find(a, b, k.c_str());
+            return p != std::string::npos && p + k.size() < b && d[p + k.size()] != 0;
+        };
+        auto control = [&](const char* group, double* jit) -> int {   // bVTy внутри группы динамики
+            size_t g = find(a, b, group);
+            if (g == std::string::npos) return 0;
+            size_t e = std::min(b, g + 400);
+            int ctl = 0;
+            size_t p = find(g, e, "bVTylong");
+            if (p != std::string::npos) { Rd r{d, b, p + 8}; ctl = (int)r.u32(); if (!r.ok) ctl = 0; }
+            if (jit) {
+                size_t q = find(g, e, "jitterUntF");
+                if (q != std::string::npos) { Rd r{d, b, q + 14}; double v = r.f64(); if (r.ok) *jit = v / 100; }
+            }
+            return ctl;
+        };
+        {
+            size_t p = find(a, b, "Nm  TEXT");
+            if (p != std::string::npos) { Rd r{d, b, p + 8}; std::string s = utf16be(r, r.u32()); if (r.ok) m.name = s; }
+        }
+        double v;
+        if (num("Spcn", v) && v > 0 && v < 1000) m.sp = float(v / 100);
+        if (num("Angl", v) && v > -361 && v < 361) m.angle = float(v);
+        if (num("Rndn", v) && v > 0 && v <= 100) m.round = float(v / 100);
+        m.flipX = flag("flipX"); m.flipY = flag("flipY");
+        bool dyn = flag("useTipDynamics");
+        if (dyn) {
+            m.sizeP = control("szVr", nullptr) == 2;
+            double aj = 0;
+            int ac = control("angleDynamics", &aj);
+            m.follow = ac == 6;
+            m.angleJit = float(std::clamp(aj, 0.0, 1.0));
+        }
+        if (flag("usePaintDynamics")) m.opP = control("opVr", nullptr) == 2;
+        if (flag("useScatter")) { size_t p = find(a, b, "Scat"); if (p != std::string::npos) { Rd r{d, b, p + 8}; double s = r.f64(); if (r.ok && s > 0 && s < 1000) m.scatter = float(s / 100); } }
+        size_t p = find(a, b, "sampledDataTEXT");
+        if (p != std::string::npos) {
+            Rd r{d, b, p + 15};
             std::string id = utf16be(r, r.u32());
-            if (r.ok && !id.empty()) { meta[id] = {lastName, lastSp}; lastSp = -1; }
+            if (r.ok && !id.empty()) meta[id] = m;
         }
     }
 }
@@ -138,7 +191,7 @@ bool loadV6(Rd& r, int sub, std::vector<AbrBrush>& out) {
         while (r.p % 4 && r.p < r.n) ++r.p;   // выравнивание до 4
     }
     if (!samp) return false;
-    std::map<std::string, std::pair<std::string, float>> meta;
+    std::map<std::string, Meta> meta;
     if (desc) readDesc(desc, descN, meta);
     Rd s{samp, sampN};
     while (s.p + 4 <= s.n) {
@@ -156,7 +209,12 @@ bool loadV6(Rd& r, int sub, std::vector<AbrBrush>& out) {
         s.p = start + (sub == 1 ? 47 : 301);
         if (readSample(s, b, true)) {
             auto it = meta.find(id);
-            if (it != meta.end()) { b.name = it->second.first; b.spacing = it->second.second; }
+            if (it != meta.end()) {
+                const Meta& m = it->second;
+                b.name = m.name; b.spacing = m.sp;
+                b.hasPreset = m.preset; b.angle = m.angle; b.roundness = m.round; b.flipX = m.flipX; b.flipY = m.flipY;
+                b.sizePressure = m.sizeP; b.opPressure = m.opP; b.followDir = m.follow; b.angleJitter = m.angleJit; b.scatter = m.scatter;
+            }
             out.push_back(std::move(b));
         }
         s.ok = true;

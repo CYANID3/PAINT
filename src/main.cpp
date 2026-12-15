@@ -1524,17 +1524,24 @@ void importAbr(const std::string& path) {
             int x0 = x * W / w2, x1 = std::max(x0 + 1, (x + 1) * W / w2), y0 = y * H / h2, y1 = std::max(y0 + 1, (y + 1) * H / h2);
             uint32_t acc = 0, n = 0;
             for (int yy = y0; yy < y1; ++yy) for (int xx = x0; xx < x1; ++xx) { acc += a.gray[size_t(yy) * W + xx]; ++n; }
-            img[(size_t(y + oy) * N + x + ox) * 4 + 3] = (uint8_t)(acc / std::max(1u, n));
+            int tx = a.flipX ? w2 - 1 - x : x, ty = a.flipY ? h2 - 1 - y : y;   // отражения из пресета
+            img[(size_t(ty + oy) * N + tx + ox) * 4 + 3] = (uint8_t)(acc / std::max(1u, n));
         }
         char fn[96];
         std::snprintf(fn, sizeof fn, "abr_%08x_%zu.png", h, i);
         stbi_write_png((app.shapeDir + fn).c_str(), N, N, 4, img.data(), N * 4);
         Brush b;
         b.name = a.name; b.set = setName; b.tip = fn;
-        b.size = std::clamp((float)std::max(W, H), 4.f, 1000.f);
+        b.size = std::clamp((float)std::max(W, H), 8.f, 120.f);   // отпечатки в наборах огромные (до 2500 px) — начинаем с удобного размера, дальше клавишами
         b.sp = a.spacing > 0 ? std::clamp(a.spacing, .02f, 3.f) : .25f;
         b.hard = 1; b.flow = 1; b.op = 1; b.stab = 0;
         b.ps = true; b.minSize = .5f; b.po = false;
+        if (a.hasPreset) {   // настройки пресета Photoshop: так кисть рисует, как задумал автор набора
+            b.ps = a.sizePressure; b.po = a.opPressure;
+            b.angle = a.angle != 0 ? -a.angle : 0.f;   // в Photoshop угол — против часовой стрелки
+            b.ratio = std::clamp(a.roundness, .05f, 1.f);
+            b.follow = a.followDir; b.jitter = a.angleJitter; b.scatter = a.scatter;
+        }
         app.brushes.push_back(b);
     }
     app.brushSet = setName;

@@ -136,10 +136,10 @@ std::string niceSetName(std::string s) {
     for (char c : s) if (!(c == ' ' && (o.empty() || o.back() == ' '))) o += c;
     while (!o.empty() && o.back() == ' ') o.pop_back();
     if (o.empty()) o = "Импорт";
-    // не длиннее 24 знаков (UTF-8: режем по границе символа), с многоточием
+    // не длиннее 40 знаков (UTF-8: режем по границе символа), с многоточием
     size_t chars = 0, cut = std::string::npos;
-    for (size_t i = 0; i < o.size(); ++i) if (((unsigned char)o[i] & 0xC0) != 0x80) { if (chars == 23) cut = i; ++chars; }
-    if (chars > 24 && cut != std::string::npos) { o.resize(cut); while (!o.empty() && o.back() == ' ') o.pop_back(); o += "…"; }
+    for (size_t i = 0; i < o.size(); ++i) if (((unsigned char)o[i] & 0xC0) != 0x80) { if (chars == 39) cut = i; ++chars; }
+    if (chars > 40 && cut != std::string::npos) { o.resize(cut); while (!o.empty() && o.back() == ' ') o.pop_back(); o += "…"; }
     return o;
 }
 namespace {
@@ -178,7 +178,7 @@ int addTips(std::vector<Tip>& tips, const std::string& setBase0) {
         Brush b;
         b.name = t.name.empty() ? setName + " " + std::to_string(i + 1) : t.name;
         b.set = setName; b.tip = fn;
-        b.size = std::clamp((float)std::max(W, H), 4.f, 600.f);
+        b.size = std::clamp((float)std::max(W, H), 8.f, 120.f);   // начальный размер удобный, а не во весь отпечаток
         b.sp = t.spacing > 0 ? std::clamp(t.spacing, .02f, 3.f) : .2f;
         b.hard = 1; b.flow = 1; b.op = 1; b.stab = 0;
         b.ps = true; b.minSize = .5f; b.po = false;

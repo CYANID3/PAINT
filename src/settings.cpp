@@ -421,6 +421,10 @@ void loadSettings() {
             for (auto& d : def) if (d.key == x.key && d.name != x.name) x.key.clear();
         }
     }
+    if (brushVer < 15) {   // кисти из файлов (.abr, GIMP, Krita…) раньше начинали с размера во весь отпечаток (до 1000 px)
+        for (auto& x : app.brushes)
+            if ((x.tip.rfind("abr_", 0) == 0 || x.tip.rfind("imp_", 0) == 0) && x.size >= 600) x.size = 120;
+    }
     if (brushVer < 14) {   // разброс у штампов: «Звёзды» с разным размером и цветом, новая «Листва»
         auto def = defaultBrushes();
         for (auto& x : app.brushes) for (auto& d : def)
@@ -500,7 +504,7 @@ void saveSettingsNow() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=14\n";
+    o += "brushVer=15\n";
     o += "selEdge=" + std::to_string(app.selEdge) + "\n";
     o += "nav=" + std::to_string(app.navX) + " " + std::to_string(app.navY) + " " + std::to_string(app.navW) + " " + std::to_string(app.navH) + "\nnavOpen=" + std::string(app.navOpen ? "1" : "0") + "\n";
     o += "tlFormat=" + std::to_string(app.tlFormat) + "\n";
