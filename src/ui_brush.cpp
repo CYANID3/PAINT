@@ -42,7 +42,7 @@ static void brushPreview(const Brush& b) {
     std::snprintf(ck, sizeof ck, "|%d|%d|%.3f|%.3f|%.3f|%d", W, H, app.color[0], app.color[1], app.color[2], darkPaper);
     std::string key = brushLine(b) + ck;
     static std::string lastKey;
-    if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else g_pv->speedOverride = .3f; }
+    if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else { g_pv->speedOverride = .3f; g_pv->patternLoader = app.cv.patternLoader; } }
     static Uint64 lastT = 0, cost = 0;
     // При перетаскивании ползунка: не чаще 30 раз в секунду, а для тяжёлых (смешивающих) кистей —
     // реже, по времени самой отрисовки: интерфейс остаётся свободным хотя бы 4/5 времени.
@@ -680,6 +680,39 @@ static void bsDynamics(Brush& b) {
     if (pushButton("Вернуть простые настройки", ImGui::GetContentRegionAvail().x)) b.dyn.custom = false;
     tip("Динамика снова задаётся простыми настройками кисти; подробные связи забываются");
 }
+static void bsTexture(Brush& b) {
+    caption("Текстура в каждом отпечатке");
+    {   // узоры — файлы в Brushes/Patterns (туда же кладутся узоры из импортированных наборов)
+        static std::vector<std::string> pats; static double scanned = -10;
+        if (ImGui::GetTime() - scanned > 3) {
+            scanned = ImGui::GetTime(); pats.clear();
+            int n = 0; char** g = SDL_GlobDirectory((app.brushDir + "Patterns").c_str(), nullptr, 0, &n);
+            for (int i = 0; g && i < n; ++i) pats.push_back(g[i]);
+            SDL_free(g);
+            std::sort(pats.begin(), pats.end());
+        }
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (comboBegin("##pat", b.tex.empty() ? "Без текстуры" : b.tex.c_str())) {
+            if (ImGui::Selectable("Без текстуры", b.tex.empty())) b.tex.clear();
+            for (auto& p : pats) if (ImGui::Selectable(p.c_str(), b.tex == p)) b.tex = p;
+            ImGui::EndCombo();
+        }
+        if (pats.empty() && b.tex.empty()) hint("Узоры — картинки в папке Brushes/Patterns рядом с программой. Узоры из наборов Krita кладутся туда сами.");
+    }
+    if (!b.tex.empty()) {
+        slider("Сила", &b.texDepth, 0, 1, "%.0f%%", b.texDepth * 100, "Насколько узор проявляется в мазке");
+        slider("Масштаб узора", &b.texScale, .1f, 8, "%.2f×", b.texScale, "Размер узора на холсте", true);
+        slider("Яркость узора", &b.texBright, -1, 1, "%+.2f", b.texBright, "Сдвиг яркости узора перед наложением");
+        slider("Контраст узора", &b.texContrast, 0, 4, "%.2f", b.texContrast, "Контраст узора перед наложением");
+        toggle("Инвертировать узор", &b.texInvert);
+        static const char* modes[2] = {"Умножение", "Вычитание"};
+        segmented("texmode", modes, 2, &b.texMode, ImGui::GetContentRegionAvail().x);
+        if (b.kind != K_NORMAL) hint("У смешивающих кистей текстура пока не действует.");
+    }
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    toggle("Влажные края", &b.wet, "Внутри мазка краска тоньше, по краю копится пигмент — как у акварели");
+    if (b.wet) slider("Сила влажных краёв", &b.wetAmount, 0, 1, "%.0f%%", b.wetAmount * 100, "Насколько середина мазка светлее края");
+}
 static void bsGrain(Brush& b) {
     slider("Зерно бумаги", &b.grain, 0, 1, b.grain > .005f ? "%.0f%%" : "нет", b.grain * 100,
            "Текстура бумаги в мазке, как у карандаша или мела. Привязана к холсту — не «едет» за кистью.");
@@ -772,7 +805,7 @@ void brushStudio() {
         ImGui::SetCursorPosX(16 * S);
         ImGui::TextDisabled("%s", b.name.c_str());
         ImGui::Dummy(ImVec2(0, 6 * S));
-        static const char* secs[] = {"Основное", "Форма", "Нажим", "Скорость и линия", "Динамика", "Зерно бумаги", "Тип кисти"};
+        static const char* secs[] = {"Основное", "Форма", "Нажим", "Скорость и линия", "Динамика", "Бумага и текстура", "Тип кисти"};
         static const Icon sic[] = {I_BRUSH, I_ELLIPSE, I_PEN, I_GAUGE, I_ADJUST, I_NOISE, I_SETTINGS};
         for (int i = 0; i < 7; ++i) {
             ImGui::SetCursorPosX(8 * S);
@@ -810,7 +843,7 @@ void brushStudio() {
         case 2: bsPressure(b); break;
         case 3: bsSpeed(b); break;
         case 4: bsDynamics(b); break;
-        case 5: bsGrain(b); break;
+        case 5: bsGrain(b); ImGui::Dummy(ImVec2(0, 8 * S)); bsTexture(b); break;
         default: bsType(b); break;
         }
         grpEnd();
@@ -829,7 +862,7 @@ void brushStudio() {
         if (pushButton("Очистить", 90 * S - m)) clearPad = true;
         int PW = std::max(32, (int)(pb.x - pa.x)), PH = std::max(32, (int)(pb.y - pa.y));
         static int lastW = 0, lastH = 0;
-        if (!g_pad) { g_pad = new Canvas(); if (!g_pad->init()) { delete g_pad; g_pad = nullptr; } }
+        if (!g_pad) { g_pad = new Canvas(); if (!g_pad->init()) { delete g_pad; g_pad = nullptr; } else g_pad->patternLoader = app.cv.patternLoader; }
         if (g_pad && (clearPad || PW != lastW || PH != lastH)) { g_pad->newDoc(PW, PH, true); lastW = PW; lastH = PH; clearPad = false; padUsed = false; }
         ImGui::SetCursorScreenPos(pa);
         ImGui::InvisibleButton("pad", ImVec2((float)PW, (float)PH));

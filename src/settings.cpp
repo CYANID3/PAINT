@@ -90,6 +90,11 @@ std::string brushExtLines(const Brush& b) {
     if (b.flipX) o += "flipX=1\n";
     if (b.flipY) o += "flipY=1\n";
     if (!b.unsupported.empty()) o += "unsupported=" + b.unsupported + "\n";
+    if (!b.tex.empty()) {
+        std::snprintf(buf, sizeof buf, "|%g|%g|%g|%g|%d|%d\n", b.texScale, b.texDepth, b.texBright, b.texContrast, (int)b.texInvert, b.texMode);
+        o += "texture=" + b.tex + buf;
+    }
+    if (b.wet) { std::snprintf(buf, sizeof buf, "wetEdges=%g\n", b.wetAmount); o += buf; }
     if (b.dyn.custom) {
         o += "dynamics=custom\n";
         for (int p = 0; p < DP_COUNT; ++p) for (int s = 0; s < DS_COUNT; ++s) {
@@ -110,6 +115,14 @@ bool applyBrushExt(Brush& b, const std::string& k, const std::string& v) {
     if (k == "flipX") b.flipX = std::atoi(v.c_str());
     else if (k == "flipY") b.flipY = std::atoi(v.c_str());
     else if (k == "unsupported") b.unsupported = v;
+    else if (k == "texture") {   // имя|масштаб|сила|яркость|контраст|инверсия|режим
+        size_t bar = v.find('|');
+        b.tex = v.substr(0, bar);
+        int inv = 0, mode = 0;
+        if (bar != std::string::npos) std::sscanf(v.c_str() + bar, "|%f|%f|%f|%f|%d|%d", &b.texScale, &b.texDepth, &b.texBright, &b.texContrast, &inv, &mode);
+        b.texInvert = inv; b.texMode = std::clamp(mode, 0, 1);
+    }
+    else if (k == "wetEdges") { b.wet = true; b.wetAmount = std::clamp((float)std::atof(v.c_str()), 0.f, 1.f); }
     else if (k == "dynamics") b.dyn.custom = v == "custom";
     else if (k.rfind("dyn.", 0) == 0) {
         size_t d = k.find('.', 4);

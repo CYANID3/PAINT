@@ -11,6 +11,7 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <mutex>
 #include <thread>
 #include "gl.h"
@@ -238,6 +239,39 @@ void toggleEraser() {
 
 // Форма кисти хранится как RGBA 256×256. Из неё делаются две текстуры:
 // маска (для обычной кисти, красится цветом кисти) и цветная (для штампа).
+// Узор текстуры кисти (Brushes/Patterns): яркость поверх белого → один канал, повтор, уровни детализации.
+static GLuint patternTexture(const std::string& name, int& w, int& h) {
+    static std::map<std::string, std::tuple<GLuint, int, int>> cache;
+    auto it = cache.find(name);
+    if (it != cache.end()) { w = std::get<1>(it->second); h = std::get<2>(it->second); return std::get<0>(it->second); }
+    GLuint tex = 0; w = h = 1;
+    size_t n = 0;
+    void* d = SDL_LoadFile((app.brushDir + "Patterns/" + name).c_str(), &n);
+    int c = 0;
+    uint8_t* img = d ? stbi_load_from_memory((uint8_t*)d, (int)n, &w, &h, &c, 4) : nullptr;
+    if (d) SDL_free(d);
+    if (img) {
+        std::vector<uint8_t> g(size_t(w) * h);
+        for (size_t i = 0; i < g.size(); ++i) {
+            const uint8_t* p = img + i * 4;
+            float a = p[3] / 255.f, lum = (p[0] * .3f + p[1] * .59f + p[2] * .11f);
+            g[i] = (uint8_t)std::lround(lum * a + 255 * (1 - a));
+        }
+        stbi_image_free(img);
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, g.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glGenerateMipmap(GL_TEXTURE_2D);
+    } else w = h = 1;
+    cache[name] = {tex, w, h};
+    return tex;
+}
+
 TipTex tipTexture(const std::string& name) {
     if (name.empty()) return {};
     auto it = app.tips.find(name);
@@ -1611,6 +1645,7 @@ void importAbr(const std::string& path) {
         b.ps = b.dyn.l[DP_SIZE][DS_PRESSURE].on; b.po = b.dyn.l[DP_OPACITY][DS_PRESSURE].on || b.dyn.l[DP_FLOW][DS_PRESSURE].on;   // для подписи «реагирует на нажим»
         b.minSize = 0;
         b.scatter = a.scatter;
+        b.wet = a.wet;
         if (a.count > 1) { b.spray = true; b.sprCount = std::min(8, a.count); }
         for (auto& u : a.unsupported) { b.unsupported += (b.unsupported.empty() ? "" : "; ") + u; ++missing[u]; }
         app.brushes.push_back(b);
@@ -2946,6 +2981,7 @@ int main(int argc, char** argv) {
     ImGui_ImplOpenGL3_Init("#version 330 core");
 
     if (!app.cv.init()) SDL_Log("Шейдеры не собрались");
+    app.cv.patternLoader = patternTexture;
     app.cv.newDoc(app.newW, app.newH);
     generateStamps();
     checkRecovery();
@@ -3182,13 +3218,14 @@ int main(int argc, char** argv) {
             if (frame == 2 && getenv("MOLBERT_UI") && std::strcmp(getenv("MOLBERT_UI"), "fontSwitch") == 0) { app.uiFont = 3; app.showSettings = true; }   // смена шрифта на ходу
             if (frame == 3 && getenv("MOLBERT_DYNREF")) {   // эталон динамики: каждая строка — один источник → один параметр
                 const char* out = getenv("MOLBERT_DYNREF");
-                struct Row { int par, src; float lo, hi; bool flat; };
+                struct Row { int par, src; float lo, hi; bool flat; bool wet = false; };
                 const Row rows[] = {
                     {DP_SIZE, DS_PRESSURE, .1f, 1, false}, {DP_SIZE, DS_TILT, .1f, 1, false}, {DP_ANGLE, DS_AZIMUTH, 0, 0, true},
                     {DP_ANGLE, DS_ROTATION, 0, 0, true}, {DP_FLOW, DS_SPEED, 1, .1f, false}, {DP_ANGLE, DS_DIRECTION, 0, 0, true},
                     {DP_SIZE, DS_RANDOM, .2f, 1, false}, {DP_SIZE, DS_DISTANCE, 1, .1f, false}, {DP_HUE, DS_RANDOM, -.15f, .15f, false},
                     {DP_BG, DS_PRESSURE, 0, 1, false}, {DP_SPACING, DS_PRESSURE, 4, .3f, false}, {DP_HARD, DS_PRESSURE, .05f, 1, false},
-                    {DP_SCATTER, DS_PRESSURE, 0, 1, false}, {DP_RATIO, DS_TILT, 1, .15f, false}, {DP_OPACITY, DS_PRESSURE, .05f, 1, false}};
+                    {DP_SCATTER, DS_PRESSURE, 0, 1, false}, {DP_RATIO, DS_TILT, 1, .15f, false}, {DP_OPACITY, DS_PRESSURE, .05f, 1, false},
+                    {DP_SIZE, DS_PRESSURE, .5f, 1, false, true}};   // последняя строка — влажные края
                 int n = (int)(sizeof rows / sizeof rows[0]);
                 app.cv.newDoc(1400, n * 90 + 40, true);
                 float ink[3] = {.15f, .55f, .25f};
@@ -3198,6 +3235,7 @@ int main(int argc, char** argv) {
                     Brush bb; bb.size = 40; bb.hard = .8f; bb.sp = .12f; bb.flow = 1; bb.op = 1; bb.ps = false; bb.stab = 0;
                     if (rows[r].flat) { bb.ratio = .25f; bb.sp = .05f; }
                     if (rows[r].par == DP_SCATTER) bb.scatter = 1.5f;
+                    if (rows[r].wet) { bb.wet = true; bb.wetAmount = .8f; bb.size = 70; bb.sp = .05f; bb.flow = .9f; }
                     bb.dyn.custom = true;
                     bb.dyn.l[rows[r].par][rows[r].src] = {true, rows[r].lo, rows[r].hi, 1, 60};
                     float y0 = 60 + r * 90.f;

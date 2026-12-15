@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -80,6 +81,14 @@ struct Brush {
     float grainScale = 1;
     bool pixel = false;  // пиксель-арт: чёткие квадратные пиксели без сглаживания, по сетке
     bool pxRound = false; // пиксельное перо: круг из пикселей вместо квадрата
+    // Текстура в каждом отпечатке: узор привязан к холсту (не «едет» за кистью) и вычитает или умножает плотность.
+    std::string tex;     // файл узора в Brushes/Patterns; пусто — нет
+    float texScale = 1, texDepth = 1, texBright = 0, texContrast = 1;
+    bool texInvert = false;
+    int texMode = 0;     // 0 — умножение, 1 — вычитание
+    // Влажные края: внутри мазка краска тоньше, по краю копится пигмент (как в акварели).
+    bool wet = false;
+    float wetAmount = .5f;
     Dynamics dyn;        // подробная динамика (dyn.custom); иначе она выводится из простых настроек выше — legacyDynamics()
     std::string unsupported;   // что из исходного файла кисти движок пока не умеет (показывается в редакторе кисти)
 };
@@ -100,7 +109,7 @@ struct FRect {
 };
 
 struct Pt { float x, y, p; };
-struct Dab { float x, y, s, a, r, cr, cg, cb, h, q; };   // cr..cb — цвет (у штампа «в своих цветах» — множитель яркости); h — жёсткость, q — сплющенность
+struct Dab { float x, y, s, a, r, cr, cg, cb, h, q, t; };   // cr..cb — цвет (у штампа «в своих цветах» — множитель яркости); h — жёсткость, q — сплющенность
 
 // Коррекция цвета слоя.
 struct AdjP {
@@ -385,7 +394,12 @@ private:
     void vecPaintSeg(const VPt& a, const VPt& b);
 
     void dab(float x, float y, float pr);
-    void emit(float x, float y, float s, float a, float r, float h = -1, float q = -1);
+    void emit(float x, float y, float s, float a, float r, float h = -1, float q = -1, float t = -1);
+public:
+    // Узор текстуры кисти: имя файла → текстура (задаёт программа: где лежат узоры и как их грузить)
+    std::function<GLuint(const std::string&, int&, int&)> patternLoader;
+private:
+    GLuint spat = 0; int spatW = 1, spatH = 1;
     DynIn dynIn(float pr) const;
     Dynamics sd;                     // динамика текущего мазка
     int dabN = 0;                    // отпечатков с начала мазка

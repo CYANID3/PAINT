@@ -201,7 +201,8 @@ std::vector<KSensor> kSensors(const std::string& sx) {
 }
 
 // Пресет Krita → кисть. Ничего не добавляется сверх пресета; чего движок не умеет — в unsupported.
-bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<uint8_t>>& files, Tip& t, std::string& why) {
+bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<uint8_t>>& files, Tip& t, std::string& why,
+              const std::map<std::string, std::vector<uint8_t>>* pats = nullptr) {
     std::string op = xmlAttr(xml, "paintopid");
     Brush& b = t.brush;
     std::vector<std::string> uns;
@@ -288,12 +289,47 @@ bool kppToTip(const std::string& xml, const std::map<std::string, std::vector<ui
         option("Scatter", DP_SCATTER, false);
     }
     if (xmlTrue(xmlParam(xml, "PressureSpacing"))) option("Spacing", DP_SPACING, false);
-    for (const char* o : {"Mirror", "Sharpness", "Softness", "h", "s", "v", "Darken", "Mix", "Rate", "Texture/Strength/"})
+    for (const char* o : {"Mirror", "Sharpness", "Softness", "h", "s", "v", "Darken", "Mix", "Rate"})
         if (xmlTrue(xmlParam(xml, std::string("Pressure") + o))) {
             std::string n = o;
             unsup(n == "Mirror" ? "случайное отражение" : n == "Texture/Strength/" ? "текстура" : n == "h" || n == "s" || n == "v" ? "оттенок/насыщенность/яркость (HSV)" : n == "Darken" ? "затемнение" : n == "Rate" ? "скорость аэрографа" : n == "Mix" ? "смешивание цвета" : "резкость/мягкость");
         }
-    if (xmlTrue(xmlParam(xml, "Texture/Pattern/Enabled"))) unsup("текстура");
+    if (xmlTrue(xmlParam(xml, "Texture/Pattern/Enabled"))) {   // текстура: узор из patterns/ набора
+        std::string pf = xmlParam(xml, "Texture/Pattern/PatternFileName");
+        if (pf.empty()) pf = xmlParam(xml, "Texture/Pattern/Name");
+        const std::vector<uint8_t>* pd = nullptr;
+        if (pats) { auto it = pats->find(lower(pf)); if (it != pats->end()) pd = &it->second; }
+        if (!pd) unsup("текстура (узора «" + pf + "» нет в наборе)");
+        else {
+            std::string dir = app.brushDir + "Patterns/";
+            SDL_CreateDirectory(dir.c_str());
+            SDL_PathInfo pi;
+            if (!SDL_GetPathInfo((dir + pf).c_str(), &pi)) SDL_SaveFile((dir + pf).c_str(), pd->data(), pd->size());
+            b.tex = pf;
+            b.texScale = std::clamp(xmlNum(xmlParam(xml, "Texture/Pattern/Scale"), 1), .05f, 20.f);
+            b.texBright = std::clamp(xmlNum(xmlParam(xml, "Texture/Pattern/Brightness"), 0), -1.f, 1.f);
+            b.texContrast = std::clamp(xmlNum(xmlParam(xml, "Texture/Pattern/Contrast"), 1), 0.f, 10.f);
+            b.texInvert = xmlTrue(xmlParam(xml, "Texture/Pattern/Invert"));
+            int mode = (int)xmlNum(xmlParam(xml, "Texture/Pattern/TexturingMode"), 0);
+            if (mode > 1) unsup("режим текстуры " + std::to_string(mode));
+            b.texMode = mode == 1 ? 1 : 0;
+            b.texDepth = 1;
+            if (xmlTrue(xmlParam(xml, "PressureTexture/Strength/"))) {
+                b.texDepth = std::clamp(xmlNum(xmlParam(xml, "Texture/Strength/Value"), 1), 0.f, 1.f);
+                bool same = xmlParam(xml, "Texture/Strength/UseSameCurve") != "false";
+                std::string common = xmlParam(xml, "Texture/Strength/commonCurve");
+                for (auto& s : kSensors(xmlParam(xml, "Texture/Strength/Sensor"))) {
+                    int src = s.id == "pressure" ? DS_PRESSURE : s.id == "fuzzy" ? DS_RANDOM : s.id == "speed" ? DS_SPEED : -1;
+                    if (src < 0) { unsup("сила текстуры: датчик «" + s.id + "»"); continue; }
+                    DynLink L; L.on = true; L.lo = 0; L.hi = 1;
+                    kCurve(same ? common : s.curve, L);
+                    b.dyn.l[DP_TEXTURE][src] = L;
+                }
+            }
+            if (xmlTrue(xmlParam(xml, "Texture/Pattern/isRandomOffsetX")) || xmlTrue(xmlParam(xml, "Texture/Pattern/isRandomOffsetY"))) unsup("случайный сдвиг текстуры");
+            if (xmlNum(xmlParam(xml, "Texture/Pattern/CutoffPolicy"), 0) != 0) unsup("отсечка текстуры");
+        }
+    }
     if (xmlTrue(xmlParam(xml, "MaskingBrush/Enabled"))) unsup("маскирующая (двойная) кисть");
     if (xmlTrue(xmlParam(xml, "PaintOpSettings/isAirbrushing"))) unsup("аэрограф (накопление при удержании)");
     std::string comp = xmlParam(xml, "CompositeOp");
@@ -485,12 +521,15 @@ int importBrushFile(const std::string& path, std::string& err) {
         if (!zipList(d, es)) { err = "Файл повреждён или это не архив кистей"; return 0; }
         bool procreate = !ends(path, ".bundle");
         if (!procreate) {   // Krita: сначала пресеты (настройки + форма), формы без пресетов — только если пресетов нет
-            std::map<std::string, std::vector<uint8_t>> files;
+            std::map<std::string, std::vector<uint8_t>> files, pats;
             for (auto& e : es) {
                 std::string ln = lower(e.name);
-                if (ln.rfind("brushes/", 0) != 0) continue;
+                bool br = ln.rfind("brushes/", 0) == 0, pt = ln.rfind("patterns/", 0) == 0;
+                if (!br && !pt) continue;
                 std::vector<uint8_t> f;
-                if (zipRead(d, e, f)) files[lower(e.name.substr(8))] = std::move(f);
+                if (!zipRead(d, e, f)) continue;
+                if (br) files[lower(e.name.substr(8))] = std::move(f);
+                else pats[lower(e.name.substr(9))] = std::move(f);
             }
             std::map<std::string, int> skipped;
             for (auto& e : es) {
@@ -501,7 +540,7 @@ int importBrushFile(const std::string& path, std::string& err) {
                 std::string xml = pngText(f, "preset");
                 if (xml.empty()) { ++skipped["пресет не читается"]; continue; }
                 Tip t; std::string why;
-                if (kppToTip(xml, files, t, why)) tips.push_back(std::move(t));
+                if (kppToTip(xml, files, t, why, &pats)) tips.push_back(std::move(t));
                 else ++skipped[why];
             }
             if (!tips.empty()) {

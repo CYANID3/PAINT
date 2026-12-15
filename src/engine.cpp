@@ -30,7 +30,7 @@ static const char* LAYER_FS = R"(#version 330 core
 in vec2 vUV; out vec4 o;
 uniform sampler2D uBack, uLayer, uStroke, uClip, uSel, uGrainTex, uLut, uGm;
 uniform int uHasBack, uUseStroke, uErase, uMode, uLockA, uClipOn, uAdjOn, uLutOn, uGmOn; uniform float uGmAmt;
-uniform float uSOp, uLOp, uGrain, uGrainScale; uniform vec2 uDocSize;
+uniform float uSOp, uLOp, uGrain, uGrainScale; uniform vec2 uDocSize; uniform float uWet, uWetR;
 uniform vec4 uA1, uA2;   // оттенок, насыщенность, светлота, контраст | чёрная точка, белая точка, гамма, инверсия
 float lum(vec3 c){ return dot(c, vec3(0.3,0.59,0.11)); }
 vec3 clipC(vec3 c){ float l=lum(c); float n=min(min(c.r,c.g),c.b); float x=max(max(c.r,c.g),c.b);
@@ -60,6 +60,13 @@ void main(){
   float sel=texture(uSel,vUV).a;
   if(uUseStroke==1){
     vec4 S=texture(uStroke,vUV)*uSOp*sel;
+    if(uWet>0.0 && S.a>0.0){   // влажные края: внутри краска тоньше, у края — пигмент копится (край темнее середины)
+      float acc=0.0; vec2 px=uWetR/uDocSize;
+      for(int i=0;i<12;i++){ float an=float(i)*0.5236; acc+=texture(uStroke, vUV+vec2(cos(an),sin(an))*px).a; }
+      float avg=acc/12.0*uSOp;
+      float edge=clamp((S.a-avg)/max(S.a,1e-4)*2.0, 0.0, 1.0);
+      S*=mix(1.0, 0.45+0.55*smoothstep(0.0,1.0,edge), uWet);
+    }
     if(uGrain>0.0){   // зерно бумаги: привязано к холсту, а не к отпечатку — как текстура в Procreate
       float g=texture(uGrainTex, vUV*uDocSize/(256.0*uGrainScale)).r;
       S*=clamp(mix(1.0, g*1.6-0.15, uGrain), 0.0, 1.0);
@@ -92,16 +99,24 @@ in vec2 vUV; out vec4 o; uniform sampler2D uSrc; uniform vec2 uStep;
 void main(){ vec4 acc=vec4(0.0); for(int i=0;i<6;i++) for(int j=0;j<6;j++){ vec2 q=(vec2(i,j)+0.5)/6.0-0.5; acc+=texture(uSrc, vUV+q*uStep); } o=acc/36.0; })";
 
 static const char* DAB_VS = R"(#version 330 core
-layout(location=0) in vec2 aP; layout(location=1) in vec4 aD; layout(location=2) in float aR; layout(location=3) in vec3 aC; layout(location=4) in vec2 aHQ;
-uniform vec2 uSize; uniform int uPix; out vec2 vC; flat out float vA; flat out vec3 vD; flat out vec3 vCol; flat out float vH;
-void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR); vD=aD.xyz; vCol=aC; vH=aHQ.x;
+layout(location=0) in vec2 aP; layout(location=1) in vec4 aD; layout(location=2) in float aR; layout(location=3) in vec3 aC; layout(location=4) in vec3 aHQ;
+uniform vec2 uSize; uniform int uPix; out vec2 vC; flat out float vA; flat out vec3 vD; flat out vec3 vCol; flat out float vH; flat out float vT;
+void main(){ vC=aP*2.0-1.0; float c=cos(aR), s=sin(aR); vD=aD.xyz; vCol=aC; vH=aHQ.x; vT=aHQ.z;
   vec2 q=vec2(vC.x, vC.y*aHQ.y);   // сплющенный отпечаток — плоское перо
   vec2 o=vec2(q.x*c-q.y*s, q.x*s+q.y*c);
   if(uPix==1) o=vC*(1.0+3.0/max(aD.z,1.0));   // пиксели: квадрат без поворота, с запасом под привязку к сетке
   vec2 p=aD.xy+o*aD.z*0.5; vA=aD.w; gl_Position=vec4(p/uSize*2.0-1.0,0.0,1.0); })";
 
 static const char* DAB_FS = R"(#version 330 core
-in vec2 vC; flat in float vA; flat in vec3 vD; flat in vec3 vCol; flat in float vH; out vec4 o;
+in vec2 vC; flat in float vA; flat in vec3 vD; flat in vec3 vCol; flat in float vH; flat in float vT; out vec4 o;
+uniform sampler2D uPat; uniform int uPatOn, uPatMode, uPatInv; uniform vec2 uPatSize; uniform float uPatBright, uPatContrast;
+float texMask(float a){   // текстура кисти: узор привязан к холсту, сила — на каждый отпечаток (динамика)
+  if(uPatOn==0 || vT<=0.0) return a;
+  float p=texture(uPat, gl_FragCoord.xy/uPatSize).r;
+  p=clamp((p-0.5)*uPatContrast+0.5+uPatBright, 0.0, 1.0);
+  if(uPatInv==1) p=1.0-p;
+  return uPatMode==1 ? clamp(a-(1.0-p)*vT, 0.0, 1.0) : a*mix(1.0, p, vT);
+}
 uniform int uTip, uKeep, uPix, uPixRound; uniform sampler2D uTipTex, uTipCol; uniform vec2 uFlip;
 void main(){
   float a;
@@ -114,11 +129,11 @@ void main(){
     else if(abs(d.x)>n*0.5-0.01 || abs(d.y)>n*0.5-0.01) discard;
     o=vec4(vCol*vA, vA); return;
   }
-  if(uTip==1 && uKeep==1){ vec4 t=texture(uTipCol, tc); o=vec4(min(t.rgb*vCol, vec3(t.a)), t.a)*vA; return; }
+  if(uTip==1 && uKeep==1){ vec4 t=texture(uTipCol, tc); float k=texMask(t.a)/max(t.a,1e-5); o=vec4(min(t.rgb*vCol, vec3(t.a)), t.a)*vA*k; return; }
   if(uTip==1){ a=texture(uTipTex, tc).a; }
   else { float d=length(vC); float fw=max(fwidth(d)*1.2, 0.0001); float e=min(vH, 1.0-fw); a=1.0-smoothstep(e,1.0,d);
          a=pow(a, 1.0+max(0.0,0.5-vH)*4.0); }   // сильное размытие края — мягкий спад, как у аэрографа
-  a*=vA; o=vec4(vCol*a,a);
+  a=texMask(a)*vA; o=vec4(vCol*a,a);
 })";
 
 static const char* VIEW_VS = R"(#version 330 core
@@ -289,7 +304,7 @@ bool Canvas::init() {
     glVertexAttribPointer(3, 3, GL_FLOAT, 0, sizeof(Dab), (const void*)(5 * sizeof(float)));
     glVertexAttribDivisor(3, 1);
     glEnableVertexAttribArray(4);   // жёсткость и сплющенность — свои у каждого отпечатка (динамика)
-    glVertexAttribPointer(4, 2, GL_FLOAT, 0, sizeof(Dab), (const void*)(8 * sizeof(float)));
+    glVertexAttribPointer(4, 3, GL_FLOAT, 0, sizeof(Dab), (const void*)(8 * sizeof(float)));   // жёсткость, сплющенность, сила текстуры
     glVertexAttribDivisor(4, 1);
     glBindVertexArray(0);
     const uint8_t white[4] = {255, 255, 255, 255};
@@ -463,7 +478,8 @@ float curveEval(const float* xs, const float* ys, int n, float x) {
 }
 
 // ---------------------------------------------------------------- кисть
-void Canvas::emit(float x, float y, float s, float a, float rot, float hd, float rq) {
+void Canvas::emit(float x, float y, float s, float a, float rot, float hd, float rq, float td) {
+    if (td < 0) td = std::clamp(sb.texDepth, 0.f, 1.f);
     if (hd < 0) hd = std::clamp(sb.hard, 0.f, .99f);
     if (rq < 0) rq = std::clamp(sb.ratio, .02f, 1.f);
     float xs[24] = {x}, ys[24] = {y}, rs[24] = {rot};
@@ -486,7 +502,7 @@ void Canvas::emit(float x, float y, float s, float a, float rot, float hd, float
         dirty.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r);
         if (selStroke) { selDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
         else if (cpu) { cpuDab(xs[i], ys[i], s, a); upd.add(xs[i] - r, ys[i] - r, xs[i] + r, ys[i] + r); }
-        else pending.push_back({xs[i], ys[i], s, a, rs[i], dcol[0], dcol[1], dcol[2], hd, rq});
+        else pending.push_back({xs[i], ys[i], s, a, rs[i], dcol[0], dcol[1], dcol[2], hd, rq, td});
     }
 }
 
@@ -596,8 +612,9 @@ void Canvas::dab(float x, float y, float pr) {
         if (a <= 0) continue;
         float hd = sd.any(DP_HARD) ? std::clamp(sb.hard * dynEval(sd, DP_HARD, in, R), 0.f, .99f) : -1.f;
         float rq = sd.any(DP_RATIO) ? std::clamp(sb.ratio * dynEval(sd, DP_RATIO, in, R), .02f, 1.f) : -1.f;
+        float td = sd.any(DP_TEXTURE) ? std::clamp(sb.texDepth * dynEval(sd, DP_TEXTURE, in, R), 0.f, 1.f) : -1.f;
         if (s < 1.5f) { a *= s / 1.5f; s = 1.5f; }
-        emit(px, py, s, a, rot, hd, rq);
+        emit(px, py, s, a, rot, hd, rq, td);
     }
 }
 
@@ -955,6 +972,8 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     std::memcpy(scol2, bgColor, sizeof scol2);
     sd = b.dyn.custom ? b.dyn : legacyDynamics(b);
     dabN = 0; strokeMs = SDL_GetTicks();
+    spat = 0;
+    if (!b.tex.empty() && patternLoader) spat = patternLoader(b.tex, spatW, spatH);
     last = sm = raw = p; acc = 0; box = FRect{}; dir = 0;
     pxq.clear();
     target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
@@ -1061,6 +1080,18 @@ void Canvas::flushDabs() {
     glUniform1i(glGetUniformLocation(progDab, "uPixRound"), sb.pxRound ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uTip"), stip.mask ? 1 : 0);
     glUniform1i(glGetUniformLocation(progDab, "uKeep"), (sb.keep && stip.mask && !serase) ? 1 : 0);
+    {   // текстура кисти
+        bool on = spat && !sb.tex.empty();
+        glUniform1i(glGetUniformLocation(progDab, "uPatOn"), on ? 1 : 0);
+        glUniform1i(glGetUniformLocation(progDab, "uPat"), 2);
+        glUniform1i(glGetUniformLocation(progDab, "uPatMode"), sb.texMode);
+        glUniform1i(glGetUniformLocation(progDab, "uPatInv"), sb.texInvert ? 1 : 0);
+        glUniform2f(glGetUniformLocation(progDab, "uPatSize"), spatW * std::max(.05f, sb.texScale), spatH * std::max(.05f, sb.texScale));
+        glUniform1f(glGetUniformLocation(progDab, "uPatBright"), sb.texBright);
+        glUniform1f(glGetUniformLocation(progDab, "uPatContrast"), sb.texContrast);
+        bindTex(2, on ? spat : 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
     glUniform2f(glGetUniformLocation(progDab, "uFlip"), sb.flipX ? -1.f : 1.f, sb.flipY ? -1.f : 1.f);
     glUniform1i(glGetUniformLocation(progDab, "uTipTex"), 0);
     glUniform1i(glGetUniformLocation(progDab, "uTipCol"), 1);
@@ -1215,6 +1246,8 @@ void Canvas::layerPass(const Tex* back, const Layer& L, Tex& dst, bool withStrok
     bindTex(7, gmOn ? gmTex.tex : whiteTex);
     glUniform1f(U("uGrain"), withStroke && sb.kind == K_NORMAL ? std::clamp(sb.grain, 0.f, 1.f) : 0.f);
     glUniform1f(U("uGrainScale"), std::clamp(sb.grainScale, .1f, 8.f));
+    glUniform1f(U("uWet"), withStroke && sb.wet && sb.kind == K_NORMAL ? std::clamp(sb.wetAmount, 0.f, 1.f) : 0.f);
+    glUniform1f(U("uWetR"), std::clamp(sb.size * .3f, 2.f, 60.f));
     glUniform2f(U("uDocSize"), (float)w, (float)h);
     bindTex(5, grainTex);
     glUniform1f(U("uLOp"), rawPass ? 1.f : L.op);

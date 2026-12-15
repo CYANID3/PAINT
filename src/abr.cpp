@@ -291,7 +291,7 @@ void presetToBrush(const DVal& pr, AbrBrush& b) {
     }
     if (pr.flag("useTexture")) unsup("текстура");
     if (pr.flag("useDualBrush")) unsup("двойная кисть");
-    if (pr.flag("Wtdg")) unsup("влажные края");
+    b.wet = pr.flag("Wtdg");
     if (pr.flag("Nose")) unsup("шум");
     if (pr.flag("Rpt ")) unsup("аэрограф (накопление при удержании)");
 }

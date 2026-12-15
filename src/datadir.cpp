@@ -6,6 +6,7 @@
 //   Brushes/              — сюда можно класть файлы кистей (.abr, .molbrush): при запуске они добавятся сами
 //   Brushes/Shapes/       — формы и штампы кистей (PNG)
 //   Brushes/Imported/     — уже добавленные файлы кистей (чтобы не добавлять дважды)
+//   Brushes/Patterns/     — узоры текстур кистей (картинки; узоры из наборов Krita кладутся сюда)
 //   Palettes/             — палитры (.gpl), по файлу на палитру; можно класть и свои .gpl / .ase
 //   Autosave/             — автосохранение, восстановление после сбоя, референс из буфера
 //
@@ -248,7 +249,7 @@ int scanBrushInbox() {
         std::vector<std::string> dirs;
         for (int i = 0; g && i < cnt; ++i) {
             std::string f = g[i];
-            if (f.find('/') != std::string::npos || f.find('\\') != std::string::npos || f == "Shapes" || f == "Imported") continue;
+            if (f.find('/') != std::string::npos || f.find('\\') != std::string::npos || f == "Shapes" || f == "Imported" || f == "Patterns") continue;
             if (isDir(app.brushDir + f)) dirs.push_back(f);
         }
         SDL_free(g);

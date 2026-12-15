@@ -11,7 +11,7 @@
 #include <cstdint>
 
 enum DynSrc : uint8_t { DS_PRESSURE, DS_TILT, DS_AZIMUTH, DS_ROTATION, DS_SPEED, DS_DIRECTION, DS_RANDOM, DS_DISTANCE, DS_TIME, DS_COUNT };
-enum DynPar : uint8_t { DP_SIZE, DP_OPACITY, DP_FLOW, DP_ANGLE, DP_SPACING, DP_SCATTER, DP_HARD, DP_RATIO, DP_HUE, DP_SAT, DP_VAL, DP_BG, DP_COUNT };
+enum DynPar : uint8_t { DP_SIZE, DP_OPACITY, DP_FLOW, DP_ANGLE, DP_SPACING, DP_SCATTER, DP_HARD, DP_RATIO, DP_HUE, DP_SAT, DP_VAL, DP_BG, DP_TEXTURE, DP_COUNT };
 
 struct DynLink {
     bool on = false;
@@ -68,11 +68,11 @@ inline const char* dynSrcName(int s) {
     return n[s];
 }
 inline const char* dynParName(int p) {
-    static const char* n[DP_COUNT] = {"Размер", "Непрозрачность", "Поток", "Угол", "Интервал", "Разброс", "Жёсткость", "Сплющенность", "Оттенок", "Насыщенность", "Яркость", "К фоновому цвету"};
+    static const char* n[DP_COUNT] = {"Размер", "Непрозрачность", "Поток", "Угол", "Интервал", "Разброс", "Жёсткость", "Сплющенность", "Оттенок", "Насыщенность", "Яркость", "К фоновому цвету", "Сила текстуры"};
     return n[p];
 }
 inline const char* dynParKey(int p) {
-    static const char* n[DP_COUNT] = {"size", "opacity", "flow", "angle", "spacing", "scatter", "hardness", "ratio", "hue", "saturation", "value", "background"};
+    static const char* n[DP_COUNT] = {"size", "opacity", "flow", "angle", "spacing", "scatter", "hardness", "ratio", "hue", "saturation", "value", "background", "texture"};
     return n[p];
 }
 inline const char* dynSrcKey(int s) {

@@ -25,6 +25,7 @@ struct AbrBrush {
     Dynamics dyn;                // связи динамики из Shape Dynamics, Transfer, Color Dynamics, Scattering
     float scatter = 0;           // рассеивание, доли размера
     int count = 1;               // отпечатков за шаг (Scattering → Count)
+    bool wet = false;            // влажные края
     std::vector<std::string> unsupported;   // что из файла движок пока не умеет
 };
 
