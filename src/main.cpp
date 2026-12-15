@@ -1551,14 +1551,14 @@ void importAbr(const std::string& path) {
         b.sp = a.spacing > 0 ? std::clamp(a.spacing, .02f, 3.f) : .25f;
         b.hard = 1; b.flow = 1; b.op = 1; b.stab = 0;
         b.ps = true; b.minSize = .5f; b.po = false;
-        if (a.hasPreset) {   // настройки пресета Photoshop: угол, сплющенность, разброс — как задумал автор набора
+        // Кисть работает ровно так, как записано в наборе для Photoshop: интервал, угол, сплющенность, отражения,
+        // нажим (размер, непрозрачность), поворот по штриху, разброс. Чего в наборе нет — того нет и в Photoshop.
+        b.ps = a.sizePressure; b.po = a.opPressure; b.follow = a.followDir; b.minSize = 0;
+        if (a.hasPreset) {
             b.angle = a.angle != 0 ? -a.angle : 0.f;   // в Photoshop угол — против часовой стрелки
             b.ratio = std::clamp(a.roundness, .05f, 1.f);
             b.jitter = a.angleJitter; b.scatter = a.scatter;
         }
-        bool hasDyn = a.hasPreset && (a.sizePressure || a.opPressure || a.followDir);
-        if (hasDyn) { b.ps = a.sizePressure; b.po = a.opPressure; b.follow = a.followDir; b.minSize = .3f; }
-        else importedBrushFeel(b);   // в наборе динамики нет — делаем кистью (нажим, поворот по штриху, сплошной мазок)
         app.brushes.push_back(b);
     }
     app.brushSet = setName;

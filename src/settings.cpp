@@ -421,9 +421,16 @@ void loadSettings() {
             for (auto& d : def) if (d.key == x.key && d.name != x.name) x.key.clear();
         }
     }
+    if (brushVer < 17) {   // кисти .abr — снова как в Photoshop (16 делала из них «кисти» своими настройками)
+        for (auto& x : app.brushes)
+            if (x.tip.rfind("abr_", 0) == 0 && x.follow && x.angle == 90 && x.flow == .75f) {
+                x.ps = false; x.po = false; x.follow = false; x.angle = 0; x.jitter = 0; x.flow = 1; x.minSize = 0;
+                x.sp = .25f;   // исходный интервал не сохранился; 25 % — обычный для таких наборов (точно — повторным импортом)
+            }
+    }
     if (brushVer < 16) {   // кисти из файлов без динамики вели себя как штампы — теперь как кисти
         for (auto& x : app.brushes)
-            if ((x.tip.rfind("abr_", 0) == 0 || x.tip.rfind("imp_", 0) == 0) && !x.keep && !x.follow && x.minSize >= .5f) importedBrushFeel(x);
+            if (x.tip.rfind("imp_", 0) == 0 && !x.keep && !x.follow && x.minSize >= .5f) importedBrushFeel(x);
     }
     if (brushVer < 15) {   // кисти из файлов (.abr, GIMP, Krita…) раньше начинали с размера во весь отпечаток (до 1000 px)
         for (auto& x : app.brushes)
@@ -508,7 +515,7 @@ void saveSettingsNow() {
     for (auto& c : app.recent) { std::snprintf(buf, sizeof buf, "%g %g %g;", c[0], c[1], c[2]); o += buf; }
     o += "\n";
     for (auto& [k, v] : app.binds) o += "bind." + k + "=" + v + "\n";
-    o += "brushVer=16\n";
+    o += "brushVer=17\n";
     o += "selEdge=" + std::to_string(app.selEdge) + "\n";
     o += "nav=" + std::to_string(app.navX) + " " + std::to_string(app.navY) + " " + std::to_string(app.navW) + " " + std::to_string(app.navH) + "\nnavOpen=" + std::string(app.navOpen ? "1" : "0") + "\n";
     o += "tlFormat=" + std::to_string(app.tlFormat) + "\n";
