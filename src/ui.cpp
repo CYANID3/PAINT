@@ -3699,7 +3699,7 @@ static void libraryWindow() {
     if (!g_showLibrary) return;
     static std::vector<LibBrush> lib;
     if (lib.empty()) lib = libraryBrushes();
-    if (beginDialog("Библиотека кистей", &g_showLibrary, 560)) {
+    if (beginDialog("Библиотека кистей", &g_showLibrary, 680)) {
         mutedWrapped("Добавленная кисть появится в разделе «Кисти». Её можно настроить и назначить клавишу.");
         ImGui::BeginChild("lib", ImVec2(0, std::min(560 * S, app.winH * .6f)), 0);
         std::string last;
@@ -3709,13 +3709,20 @@ static void libraryWindow() {
             bool have = std::any_of(app.brushes.begin(), app.brushes.end(), [&](const Brush& b) { return b.name == e.b.name; });
             ImGui::PushID((int)i);
             ImVec2 a = ImGui::GetCursorScreenPos();
-            float w = ImGui::GetContentRegionAvail().x, h = 50 * S;
+            float w = ImGui::GetContentRegionAvail().x, h = 54 * S;
             ImDrawList* dl = ImGui::GetWindowDrawList();
             dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), cardBg(), R_LG * S);
             dl->AddRect(a, ImVec2(a.x + w, a.y + h), P.ln, R_LG * S);
             drawIcon(dl, ImVec2(a.x + 22 * S, a.y + h / 2), 18 * S, brushKindIcon(e.b), P.ink);
+            {   // пробный мазок — настоящим движком
+                int tw = (int)(150 * S), th = (int)(h - 12 * S);
+                ImVec2 t0(std::floor(a.x + w - 126 * S - tw), std::floor(a.y + 6 * S));
+                GLuint t = e.b.pixel ? 0 : brushThumb(e.b, tw, th);
+                if (t) dl->AddImageRounded((ImTextureID)(intptr_t)t, t0, ImVec2(t0.x + tw, t0.y + th), ImVec2(0, 1), ImVec2(1, 0), IM_COL32_WHITE, R_MD * S);
+                else if (!e.b.pixel) dl->AddRectFilled(t0, ImVec2(t0.x + tw, t0.y + th), IM_COL32(247, 247, 249, 255), R_MD * S);
+            }
+            dl->PushClipRect(ImVec2(a.x + 44 * S, a.y), ImVec2(a.x + w - 290 * S, a.y + h), true);
             dl->AddText(ImVec2(a.x + 44 * S, a.y + 8 * S), P.ink, e.b.name.c_str());
-            dl->PushClipRect(ImVec2(a.x + 44 * S, a.y), ImVec2(a.x + w - 130 * S, a.y + h), true);
             dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * .9f, ImVec2(a.x + 44 * S, a.y + 27 * S), P.mut, e.desc);
             dl->PopClipRect();
             ImGui::SetCursorScreenPos(ImVec2(a.x + w - 118 * S, a.y + (h - 32 * S) / 2));

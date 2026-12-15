@@ -736,6 +736,44 @@ static float blendMaskA(float a, float p, int m) {
     }
 }
 
+void Canvas::cpuLoad(int x0, int y0, int x1, int y1) {
+    x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(w, x1); y1 = std::min(h, y1);
+    if (x1 <= x0 || y1 <= y0 || cTilesW == 0) return;
+    const Tex& t = active().t;
+    for (int ty = y0 / kTile; ty <= (y1 - 1) / kTile; ++ty)
+        for (int tx = x0 / kTile; tx <= (x1 - 1) / kTile; ++tx) {
+            uint8_t& ok = cTileOk[size_t(ty) * cTilesW + tx];
+            if (ok) continue;
+            ok = 1;
+            int bx = tx * kTile, by = ty * kTile, ex = std::min(w, bx + kTile), ey = std::min(h, by + kTile);
+            glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glPixelStorei(GL_PACK_ROW_LENGTH, w);
+            glReadPixels(bx, by, ex - bx, ey - by, GL_RGBA, GL_UNSIGNED_BYTE, &corig[(size_t(by) * w + bx) * 4]);
+            glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+            for (int y = by; y < ey; ++y) {
+                const uint8_t* src = &corig[(size_t(y) * w + bx) * 4];
+                float* dst = &fbuf[(size_t(y) * w + bx) * 4];
+                for (int i = 0; i < (ex - bx) * 4; ++i) dst[i] = src[i];
+            }
+        }
+}
+
+double Canvas::benchFullRead() {
+    Uint64 t0 = SDL_GetTicksNS();
+    std::vector<uint8_t> o = read(active().t, Rect{0, 0, w, h});
+    std::vector<float> f(o.begin(), o.end());
+    volatile float sink = f.empty() ? 0.f : f[f.size() / 2]; (void)sink;
+    return (SDL_GetTicksNS() - t0) / 1e6;
+}
+
+void Canvas::copyCompTo(GLuint tex) const {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, comp.fbo);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, comp.w, comp.h);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+}
+
 void Canvas::cpuDab(float x, float y, float s, float a, float rot, float hd, float rq, float td) {
     float rad = s * .5f;
     if (rad < .75f) rad = .75f;
@@ -745,6 +783,10 @@ void Canvas::cpuDab(float x, float y, float s, float a, float rot, float hd, flo
     int x0 = std::max(0, (int)std::floor(x - ext)), x1 = std::min(w, (int)std::ceil(x + ext));
     int y0 = std::max(0, (int)std::floor(y - ext)), y1 = std::min(h, (int)std::ceil(y + ext));
     if (x1 <= x0 || y1 <= y0) return;
+    {   // слой под отпечатком (с запасом на размытие и на набор краски) — с видеокарты, если ещё не прочитан
+        int m = (int)std::ceil(rad) + 2;
+        cpuLoad(x0 - m, y0 - m, x1 + m, y1 + m);
+    }
     const int WD = pigOn ? pig::W : 4;
     float hard = std::clamp(hd >= 0 ? hd : sb.hard, 0.f, .99f);
     float cr = std::cos(rot), sr = std::sin(rot);
@@ -954,7 +996,7 @@ void Canvas::cpuDab(float x, float y, float s, float a, float rot, float hd, flo
     }
 }
 
-static std::vector<uint8_t> toBytes(const std::vector<float>& f, int W, const Rect& r) {
+static std::vector<uint8_t> toBytes(const RawBuf<float>& f, int W, const Rect& r) {
     std::vector<uint8_t> o(size_t(r.w()) * r.h() * 4);
     for (int y = r.y0; y < r.y1; ++y) {
         const float* s = &f[(size_t(y) * W + r.x0) * 4];
@@ -1121,8 +1163,12 @@ void Canvas::beginStroke(const Brush& b, Pt p, const float col[3], TipTex tipTex
     target(stroke); glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
     cpu = sb.kind != K_NORMAL;
     if (cpu) {
-        corig = read(active().t, Rect{0, 0, w, h});
-        fbuf.assign(corig.begin(), corig.end());
+        // Слой не читается целиком: плитки 64×64 подгружаются по мере того, как кисть до них доходит
+        // (полное чтение большого холста — заметная пауза в начале каждого мазка). Буферы переиспользуются.
+        corig.resize(size_t(w) * h * 4);
+        fbuf.resize(size_t(w) * h * 4);
+        cTilesW = (w + kTile - 1) / kTile;
+        cTileOk.assign(size_t(cTilesW) * ((h + kTile - 1) / kTile), 0);
         upd = FRect{};
         hasCarried = false;
         pigOn = sb.pigment && sb.kind != K_BLUR;
@@ -1194,6 +1240,7 @@ void Canvas::strokePath(const std::vector<Pt>& pts) {
     } else if (cpu) {   // смешивающие кисти: возвращаем исходные пиксели и проводим заново
         if (box.set) {
             Rect r = clampR(box);
+            cpuLoad(r.x0, r.y0, r.x1, r.y1);
             for (int y = r.y0; y < r.y1; ++y) for (int i = 0; i < r.w() * 4; ++i) fbuf[(size_t(y) * w + r.x0) * 4 + i] = corig[(size_t(y) * w + r.x0) * 4 + i];
             upd.add(box.x0, box.y0, box.x1, box.y1);
         }
@@ -1235,6 +1282,7 @@ void Canvas::flushDabs() {
         Rect r = clampR(upd);
         upd = FRect{};
         if (r.empty()) return;
+        cpuLoad(r.x0, r.y0, r.x1, r.y1);   // прямоугольник обновления шире следа кисти: недостающие плитки — с видеокарты, как есть
         write(active().t, r, toBytes(fbuf, w, r));
         return;
     }
@@ -1290,7 +1338,7 @@ Rect Canvas::clampR(const FRect& f) const {
     return r;
 }
 
-static std::vector<uint8_t> subRect(const std::vector<uint8_t>& full, int W, const Rect& r) {
+static std::vector<uint8_t> subRect(const RawBuf<uint8_t>& full, int W, const Rect& r) {
     std::vector<uint8_t> o(size_t(r.w()) * r.h() * 4);
     for (int y = r.y0; y < r.y1; ++y) std::memcpy(&o[size_t(y - r.y0) * r.w() * 4], &full[(size_t(y) * W + r.x0) * 4], size_t(r.w()) * 4);
     return o;
@@ -1315,12 +1363,13 @@ void Canvas::endStroke() {
         cpu = false;
         if (!r.empty()) {
             UndoE e; e.t = UndoE::PX; e.id = L.id; e.r = r; e.label = sb.name.empty() ? "Мазок" : sb.name;
+            cpuLoad(r.x0, r.y0, r.x1, r.y1);
             e.b = subRect(corig, w, r); e.a = toBytes(fbuf, w, r);
             push(std::move(e));
             dirty.add((float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1);
             modified = true;
         }
-        fbuf.clear(); fbuf.shrink_to_fit(); corig.clear(); corig.shrink_to_fit(); patch.clear(); wt.clear();
+        patch.clear(); wt.clear(); cTileOk.clear(); cTilesW = 0;   // fbuf и corig остаются выделенными до следующего мазка
         return;
     }
     if (r.empty()) return;
@@ -1345,8 +1394,8 @@ void Canvas::cancelStroke() {
     if (selStroke) { selStroke = false; sel = selOrig; selOrig.clear(); selRefresh(true); return; }
     if (cpu) {
         cpu = false;
-        write(active().t, Rect{0, 0, w, h}, corig);
-        fbuf.clear(); corig.clear(); patch.clear(); wt.clear();
+        if (box.set) { Rect r = clampR(box); if (!r.empty()) { cpuLoad(r.x0, r.y0, r.x1, r.y1); write(active().t, r, subRect(corig, w, r)); } }   // только то, что успели изменить
+        patch.clear(); wt.clear(); cTileOk.clear(); cTilesW = 0;
     }
     if (box.set) dirty.add(box.x0, box.y0, box.x1, box.y1);
 }

@@ -29,6 +29,61 @@ static void pixelPreview(const Brush& b) {
     ImGui::Dummy(ImVec2(w, h));
 }
 
+// Нарисовать превью кисти на маленьком холсте c: тот же мазок с нажимом для всех кистей.
+static void renderPreview(Canvas& c, const Brush& b, int W, int H, bool darkPaper, const float color[3]) {
+    bool selK = b.kind == K_SELPEN || b.kind == K_SELERASE;
+    c.newDoc(W, H, true);
+    auto run = [&](const Brush& br, const float col[3], const std::vector<Pt>& pts) {
+        c.beginStroke(br, pts[0], col, tipTexture(br.tip));
+        for (size_t i = 1; i < pts.size(); ++i) c.moveStroke(pts[i]);
+        c.endStroke();
+    };
+    Brush flat; flat.size = (float)H * 3; flat.hard = 1; flat.sp = .05f; flat.ps = flat.po = false; flat.stab = 0;
+    if (darkPaper) { float dk[3] = {.16f, .16f, .17f}; run(flat, dk, {{-10.f, H * .5f, 1}, {W + 10.f, H * .5f, 1}}); }
+    if (b.kind != K_NORMAL && !selK) {   // смешивающие кисти: зелёная и красная полосы, по ним — мазок
+        Brush band = flat; band.size = H * .5f;
+        float g[3] = {.16f, .78f, .24f}, r[3] = {.9f, .16f, .12f};
+        run(band, g, {{-10.f, H * .82f, 1}, {W * .5f, H * .82f, 1}});
+        run(band, r, {{W * .5f, H * .82f, 1}, {W + 10.f, H * .82f, 1}});
+    }
+    Brush br = b;
+    br.stab = 0;
+    if (selK) { br.kind = K_NORMAL; br.erase = false; }
+    float base = std::min(b.size, H * .6f);
+    if (!b.tip.empty() && b.sp > .5f) base = std::min(b.size, H * .5f);   // штампы — целиком
+    br.size = base;
+    std::vector<Pt> pts;
+    if (b.single) pts = {{W * .5f, H * .5f, .9f}};
+    else {
+        int n = 120;
+        float x0 = 14 * S + base * .3f, x1 = W - 14 * S - base * .3f;
+        for (int i = 0; i <= n; ++i) {
+            float t = i / (float)n;
+            float pr = std::pow(std::sin(t * PI), .7f);   // нажим: плавно давим и отпускаем
+            pts.push_back({x0 + (x1 - x0) * t, H * .5f + std::sin(t * 2 * PI) * H * .16f, std::max(.02f, pr)});
+        }
+    }
+    float ink[3] = {color[0], color[1], color[2]};
+    if (selK) { ink[0] = .25f; ink[1] = .45f; ink[2] = .9f; }
+    if (b.erase) {   // ластик: сначала полоса, потом стираем её
+        Brush band = flat; band.size = H * .45f;
+        float gr[3] = {.55f, .55f, .6f};
+        run(band, gr, {{-10.f, H * .5f, 1}, {W + 10.f, H * .5f, 1}});
+    }
+    run(br, ink, pts);
+    c.update();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+static Canvas* newPreviewCanvas() {
+    Canvas* c = new Canvas();
+    if (!c->init()) { delete c; return nullptr; }
+    c->speedOverride = .3f;
+    c->patternLoader = app.cv.patternLoader; c->tipLoader = app.cv.tipLoader;
+    c->tipGrayLoader = app.cv.tipGrayLoader; c->patternGrayLoader = app.cv.patternGrayLoader;
+    return c;
+}
+
 static void brushPreview(const Brush& b) {
     if (b.pixel) { pixelPreview(b); return; }
     float w = ImGui::GetContentRegionAvail().x, h = 62 * S;
@@ -42,7 +97,7 @@ static void brushPreview(const Brush& b) {
     std::snprintf(ck, sizeof ck, "|%d|%d|%.3f|%.3f|%.3f|%d", W, H, app.color[0], app.color[1], app.color[2], darkPaper);
     std::string key = brushLine(b) + ck;
     static std::string lastKey;
-    if (!g_pv) { g_pv = new Canvas(); if (!g_pv->init()) { delete g_pv; g_pv = nullptr; } else { g_pv->speedOverride = .3f; g_pv->patternLoader = app.cv.patternLoader; g_pv->tipLoader = app.cv.tipLoader; g_pv->tipGrayLoader = app.cv.tipGrayLoader; g_pv->patternGrayLoader = app.cv.patternGrayLoader; } }
+    if (!g_pv) g_pv = newPreviewCanvas();
     static Uint64 lastT = 0, cost = 0;
     // При перетаскивании ползунка: не чаще 30 раз в секунду, а для тяжёлых (смешивающих) кистей —
     // реже, по времени самой отрисовки: интерфейс остаётся свободным хотя бы 4/5 времени.
@@ -52,53 +107,90 @@ static void brushPreview(const Brush& b) {
         lastKey = key;
         lastT = SDL_GetTicks();
         struct Cost { Uint64 t0 = SDL_GetTicks(); Uint64& out; ~Cost() { out = SDL_GetTicks() - t0; } } costMeter{SDL_GetTicks(), cost};
-        Canvas& c = *g_pv;
-        c.newDoc(W, H, true);
-        auto run = [&](const Brush& br, const float col[3], const std::vector<Pt>& pts) {
-            c.beginStroke(br, pts[0], col, tipTexture(br.tip));
-            for (size_t i = 1; i < pts.size(); ++i) c.moveStroke(pts[i]);
-            c.endStroke();
-        };
-        Brush flat; flat.size = (float)H * 3; flat.hard = 1; flat.sp = .05f; flat.ps = flat.po = false; flat.stab = 0;
-        if (darkPaper) { float dk[3] = {.16f, .16f, .17f}; run(flat, dk, {{-10.f, H * .5f, 1}, {W + 10.f, H * .5f, 1}}); }
-        if (b.kind != K_NORMAL && !selK) {   // смешивающие кисти: зелёная и красная полосы, по ним — мазок
-            Brush band = flat; band.size = H * .5f;
-            float g[3] = {.16f, .78f, .24f}, r[3] = {.9f, .16f, .12f};
-            run(band, g, {{-10.f, H * .82f, 1}, {W * .5f, H * .82f, 1}});
-            run(band, r, {{W * .5f, H * .82f, 1}, {W + 10.f, H * .82f, 1}});
-        }
-        Brush br = b;
-        br.stab = 0;
-        if (selK) { br.kind = K_NORMAL; br.erase = false; }
-        float base = std::min(b.size, H * .6f);
-        if (!b.tip.empty() && b.sp > .5f) base = std::min(b.size, H * .5f);   // штампы — целиком
-        br.size = base;
-        std::vector<Pt> pts;
-        if (b.single) pts = {{W * .5f, H * .5f, .9f}};
-        else {
-            int n = 120;
-            float x0 = 14 * S + base * .3f, x1 = W - 14 * S - base * .3f;
-            for (int i = 0; i <= n; ++i) {
-                float t = i / (float)n;
-                float pr = std::pow(std::sin(t * PI), .7f);   // нажим: плавно давим и отпускаем
-                pts.push_back({x0 + (x1 - x0) * t, H * .5f + std::sin(t * 2 * PI) * H * .16f, std::max(.02f, pr)});
-            }
-        }
-        float ink[3] = {app.color[0], app.color[1], app.color[2]};
-        if (selK) { ink[0] = .25f; ink[1] = .45f; ink[2] = .9f; }
-        if (b.erase) {   // ластик: сначала полоса, потом стираем её
-            Brush band = flat; band.size = H * .45f;
-            float gr[3] = {.55f, .55f, .6f};
-            run(band, gr, {{-10.f, H * .5f, 1}, {W + 10.f, H * .5f, 1}});
-        }
-        run(br, ink, pts);
-        c.update();
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        renderPreview(*g_pv, b, W, H, darkPaper, app.color);
     }
     if (g_pv) dl->AddImageRounded((ImTextureID)(intptr_t)g_pv->compTex(), a, ImVec2(a.x + W, a.y + H), ImVec2(0, 1), ImVec2(1, 0), IM_COL32_WHITE, 8 * S);
     else dl->AddRectFilled(a, ImVec2(a.x + W, a.y + H), IM_COL32(247, 247, 249, 255), R_MD * S);
     dl->AddRect(a, ImVec2(a.x + W, a.y + H), P.sep, R_MD * S);
     ImGui::Dummy(ImVec2(w, h));
+}
+
+// ---------------------------------------------------------------- превью кистей в каталоге
+// Каждая кисть — настоящим мазком, нейтральным тёмным цветом (не зависит от выбранного цвета — не перерисовывается при его смене).
+// Кэш: до 400 превью, лишние — давно не показанные. Новые рисуются по одному, пока за кадр не ушло ~6 мс.
+namespace {
+struct BThumb { GLuint tex = 0; int w = 0, h = 0; Uint64 used = 0; };
+std::unordered_map<std::string, BThumb> g_thumbs;
+Canvas* g_tc = nullptr;
+Uint64 g_thFrame = 0, g_thSpentNs = 0, g_thClock = 0;
+}
+
+static GLuint renderThumb(const Brush& b, int W, int H, const std::string& key) {
+    if (!g_tc) g_tc = newPreviewCanvas();
+    if (!g_tc) return 0;
+    static const float ink[3] = {.13f, .13f, .14f};
+    renderPreview(*g_tc, b, W, H, false, ink);
+    BThumb t; t.w = W; t.h = H;
+    glGenTextures(1, &t.tex);
+    glBindTexture(GL_TEXTURE_2D, t.tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    g_tc->copyCompTo(t.tex);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    t.used = ++g_thClock;
+    if (g_thumbs.size() >= 400) {   // вытеснить самое давнее
+        auto old = g_thumbs.begin();
+        for (auto it = g_thumbs.begin(); it != g_thumbs.end(); ++it) if (it->second.used < old->second.used) old = it;
+        glDeleteTextures(1, &old->second.tex);
+        g_thumbs.erase(old);
+    }
+    g_thumbs[key] = t;
+    return t.tex;
+}
+
+static std::string thumbKey(const Brush& b, int W, int H) { return brushLine(b) + "|" + std::to_string(W) + "x" + std::to_string(H); }
+
+GLuint brushThumb(const Brush& b, int W, int H) {
+    if (W < 8 || H < 8) return 0;
+    std::string key = thumbKey(b, W, H);
+    auto it = g_thumbs.find(key);
+    if (it != g_thumbs.end()) { it->second.used = ++g_thClock; return it->second.tex; }
+    Uint64 fr = (Uint64)ImGui::GetFrameCount();
+    if (fr != g_thFrame) { g_thFrame = fr; g_thSpentNs = 0; }
+    if (g_thSpentNs > 6000000) { app.uiAnimating = true; return 0; }   // бюджет кадра исчерпан — дорисуем в следующем
+    Uint64 t0 = SDL_GetTicksNS();
+    GLuint tex = renderThumb(b, W, H, key);
+    g_thSpentNs += SDL_GetTicksNS() - t0;
+    return tex;
+}
+
+int brushThumbsRenderAll(int W, int H) {   // для замеров и тестов: все кисти сразу, без бюджета
+    int n = 0;
+    for (auto& b : app.brushes) if (!b.pixel) { std::string k = thumbKey(b, W, H); if (!g_thumbs.count(k) && renderThumb(b, W, H, k)) ++n; }
+    glFinish();
+    return n;
+}
+
+// Подсказка над кистью: название и пробный мазок.
+static void brushHoverCard(const Brush& b, const std::string& keyName, bool force = false) {
+    if (force) ImGui::BeginTooltip();   // тест: подсказка без наведения мыши
+    else if (!ImGui::BeginItemTooltip()) return;
+    ImGui::TextUnformatted(b.name.c_str());
+    if (!keyName.empty()) { ImGui::SameLine(); ImGui::TextDisabled("— клавиша %s", keyName.c_str()); }
+    int W = (int)(220 * S), H = (int)(56 * S);
+    if (!b.pixel) {
+        GLuint t = brushThumb(b, W, H);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (t) dl->AddImageRounded((ImTextureID)(intptr_t)t, p, ImVec2(p.x + W, p.y + H), ImVec2(0, 1), ImVec2(1, 0), IM_COL32_WHITE, R_MD * S);
+        else dl->AddRectFilled(p, ImVec2(p.x + W, p.y + H), IM_COL32(247, 247, 249, 255), R_MD * S);
+        ImGui::Dummy(ImVec2((float)W, (float)H));
+    }
+    ImGui::TextDisabled("Правая кнопка: переименовать, клавиша, набор, копия, удалить");
+    ImGui::EndTooltip();
 }
 
 static void fillOptions() {
@@ -277,7 +369,8 @@ static void brushCell(int i, float w, float h) {
     else drawIcon(dl, ic, 15 * S, brushKindIcon(b), tc);
     std::string k = brushKey(i);
     if (!k.empty()) dl->AddText(ImGui::GetFont(), fs * .9f, ImVec2(a.x + 7 * S, a.y + h - fs - 4 * S), P.mut, k.c_str());
-    if (hov) tip((b.name + (k.empty() ? "" : "  —  клавиша " + k) + "\nПравая кнопка: переименовать, клавиша, набор, копия, удалить").c_str());
+    if (hov) brushHoverCard(b, k);
+    else if (app.testPop == "brushhover" && i == app.cur) brushHoverCard(b, k, true);
     if (app.testPop == "brushctx" && i == app.cur) { ImGui::OpenPopup("ctx"); app.testPop.clear(); }
     if (ImGui::BeginPopupContextItem("ctx")) {
         windowShadow();

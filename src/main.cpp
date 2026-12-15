@@ -3297,6 +3297,33 @@ int main(int argc, char** argv) {
         if (selftest) {
             ++frame; busy = 3;
             if (frame == 2 && getenv("MOLBERT_UI") && std::strcmp(getenv("MOLBERT_UI"), "fontSwitch") == 0) { app.uiFont = 3; app.showSettings = true; }   // смена шрифта на ходу
+            if (frame == 3 && getenv("MOLBERT_PERF")) {   // замер: начало мазка смешивающей кистью на большом холсте и превью кистей
+                app.cv.newDoc(4000, 3000, true);
+                Brush bb; bb.kind = K_SMUDGE; bb.size = 60; bb.sp = .08f; bb.stab = 0; bb.ps = false;
+                float ink[3] = {0, 0, 0};
+                app.cv.update(); glFinish();   // новый холст уже на видеокарте — меряем только мазок
+                double worst = 0, sum = 0, first = 0;
+                for (int k = 0; k < 20; ++k) {
+                    Uint64 t0 = SDL_GetTicksNS();
+                    app.cv.beginStroke(bb, {200.f + k * 150, 1500, 1}, ink, TipTex{});
+                    app.cv.moveStroke({210.f + k * 150, 1500, 1});
+                    app.cv.update();
+                    glFinish();
+                    double ms = (SDL_GetTicksNS() - t0) / 1e6;
+                    worst = std::max(worst, ms); sum += ms; if (k == 0) first = ms;
+                    for (int j = 2; j < 20; ++j) app.cv.moveStroke({200.f + k * 150 + j * 10, 1500, 1});
+                    app.cv.endStroke();
+                }
+                SDL_Log("perf: начало мазка пальцем на 4000×3000: первый %.1f мс, дальше в среднем %.1f мс", first, (sum - first) / 19);
+                double fr = 0;
+                for (int k = 0; k < 3; ++k) fr += app.cv.benchFullRead();
+                SDL_Log("perf: для сравнения — чтение всего слоя, как было до этапа G: %.1f мс на мазок", fr / 3);
+                Uint64 t0 = SDL_GetTicksNS();
+                extern int brushThumbsRenderAll(int W, int H);
+                int n = brushThumbsRenderAll(160, 40);
+                SDL_Log("perf: превью %d кистей настоящим мазком: %.0f мс", n, (SDL_GetTicksNS() - t0) / 1e6);
+                app.wantQuit = true;
+            } else
             if (frame == 3 && getenv("MOLBERT_MIXREF")) {   // эталон смешивающих кистей: форма, сплющивание, поворот и текстура
                 const char* out = getenv("MOLBERT_MIXREF");
                 {   // узор для теста: крупные пятна, 32×32
@@ -3324,6 +3351,8 @@ int main(int argc, char** argv) {
                     app.cv.moveStroke({x, (float)H - 10, 1});
                     app.cv.endStroke();
                 }
+                std::string undoChk = getenv("MOLBERT_MIXUNDO") ? getenv("MOLBERT_MIXUNDO") : "";
+                if (!undoChk.empty()) { app.cv.update(); app.cv.saveImage(undoChk + ".base.png", 0, 90, false); }
                 float ink[3] = {.95f, .95f, .95f};
                 for (int r = 0; r < n; ++r) {
                     Brush bb; bb.kind = rows[r].kind; bb.size = 60; bb.hard = .6f; bb.sp = .08f; bb.flow = 1; bb.op = 1;
@@ -3338,6 +3367,11 @@ int main(int argc, char** argv) {
                 app.cv.update();
                 app.cv.saveImage(out, 0, 90, false);
                 SDL_Log("mixref: %d rows -> %s", n, out);
+                if (!undoChk.empty()) {   // отмена всех мазков смешивающими кистями — холст как до них
+                    for (int r = 0; r < n; ++r) app.cv.undo();
+                    app.cv.update();
+                    app.cv.saveImage(undoChk + ".undo.png", 0, 90, false);
+                }
                 app.wantQuit = true;
             } else
             if (frame == 3 && getenv("MOLBERT_STABREF")) {   // эталон пера: сглаживание линии и нажима, независимость от частоты событий
@@ -3687,6 +3721,7 @@ int main(int argc, char** argv) {
                 if (ui == "ref") { refLoad("/tmp/star.png"); app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true; }
                 if (ui == "layersPanel") app.panelCollapsed["color"] = app.panelCollapsed["brushes"] = app.panelCollapsed["brush"] = true;
                 if (ui == "library") runAction("library");
+                if (ui == "brushHover") app.testPop = "brushhover";
                 if (ui == "blur") { app.cv.selectLayer(2); runAction("blurLayer"); }
                 if (ui == "sharpen") { testLayer(); runAction("sharpenLayer"); }
                 if (ui == "noise") { testLayer(); runAction("noiseLayer"); }

@@ -14,6 +14,16 @@
 
 struct Tex { GLuint tex = 0, fbo = 0; int w = 0, h = 0; bool mip = false; };
 
+// Буфер без обнуления при выделении: большой холст не «прогревается» нулями, страницы памяти берутся по мере записи.
+template <class T> struct RawBuf {
+    std::unique_ptr<T[]> p; size_t n = 0;
+    void resize(size_t k) { if (k != n) { p.reset(k ? new T[k] : nullptr); n = k; } }
+    T& operator[](size_t i) { return p[i]; }
+    const T& operator[](size_t i) const { return p[i]; }
+    const T* data() const { return p.get(); }
+    size_t size() const { return n; }
+};
+
 struct Rect {
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     bool empty() const { return x1 <= x0 || y1 <= y0; }
@@ -321,6 +331,9 @@ struct Canvas {
     void update();  // композит, если что-то изменилось
     uint64_t version = 0;   // растёт при каждом изменении рисунка (для навигатора: перерисовать, только если есть что)
     GLuint compTex() const { return comp.tex; }
+    // Скопировать готовое изображение холста в текстуру того же размера (на видеокарте, без чтения в память)
+    void copyCompTo(GLuint tex) const;
+    double benchFullRead();   // замер: чтение всего слоя в память, как раньше в начале мазка смешивающей кистью, мс
     void drawView(const float m[9], int fbw, int fbh, float zoom, bool dark, bool gray, GLuint fbo = 0);
     int viewTaps = 6;   // уменьшение холста: до viewTaps×viewTaps выборок на пиксель экрана (режим производительности — 2)   // fbo — свой буфер (окно навигатора)
     bool pick(float x, float y, float rgb[3]);
@@ -380,8 +393,11 @@ private:
     float dcol[3] = {0, 0, 0};   // цвет отпечатков, которые сейчас уходят в emit
     // смешивающие кисти считаются на процессоре
     bool cpu = false;
-    std::vector<uint8_t> corig;
-    std::vector<float> fbuf;
+    RawBuf<uint8_t> corig;           // смешивающие кисти: слой до мазка (только прочитанные плитки)
+    RawBuf<float> fbuf;              // и он же в работе, в float
+    std::vector<uint8_t> cTileOk;    // смешивающие кисти: какие плитки 64×64 слоя уже прочитаны с видеокарты
+    int cTilesW = 0;
+    void cpuLoad(int x0, int y0, int x1, int y1);   // прочитать слой под отпечатком — только недостающие плитки
     FRect upd;
     std::vector<float> carriedW;
     bool pigOn = false;                                   // мазок в режиме «как краски»

@@ -66,6 +66,9 @@ void popHeader(const char* t);
 
 // ── части интерфейса ──
 Icon brushKindIcon(const Brush& b);   // ui_brush.cpp
+// Превью кисти настоящим мазком (тот же движок, что и холст), W×H точек. Готовые — из кэша;
+// новые рисуются не дольше ~6 мс за кадр, пока не готово — 0 (и кадр перерисуется).
+GLuint brushThumb(const Brush& b, int W, int H);
 void brushesSection();
 void brushSection();
 void brushStudio();

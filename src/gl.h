@@ -93,6 +93,7 @@ typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr;
  X(void, ActiveTexture, (GLenum)) \
  X(void, TexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
  X(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*)) \
+ X(void, CopyTexSubImage2D, (GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei)) \
  X(void, TexParameteri, (GLenum, GLenum, GLint)) \
  X(void, TexParameteriv, (GLenum, GLenum, const GLint*)) \
  X(void, GenerateMipmap, (GLenum)) \
@@ -155,6 +156,7 @@ SH_GL_FUNCS(SH_GL_DECL)
 #define glActiveTexture sh_glActiveTexture
 #define glTexImage2D sh_glTexImage2D
 #define glTexSubImage2D sh_glTexSubImage2D
+#define glCopyTexSubImage2D sh_glCopyTexSubImage2D
 #define glTexParameteri sh_glTexParameteri
 #define glTexParameteriv sh_glTexParameteriv
 #define glGenerateMipmap sh_glGenerateMipmap
